@@ -6,6 +6,7 @@ import mimetypes
 import tracemalloc
 from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
+from threading import Event
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -18,6 +19,7 @@ from lib.variants import KEY_RE, list_variants
 
 from . import config, csp, memory_introspect, slack_listener, sync_to_s3
 from . import s3 as s3_module
+from .conversation_embeddings.query_embedding import prepare_embedding_model
 from .deps import templates
 from .helpers import sanitize_for_log
 from .log import setup_logging
@@ -58,11 +60,20 @@ async def _memory_profile_loop():
             logger.exception("memory profile snapshot failed")
 
 
+def report_embedding_preparation(task: asyncio.Task) -> None:
+    """Log unexpected failures of the optional embedding preparation task."""
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.error("Embedding model preparation failed unexpectedly", exc_info=error)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown tasks."""
     # Warmup (cache rebuild) runs in background — app serves requests immediately
     warmup_task = asyncio.create_task(asyncio.to_thread(warmup))
+    embedding_stop = Event()
+    embedding_task = asyncio.create_task(asyncio.to_thread(prepare_embedding_model, embedding_stop))
+    embedding_task.add_done_callback(report_embedding_preparation)
     sync_to_s3.start_sync_watcher()
 
     try:
@@ -76,17 +87,21 @@ async def lifespan(app: FastAPI):
     slack_client = slack_listener.start(asyncio.get_running_loop())
     mem_task = asyncio.create_task(_memory_profile_loop()) if config.MEMORY_PROFILE_INTERVAL > 0 else None
 
-    yield
-
-    warmup_task.cancel()
-    if mem_task:
-        mem_task.cancel()
-    await runner.shutdown()
     try:
-        if slack_client:
-            await asyncio.to_thread(slack_client.close)
+        yield
     finally:
-        await close_redis()
+        # Why: cancelling to_thread leaves its worker running, so wake the retry wait and join it.
+        embedding_stop.set()
+        warmup_task.cancel()
+        if mem_task:
+            mem_task.cancel()
+        await asyncio.gather(embedding_task, return_exceptions=True)
+        await runner.shutdown()
+        try:
+            if slack_client:
+                await asyncio.to_thread(slack_client.close)
+        finally:
+            await close_redis()
 
 
 # Create FastAPI app
