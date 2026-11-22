@@ -178,7 +178,7 @@ casse au premier refactor, souvent sans crasher : il continue de tourner et prod
 La façade expose `query_matomo`, `query_metabase`, `query_data_inclusion`, `query_autometa_tables`,
 `query_datadog`, `count_datadog`, `sample_datadog`, `query_airtable`, `query_github`, `read_github_file`,
 `search_github_code`, `query_notion`,
-`query_tally`, `query_brevo`, `search_zendesk_tickets`, `count_zendesk_views`, `zendesk_view_ticket_dates`, `list_dashboards`, `query_storage` et
+`query_tally`, `query_attio`, `query_brevo`, `search_zendesk_tickets`, `count_zendesk_views`, `zendesk_view_ticket_dates`, `list_dashboards`, `query_storage` et
 `query_appli_monrecap`. Toutes renvoient un `QueryResult` (`success`, `data`, `error`, `execution_time_ms`) et
 ne lèvent jamais. Le `caller` est fixé par la façade : inutile de le passer.
 
@@ -230,6 +230,11 @@ par modèle (`templateId`, `count`, `lastDate`, l'objet se lit par `templates`),
 sans modèle vus au moins cinq fois, et une ligne sans objet, avec `subjects`, pour les autres. Le contenu HTML
 (`with_content`), les noms, les objets et les aperçus sortent avec leurs adresses masquées. Une méthode ou un paramètre hors de cette liste échoue sans appel
 à Brevo, avec la liste de ce qui est permis.
+`query_attio(method, params=None)` lit le CRM Attio en lecture seule : `objects`, `attributes` (`object`), `options`
+(`object`, `attribute`), `records` (`object`, `filter`, `fields`, `limit` ≤ 500), `count` (`object`, `filter`, `by`)
+qui compte avec une répartition, `lists` (les pipes) et `entries` (`list`, `filter`, `fields`). Les enregistrements
+sortent aplatis en `{id, attribut: valeur}`, sans emails ni téléphones. Le filtre suit le format de l'API Attio. Un
+`count` sur toutes les structures prend une trentaine de secondes : il se fait dans `cron.py`, pas à l'ouverture.
 `search_zendesk_tickets(search, sort_by=None, sort_order=None, max_results=100)` cherche des tickets et caviarde les numéros de sécurité sociale des sujets. `count_zendesk_views(view_ids)` renvoie
 `{view_id: nombre}` et `zendesk_view_ticket_dates(view_id)` les seules dates de création des tickets d'une vue :
 pas d'accès brut à l'API Zendesk, dont les tickets ne sont pas caviardés. Tickets et
@@ -451,6 +456,17 @@ const result = await query({
     params: { days: 30 }
 });
 // result.data : { days, truncated, templates: [{ templateId, count, lastDate }, { templateId: null, subject, count, lastDate }, ...] }
+```
+
+**Attio** (`method` obligatoire, mêmes méthodes que `query_attio`) :
+
+```javascript
+const result = await query({
+    source: 'attio',
+    method: 'entries',
+    params: { list: 'sales', fields: ['stage'] }
+});
+// result.data : [{ id, parent_record_id, stage }]
 ```
 
 **Autres sources SQL** (`sql` obligatoire) : `data_inclusion`, `autometa_tables_db`, `dashboard_storage` et `appli_monrecap`.

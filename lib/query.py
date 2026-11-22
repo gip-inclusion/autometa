@@ -15,7 +15,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from web import config
 
-from . import brevo, github, notion
+from . import attio, brevo, github, notion
 from .airtable import AirtableClient
 from .data_inclusion import execute_sql as _di_execute_sql
 from .datadog import DatadogClient, DatadogError, by_count, scoped_to_service
@@ -578,6 +578,19 @@ def execute_brevo_query(
     )
 
 
+def execute_attio_query(
+    method: str, caller: CallerType, params: Optional[dict] = None, timeout: int = 60
+) -> QueryResult:
+    """Objets, enregistrements, comptes ou pipes du CRM Attio (lecture seule, sans emails ni téléphones). Never raises."""
+    attrs = {"db.system": "attio", "caller": caller.value, "attio.method": method}
+    return _run_traced_query(
+        "attio.query",
+        attrs,
+        lambda: attio.run(method, params=params, timeout=timeout),
+        catches=(attio.AttioError,),
+    )
+
+
 def execute_zendesk_search(
     query: str,
     caller: CallerType,
@@ -665,6 +678,8 @@ def execute_query(
         )
     if source == "appli_monrecap":
         return execute_appli_monrecap_query(sql=sql or "", caller=caller, params=params, timeout=timeout)
+    if source == "attio":
+        return execute_attio_query(method=method or "", caller=caller, params=params, timeout=timeout)
     if source == "brevo":
         return execute_brevo_query(
             instance=instance, method=method or "", caller=caller, params=params, timeout=timeout
@@ -672,6 +687,6 @@ def execute_query(
     return QueryResult(
         success=False,
         data=None,
-        error=f"Unknown source: {source}. Use 'metabase', 'matomo', 'data_inclusion', 'autometa_tables_db', 'dashboard_storage', 'appli_monrecap' or 'brevo'.",
+        error=f"Unknown source: {source}. Use 'metabase', 'matomo', 'data_inclusion', 'autometa_tables_db', 'dashboard_storage', 'appli_monrecap', 'attio' or 'brevo'.",
         invalid_request=True,
     )
