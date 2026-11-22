@@ -13,7 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 
-from lib import brevo
+from lib import attio, brevo
 from lib.query import CallerType, execute_query
 from web.config import CORS_ALLOWED_ORIGINS
 
@@ -38,7 +38,7 @@ def validate_query_request(data: dict) -> str | None:
     if data["source"] == "brevo" and not (data.get("instance") and data.get("method")):
         return f"instance and method are required for brevo: {', '.join(brevo.METHODS)}"
     if data["source"] == "attio" and not data.get("method"):
-        return "method is required for attio"
+        return f"method is required for attio: {', '.join(attio.METHODS)}"
     if data["source"] in ("metabase", "matomo") and not data.get("instance"):
         return "instance is required for metabase and matomo sources"
     if data["source"] in (
