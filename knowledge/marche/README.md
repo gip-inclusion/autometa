@@ -22,7 +22,7 @@ Types de comptes (`users_user.kind`) : `BUYER`, `SIAE`, `PARTNER` (facilitateurs
 | 1 | `autometa_tables_db`, schéma `raw_marche` | Copie brute de la base applicative, synchronisée chaque nuit (~160 tables). **Schéma brut : suivre le skill `autometa_tables_db`, qui exige l'accord de l'utilisateur.** Il n'existe pas de table Marché nettoyée dans `reporting` ou `public` |
 | — | `intermediate.int_marche__*`, `staging.stg_marche__*` | Existent (dont `int_marche__actes_metier` et `int_marche__tous_les_pros`) mais hors périmètre du skill |
 | 2 | Metabase, instance `stats`, base 6 | Mêmes tables ; dernier repli, déjà utilisé par les TDB d'actes métiers |
-| — | Brevo (API) | Seule source des e-mails remis / ouverts / cliqués / rebonds. Accessible en lecture seule par le skill `brevo` (comptes `marketing`, `emplois` et `dora`) ; le compte du Marché n'a pas d'instance propre, il est partagé avec le compte `marketing` (voir « E-mails ») |
+| — | Brevo (API) | Seule source des e-mails remis / ouverts / cliqués / rebonds. Le compte Brevo du Marché n'est pas couvert par le skill `brevo`, qui lit d'autres comptes (`marketing`, `emplois`, `dora`) : aucun accès permanent à ce compte dans Autometa à ce jour |
 | — | Datadog, service `le-marche-prod` | Requêtes HTTP (URL complète, vue Django, code, IP, pays, `@usr.id`) et logs des tâches. **30 jours de rétention** |
 
 ## Tables principales (`raw_marche`)
@@ -114,7 +114,7 @@ Le Marché efface lui-même des données chaque nuit :
 - **Fournisseur** : Brevo. Expéditeurs : `ne-pas-repondre@`, `commercial@`, `lemarche@` sur `lemarche.inclusion.beta.gouv.fr`.
 - **Envoyés** : `conversations_templatetransactionalsendlog`, une ligne par envoi et par destinataire, rattachée au modèle (`templatetransactional.code`) et à l'objet (souvent le couple besoin × structure). La ligne est écrite **avant** l'appel à Brevo ; ni la réponse de Brevo ni l'identifiant du message ne sont conservés. Les e-mails d'inscription et de confirmation d'adresse n'y figurent pas.
 - **Remis, ouverts, cliqués, rebonds, bloqués** : **uniquement dans Brevo**. Le Marché ne reçoit aucun retour d'événement de Brevo (le seul webhook traite les réponses entrantes, rattachées aux conversations).
-- **Le compte Brevo est partagé** avec la PDI (webinaires) et Les Traiteurs Engagés : filtrer par expéditeur ou par modèle. Il n'existe pas d'instance Brevo propre au Marché dans Autometa : la lecture passe par le skill `brevo`, sur le compte `marketing` qu'il liste.
+- **Le compte Brevo est partagé** avec la PDI (webinaires) et Les Traiteurs Engagés : filtrer par expéditeur ou par modèle. C'est un compte distinct des comptes que lit le skill `brevo` : ses envois ne se lisent pas depuis Autometa.
 - **Ouvertures** : exclure l'événement `loadedByProxy` (pré-chargement d'Apple Mail).
 - **Brevo bloque d'office** les adresses désinscrites ou en échec définitif ; le Marché continue de leur écrire, ce qui gonfle les envois côté base.
 - **Rétention Brevo** : détail des événements disponible au moins depuis février 2026 au 9/11/2026 ; agrégats limités à 90 jours par appel, rapports quotidiens à 30 jours.
