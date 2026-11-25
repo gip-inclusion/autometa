@@ -195,7 +195,7 @@ def query_brevo(instance: str, method: str, params: dict | None = None, timeout:
 
 
 def query_attio(method: str, params: dict | None = None, timeout: int = 60) -> QueryResult:
-    """Lit le CRM Attio, sans emails ni téléphones (objects, attributes, options, records, count, lists, entries)."""
+    """Lit le CRM Attio sans emails ni téléphones, les contacts en totaux seulement. Ne lève jamais."""
     return query.execute_attio_query(method=method, caller=CallerType.APP, params=params, timeout=timeout)
 
 

@@ -1,6 +1,6 @@
 ---
 name: attio
-description: Lire le CRM Attio de l'équipe (structures, contacts, deals, listes de prospection) — chercher, filtrer, compter, sortir une liste. Lecture seule. À utiliser seulement quand la demande nomme Attio ou le CRM (suivi commercial, pipes de prospection). Pour compter ou lister des structures, voir les sources de données d'`AGENT.md`.
+description: Lire le CRM Attio de l'équipe (structures, contacts, deals, listes de prospection) — chercher, filtrer, compter, sortir une liste de structures ; les contacts en totaux seulement. Lecture seule. À utiliser seulement quand la demande nomme Attio ou le CRM (suivi commercial, pipes de prospection). Pour compter ou lister des structures, voir les sources de données d'`AGENT.md`.
 ---
 
 # Attio — lecteur du CRM
@@ -18,7 +18,7 @@ Accès **lecture seule** à l'API Attio (`api.attio.com/v2`) du workspace de l'�
 
 ## Données personnelles
 
-Les contacts portent des noms et des postes. Leurs emails et leurs téléphones ne sortent jamais du connecteur, ni pour l'agent ni pour un tableau de bord. Une liste nominative ne se sort que si la demande en a besoin (relire une cible), jamais pour illustrer un comptage. Pour une analyse, donner des totaux et des répartitions. Un filtre ne porte jamais sur un email ou un téléphone, quel que soit le nom de l'attribut : un total de 0 ou 1 dirait si une personne est dans le CRM. Le connecteur refuse un tel filtre avant de l'envoyer.
+Les contacts portent des noms et des postes, et tout utilisateur d'Autometa peut interroger le connecteur. Les contacts se comptent et se répartissent par un attribut à choix (`role`, `source_import`, un produit), sans liste nominative : le connecteur refuse `--search people` et un `--count people --by` sur le nom ou un texte libre. Leurs emails et leurs téléphones ne sortent jamais, ni pour l'agent ni pour un tableau de bord. Un filtre ne porte jamais sur un email ou un téléphone, quel que soit le nom de l'attribut ou l'objet traversé : un total de 0 ou 1 dirait si une personne est dans le CRM. Le connecteur refuse un tel filtre avant de l'envoyer.
 
 ## Limites
 
@@ -52,5 +52,6 @@ Sortie : JSON sur stdout. Chaque enregistrement est aplati en `{id, attribut: va
 
 - Dans `cron.py` : `query_attio("count", {"object": "companies", "by": "type_de_compte"})` (façade `lib.dashboard_api`).
 - En direct depuis la page : `/api/query` avec `{"source": "attio", "method": "entries", "params": {"list": "sales", "fields": ["stage"]}}`. Ce mode rend le tableau non publiable (voir `docs/interactive-dashboards.md`).
+- Dans un tableau publiable, ne publier que des agrégats (`count`), jamais une liste de structures ou d'entrées.
 
 Méthodes : `objects`, `attributes` (`object`), `options` (`object`, `attribute`), `records` (`object`, `filter`, `fields`, `limit`), `count` (`object`, `filter`, `by`), `lists`, `entries` (`list`, `filter`, `fields`). Un `count` sur toutes les structures prend une trentaine de secondes : dans une page, le faire dans `cron.py` plutôt qu'à l'ouverture.

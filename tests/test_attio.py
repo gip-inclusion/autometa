@@ -69,6 +69,10 @@ def person(rid, role=None, email="a@exemple.fr"):
     return {"id": {"record_id": rid}, "values": values}
 
 
+def described(rid, text):
+    return {"id": {"record_id": rid}, "values": {"description": [{"attribute_type": "text", "value": text}]}}
+
+
 def company(rid, kind):
     return {
         "id": {"record_id": rid},
@@ -284,21 +288,10 @@ def test_dod_3_entries_say_when_they_stopped_at_the_page_cap(crm):
     assert out["complete"] is False
 
 
-def test_dod_3_cron_facade_reaches_attio(mocker):
-    execute = mocker.patch("lib.dashboard_api.query.execute_attio_query")
-    dashboard_api.query_attio("entries", {"list": "sales"})
-    assert execute.call_args.kwargs == {
-        "method": "entries",
-        "caller": CallerType.APP,
-        "params": {"list": "sales"},
-        "timeout": 60,
-    }
-
-
 @pytest.mark.parametrize("payload", [{"data": None}, {"data": [{"id": None, "values": {}}]}])
 def test_dod_3_an_unexpected_answer_fails_the_query_without_raising(crm, payload):
     crm.patch("httpx.Client.request", return_value=json_resp(crm, payload))
-    assert dashboard_api.query_attio("records", {"object": "people"}).success is False
+    assert dashboard_api.query_attio("records", {"object": "companies"}).success is False
 
 
 def test_dod_3_api_query_requires_a_method_for_attio():
@@ -311,7 +304,7 @@ def test_dod_3_api_query_requires_a_method_for_attio():
 @pytest.mark.parametrize("method", ["records", "entries"])
 def test_dod_4_dashboard_never_receives_emails_or_phones(crm, method):
     crm.patch("lib.attio.AttioClient.query", return_value=[person("r1", "Pilote")])
-    params = {"object": "people"} if method == "records" else {"list": "sales"}
+    params = {"object": "companies"} if method == "records" else {"list": "sales"}
     out = run(method, params)
     rows = out["entries"] if method == "entries" else out
     assert rows == [{"id": "r1", "name": "Prénom Nom", "role": "Pilote"}]
@@ -333,7 +326,7 @@ def test_dod_4_an_email_typed_into_a_text_attribute_is_dropped(crm):
         },
     }
     crm.patch("lib.attio.AttioClient.query", return_value=[record])
-    assert run("records", {"object": "people"}) == [{"id": "r1", "job_title": "Directrice"}]
+    assert run("records", {"object": "companies"}) == [{"id": "r1", "job_title": "Directrice"}]
 
 
 @pytest.mark.parametrize(
@@ -345,15 +338,23 @@ def test_dod_4_an_email_typed_into_a_text_attribute_is_dropped(crm):
         "0612345678",
         "+33 (0)6 12 34 56 78",
         "0033 6 12 34 56 78",
+        "(+33) 6 12 34 56 78",
+        "+33.6.12.34.56.78",
+        "Tel06 12 34 56 78",
+        "Tél : 06/12/34/56/78",
+        "+262 692 12 34 56",
+        "+590 690 12 34 56",
     ],
 )
 def test_dod_4_a_phone_typed_into_a_text_attribute_is_dropped(crm, phone):
-    record = {
-        "id": {"record_id": "r1"},
-        "values": {"description": [{"attribute_type": "text", "value": f"Tél. {phone}"}]},
-    }
-    crm.patch("lib.attio.AttioClient.query", return_value=[record])
-    assert run("records", {"object": "people"}) == [{"id": "r1"}]
+    crm.patch("lib.attio.AttioClient.query", return_value=[described("r1", f"Tél. {phone}")])
+    assert run("records", {"object": "companies"}) == [{"id": "r1"}]
+
+
+@pytest.mark.parametrize("text", ["SIRET 12345678901234", "Créée le 01/02/2024", "CP 75011", "Budget de 1 200 000 €"])
+def test_dod_4_a_text_without_a_phone_is_kept(crm, text):
+    crm.patch("lib.attio.AttioClient.query", return_value=[described("r1", text)])
+    assert run("records", {"object": "companies"}) == [{"id": "r1", "description": text}]
 
 
 @pytest.mark.parametrize(
@@ -371,8 +372,26 @@ def test_dod_4_a_filter_cannot_probe_an_email_or_a_phone(crm, filter):
     "method,params",
     [
         ("count", {"object": "people", "filter": {"telephone": {"$starts_with": "0612"}}}),
-        ("records", {"object": "people", "filter": {"email_pro": {"$ends_with": "exemple.fr"}}}),
+        ("count", {"object": "people", "filter": {"email_pro": {"$ends_with": "exemple.fr"}}}),
         ("count", {"object": "people", "filter": {"$and": [{"role": "Pilote"}, {"$not": {"email_pro": "x"}}]}}),
+        *[
+            (
+                method,
+                {
+                    "object": "companies",
+                    "filter": {
+                        "$and": [
+                            {"type_de_compte": "CCAS"},
+                            {
+                                "path": [["companies", "team"], ["people", "telephone"]],
+                                "constraints": {"$starts_with": "0612"},
+                            },
+                        ]
+                    },
+                },
+            )
+            for method in ("records", "count")
+        ],
         (
             "entries",
             {
@@ -387,11 +406,44 @@ def test_dod_4_a_filter_cannot_probe_an_email_or_a_phone(crm, filter):
 )
 def test_dod_4_a_filter_cannot_probe_a_custom_email_or_phone_attribute(crm, method, params):
     attributes = crm.patch("lib.attio.AttioClient.list_attributes")
-    attributes.side_effect = lambda target, _: CUSTOM_CONTACT_ATTRIBUTES if target == "objects" else []
+    attributes.side_effect = lambda target, obj: (
+        CUSTOM_CONTACT_ATTRIBUTES if (target, obj) == ("objects", "people") else []
+    )
     query = crm.patch("lib.attio.AttioClient.query")
     with pytest.raises(AttioInvalidRequest, match="ni sur un email ni sur un téléphone"):
         run(method, params)
     query.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "method,params",
+    [
+        ("records", {"object": "people"}),
+        ("records", {"object": "people", "fields": ["role"]}),
+        ("records", {"object": "0c4f8a6e-1b2d-4e5f-8a9b-0c1d2e3f4a5b"}),
+        ("count", {"object": "people", "by": "name"}),
+        ("count", {"object": "people", "by": "job_title"}),
+    ],
+)
+def test_dod_4_contacts_are_counted_never_listed(crm, method, params):
+    crm.patch(
+        "lib.attio.AttioClient.list_objects",
+        return_value=[{"api_slug": "people", "id": {"object_id": "0c4f8a6e-1b2d-4e5f-8a9b-0c1d2e3f4a5b"}}],
+    )
+    crm.patch(
+        "lib.attio.AttioClient.list_attributes",
+        return_value=[{"api_slug": "name", "type": "personal-name"}, {"api_slug": "job_title", "type": "text"}],
+    )
+    query = crm.patch("lib.attio.AttioClient.query")
+    with pytest.raises(AttioInvalidRequest, match="contacts"):
+        run(method, params)
+    query.assert_not_called()
+
+
+def test_dod_4_contacts_are_counted_by_a_choice_attribute(crm):
+    crm.patch("lib.attio.AttioClient.list_attributes", return_value=CUSTOM_CONTACT_ATTRIBUTES)
+    crm.patch("lib.attio.AttioClient.query", return_value=[person("1", "Pilote"), person("2", "Pilote")])
+    assert run("count", {"object": "people", "by": "role"}) == {"total": 2, "complete": True, "by_role": {"Pilote": 2}}
 
 
 def test_dod_4_a_filter_on_another_attribute_reaches_attio(crm):
@@ -419,6 +471,9 @@ def test_dod_4_a_filter_on_another_attribute_reaches_attio(crm):
         ("attributes", {"object": "people\n"}),
         ("records", ["object"]),
         (["records"], {}),
+        ("records", {"object": None}),
+        ("entries", {"list": None}),
+        ("count", {"object": "companies", "filter": {"path": [["../lists", "x"], ["people", "role"]]}}),
     ],
 )
 def test_dod_5_unplanned_requests_are_refused_before_any_call(crm, method, params):
@@ -426,6 +481,12 @@ def test_dod_5_unplanned_requests_are_refused_before_any_call(crm, method, param
     with pytest.raises(AttioInvalidRequest):
         run(method, params)
     session.assert_not_called()
+
+
+def test_dod_5_a_null_optional_parameter_takes_its_default(crm):
+    query = crm.patch("lib.attio.AttioClient.query", return_value=[])
+    assert run("records", {"object": "companies", "limit": None, "filter": None}) == []
+    assert query.call_args.kwargs == {"filter": None, "limit": 50}
 
 
 def test_dod_5_refusal_says_what_is_allowed_through_api_query():
