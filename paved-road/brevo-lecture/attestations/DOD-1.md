@@ -11,9 +11,9 @@ platform win32 -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0
 rootdir: C:\Users\MeHd1\factory\plateforme-inclusion\data\autometa-pr\wt-brevo
 configfile: pytest.ini
 plugins: anyio-4.14.2, base-url-2.1.0, cov-7.1.0, mock-3.15.1, playwright-0.9.0, xdist-3.8.0
-collected 51 items / 46 deselected / 5 selected
+collected 51 items / 44 deselected / 7 selected
 
-tests\test_brevo.py .....                                                [100%]
+tests\test_brevo.py .......                                              [100%]
 
 ============================== warnings summary ===============================
 .venv\Lib\site-packages\fastapi\testclient.py:1
@@ -21,7 +21,7 @@ tests\test_brevo.py .....                                                [100%]
     from starlette.testclient import TestClient as TestClient  # noqa
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-================= 5 passed, 46 deselected, 1 warning in 3.98s =================
+================= 7 passed, 44 deselected, 1 warning in 3.02s =================
 ```
 
 **Contenu prouvé**
@@ -33,7 +33,7 @@ tests\test_brevo.py .....                                                [100%]
 | `scripts` | `259afd99e4b7b14939bca40632a369ba8e6ab55d` |
 | `skills` | `4be03b4085bfbd28a34cd5b69a2e30e2d02f032e` |
 | `alembic` | `4f8df4ea3d30c9cf88de80239bbf1223756a247a` |
-| `tests` | `9e7968928866dfa1082ea548f9fc27a9e25d4ccb` |
+| `tests` | `7a5d61e4ecba968bc98adc7202f9cecee563318f` |
 | `browser` | `6c0f7f6ea7fc16407a2fdc7cd11c7218c7b35ea5` |
 
 **Verdict** — démontré.
