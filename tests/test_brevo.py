@@ -79,16 +79,13 @@ def test_dod_1_templates_keep_name_subject_and_state(mocker):
     ]
 
 
-def test_dod_1_cron_facade_reaches_brevo(mocker):
-    execute = mocker.patch("lib.dashboard_api.query.execute_brevo_query")
-    dashboard_api.query_brevo("emplois", "templates")
-    assert execute.call_args.kwargs == {
-        "instance": "emplois",
-        "method": "templates",
-        "caller": CallerType.APP,
-        "params": None,
-        "timeout": 60,
-    }
+@pytest.mark.parametrize("payload", [["not", "a", "dict"], {"templates": ["x"]}])
+def test_facade_turns_an_unexpected_shape_into_a_failed_result(mocker, payload):
+    configure_account(mocker)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    mocker.patch("lib.brevo.httpx.HTTPTransport", return_value=transport)
+    result = dashboard_api.query_brevo("emplois", "templates")
+    assert result.success is False
 
 
 @pytest.mark.parametrize(
@@ -211,6 +208,7 @@ def test_dod_4_addresses_are_masked_in_text_fields(mocker):
         "subject": "Écrivez à b@exemple.fr",
         "previewText": "Contact : c@exemple.fr",
         "tag": "d@exemple.fr",
+        "sender": {"name": "contact@exemple.fr"},
     }
     answer(mocker, client, {"campaigns": [campaign]})
     [row] = client.list_campaigns()

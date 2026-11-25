@@ -575,7 +575,6 @@ def execute_brevo_query(
         "brevo.query",
         attrs,
         lambda: brevo.run(instance, method, params=params, timeout=timeout),
-        catches=(brevo.BrevoError,),
     )
 
 
