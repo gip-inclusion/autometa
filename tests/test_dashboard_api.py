@@ -225,6 +225,11 @@ RESULT = QueryResult(success=True, data=[])
             "execute_zendesk_view_dates",
             {"view_id": 3},
         ),
+        (
+            lambda: dashboard_api.query_brevo("emplois", "templates"),
+            "execute_brevo_query",
+            {"instance": "emplois", "method": "templates", "params": None, "timeout": 60},
+        ),
     ],
 )
 def test_query_delegates_as_an_app_caller(mocker, call, delegate, expected):
