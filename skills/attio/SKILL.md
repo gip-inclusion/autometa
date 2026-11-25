@@ -18,7 +18,7 @@ Accès **lecture seule** à l'API Attio (`api.attio.com/v2`) du workspace de l'�
 
 ## Données personnelles
 
-Les contacts portent des noms et des postes, et tout utilisateur d'Autometa peut interroger le connecteur. Les contacts se comptent et se répartissent par un attribut à choix (`role`, `source_import`, un produit), sans liste nominative : le connecteur refuse `--search people` et un `--count people --by` sur le nom ou un texte libre. Leurs emails et leurs téléphones ne sortent jamais, ni pour l'agent ni pour un tableau de bord. Un filtre ne porte jamais sur un email ou un téléphone, quel que soit le nom de l'attribut ou l'objet traversé : un total de 0 ou 1 dirait si une personne est dans le CRM. Le connecteur refuse un tel filtre avant de l'envoyer.
+Les contacts portent des noms et des postes, et tout utilisateur d'Autometa peut interroger le connecteur. Les contacts se comptent et se répartissent par un attribut à choix (`role`, `source_import`, un produit), sans liste nominative : le connecteur refuse `--search people`, un `--count people --by` sur le nom ou un texte libre, et un filtre sur le nom ou l'identifiant d'un contact. Leurs emails et leurs téléphones ne sortent jamais, ni pour l'agent ni pour un tableau de bord. Un filtre ne porte jamais sur un email ou un téléphone, quel que soit le nom de l'attribut ou l'objet traversé : un total de 0 ou 1 dirait si une personne est dans le CRM. Le connecteur refuse un tel filtre avant de l'envoyer.
 
 ## Limites
 
@@ -46,7 +46,7 @@ python skills/attio/scripts/query.py --lists
 python skills/attio/scripts/query.py --entries sales --fields stage
 ```
 
-Sortie : JSON sur stdout. Chaque enregistrement est aplati en `{id, attribut: valeur}` ; un attribut à plusieurs valeurs rend une liste ; une référence à un autre enregistrement rend son identifiant, à relire avec `--search` sur l'objet visé.
+Sortie : JSON sur stdout. Chaque enregistrement est aplati en `{id, attribut: valeur}` ; un attribut à plusieurs valeurs rend une liste ; une référence à un autre enregistrement rend son identifiant, à relire avec `--search` sur l'objet visé, sauf un contact, qui ne se relit pas un par un.
 
 ## Dans un tableau de bord
 

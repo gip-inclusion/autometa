@@ -269,55 +269,65 @@ def path_objects(node: Any) -> set[str]:
     return steps.union(*(path_objects(v) for v in node.values()))
 
 
-UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
-
-
 def is_people(c: AttioClient, obj: str) -> bool:
-    """L'objet des contacts, nommé par son slug ou par son identifiant."""
+    """L'objet des contacts, nommé par son slug ou par son identifiant, quelle que soit la casse."""
+    obj = obj.lower()
     if obj == "people":
         return True
-    return bool(UUID.fullmatch(obj)) and any(
-        o.get("api_slug") == "people" and (o.get("id") or {}).get("object_id") == obj for o in c.list_objects()
+    return bool(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", obj)) and any(
+        o.get("api_slug") == "people" and str((o.get("id") or {}).get("object_id")).lower() == obj
+        for o in c.list_objects()
     )
 
 
-def refuse_named_contacts(c: AttioClient, method: str, params: dict) -> None:
-    """Refuse ce qui sortirait les contacts un par un : leurs enregistrements, ou un comptage par nom ou texte libre."""
+def attribute_keys(attributes: list[dict], types: tuple[str, ...]) -> set[str]:
+    """Les slugs et identifiants, en minuscules, des attributs de ces types : un filtre peut nommer l'un ou l'autre."""
+    return {
+        str(key).lower()
+        for a in attributes
+        if a.get("type") in types
+        for key in (a.get("api_slug"), (a.get("id") or {}).get("attribute_id"))
+        if key
+    }
+
+
+def refuse_personal_reads(c: AttioClient, method: str, params: dict) -> None:
+    """Refuse ce qui désignerait une personne : ses coordonnées, ou un contact pris un par un."""
+    obj, by, filter = params.get("object"), params.get("by"), params.get("filter")
     # Why: la liste nominative des contacts n'est pas ouverte à tout utilisateur d'Autometa tant que les bizdevs ne
     # l'ont pas validée : les contacts se comptent et se répartissent, ils ne sortent pas un par un.
-    if method not in ("records", "count") or not is_people(c, params["object"]):
-        return
-    if method == "records":
+    people = obj is not None and method in ("records", "count") and is_people(c, obj)
+    if people and method == "records":
         raise AttioInvalidRequest("les contacts (people) se comptent avec count, ils ne se listent pas")
-    if by := params.get("by"):
-        types = {a.get("api_slug"): a.get("type") for a in c.list_attributes("objects", params["object"])}
-        if types.get(by) in ("personal-name", "text"):
-            raise AttioInvalidRequest(f"les contacts se répartissent par un attribut à choix, pas par {by}")
-
-
-def refuse_contact_filter(c: AttioClient, method: str, params: dict) -> None:
-    """Refuse un filtre qui nomme un attribut de type email ou téléphone, à n'importe quelle profondeur."""
+    if not filter and not (people and by):
+        return
     if method == "entries":
-        parents = c.get_list(params["list"]).get("parent_object") or []
-        found = c.list_attributes("lists", params["list"]) + [
-            a for p in parents for a in c.list_attributes("objects", p)
-        ]
-        read = {params["list"], *parents}
+        scope = {params["list"]: c.list_attributes("lists", params["list"])}
+        scope |= {p: c.list_attributes("objects", p) for p in c.get_list(params["list"]).get("parent_object") or []}
     else:
-        found = c.list_attributes("objects", params["object"])
-        read = {params["object"]}
+        scope = {obj: c.list_attributes("objects", obj)}
+    if people and by:
+        types = {a.get("api_slug"): a.get("type") for a in scope[obj]}
+        if types.get(by, "personal-name") in ("personal-name", "text"):
+            raise AttioInvalidRequest(f"les contacts se répartissent par un attribut à choix, pas par {by}")
+    if not filter:
+        return
     # Why: un chemin (`path`) traverse une référence, d'une structure vers ses contacts par exemple : le filtre peut
     # alors porter sur un attribut d'un autre objet, dont il faut lire les attributs aussi.
-    for obj in path_objects(params["filter"]) - read:
-        if not SLUG.fullmatch(obj):
-            raise AttioInvalidRequest(f"un chemin de filtre nomme {SLUG_TEXT}, reçu {obj!r}")
-        found += c.list_attributes("objects", obj)
-    contact = {a.get("api_slug") for a in found if a.get("type") in CONTACT_TYPES}
-    # Why: un attribut personnalisé (« telephone », « email_pro ») échappe au contrôle du texte, pas à son type.
-    # Toutes les chaînes du filtre sont lues, pour couvrir les clés comme les étapes des chemins.
-    if hits := contact & set(re.findall(r'"([^"]+)"', json.dumps(params["filter"]))):
+    for step in path_objects(filter) - set(scope):
+        if not SLUG.fullmatch(step):
+            raise AttioInvalidRequest(f"un chemin de filtre nomme {SLUG_TEXT}, reçu {step!r}")
+        scope[step] = c.list_attributes("objects", step)
+    # Why: un total de 0 ou 1 dirait si une personne est dans le CRM. Un attribut personnalisé (« telephone »)
+    # échappe au contrôle du texte, pas à son type ; le nom et l'identifiant d'un contact le désignent aussi.
+    refused = attribute_keys([a for attrs in scope.values() for a in attrs], CONTACT_TYPES)
+    for name, attrs in scope.items():
+        if is_people(c, name):
+            refused |= attribute_keys(attrs, ("personal-name",)) | {"record_id"}
+    if hits := refused & {s.lower() for s in re.findall(r'"([^"]+)"', json.dumps(filter))}:
         raise AttioInvalidRequest(
-            f"un filtre ne porte ni sur un email ni sur un téléphone (attribut refusé : {', '.join(sorted(hits))})"
+            "un filtre ne porte ni sur un email ni sur un téléphone, ni sur le nom ou l'identifiant d'un contact "
+            f"(attribut refusé : {', '.join(sorted(hits))})"
         )
 
 
@@ -330,7 +340,5 @@ def run(method: str, params: Optional[dict] = None, timeout: int = DEFAULT_TIMEO
     params = check_request("Attio", allowed, method, params, AttioInvalidRequest)
     check_params(params)
     with AttioClient(timeout=timeout) as client:
-        refuse_named_contacts(client, method, params)
-        if params.get("filter"):
-            refuse_contact_filter(client, method, params)
+        refuse_personal_reads(client, method, params)
         return METHODS[method][0](client, **params)

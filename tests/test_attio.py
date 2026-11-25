@@ -51,6 +51,8 @@ def crm(mocker):
     return mocker
 
 
+PEOPLE_ID = "0c4f8a6e-1b2d-4e5f-8a9b-0c1d2e3f4a5b"
+
 CUSTOM_CONTACT_ATTRIBUTES = [
     {"api_slug": "telephone", "type": "phone-number"},
     {"api_slug": "email_pro", "type": "email-address"},
@@ -312,6 +314,9 @@ def test_dod_4_dashboard_never_receives_emails_or_phones(crm, method):
 
 
 def test_dod_4_count_by_email_reveals_nothing(crm):
+    crm.patch(
+        "lib.attio.AttioClient.list_attributes", return_value=[{"api_slug": "email_addresses", "type": "email-address"}]
+    )
     crm.patch("lib.attio.AttioClient.query", return_value=[person("1"), person("2", email="b@exemple.fr")])
     out = run("count", {"object": "people", "by": "email_addresses"})
     assert out == {"total": 2, "complete": True, "by_email_addresses": {None: 2}}
@@ -420,22 +425,37 @@ def test_dod_4_a_filter_cannot_probe_a_custom_email_or_phone_attribute(crm, meth
     [
         ("records", {"object": "people"}),
         ("records", {"object": "people", "fields": ["role"]}),
-        ("records", {"object": "0c4f8a6e-1b2d-4e5f-8a9b-0c1d2e3f4a5b"}),
+        ("records", {"object": PEOPLE_ID}),
+        ("records", {"object": PEOPLE_ID.upper()}),
+        ("records", {"object": "People"}),
         ("count", {"object": "people", "by": "name"}),
         ("count", {"object": "people", "by": "job_title"}),
+        ("count", {"object": "people", "by": "id"}),
+        ("count", {"object": "people", "filter": {"name": {"full_name": {"$eq": "Jean Dupont"}}}, "by": "role"}),
+        ("count", {"object": "people", "filter": {"attr-name": {"$eq": "Jean Dupont"}}}),
+        ("count", {"object": "people", "filter": {"$and": [{"record_id": "r1"}, {"role": "Pilote"}]}}),
+        (
+            "records",
+            {
+                "object": "companies",
+                "filter": {"path": [["companies", "team"], ["people", "name"]], "constraints": {"full_name": "J. D."}},
+            },
+        ),
     ],
 )
 def test_dod_4_contacts_are_counted_never_listed(crm, method, params):
     crm.patch(
-        "lib.attio.AttioClient.list_objects",
-        return_value=[{"api_slug": "people", "id": {"object_id": "0c4f8a6e-1b2d-4e5f-8a9b-0c1d2e3f4a5b"}}],
+        "lib.attio.AttioClient.list_objects", return_value=[{"api_slug": "people", "id": {"object_id": PEOPLE_ID}}]
     )
-    crm.patch(
-        "lib.attio.AttioClient.list_attributes",
-        return_value=[{"api_slug": "name", "type": "personal-name"}, {"api_slug": "job_title", "type": "text"}],
-    )
+    people = [
+        {"api_slug": "name", "type": "personal-name", "id": {"attribute_id": "attr-name"}},
+        {"api_slug": "job_title", "type": "text"},
+        {"api_slug": "role", "type": "select"},
+    ]
+    attributes = crm.patch("lib.attio.AttioClient.list_attributes")
+    attributes.side_effect = lambda _, obj: [{"api_slug": "name", "type": "text"}] if obj == "companies" else people
     query = crm.patch("lib.attio.AttioClient.query")
-    with pytest.raises(AttioInvalidRequest, match="contacts"):
+    with pytest.raises(AttioInvalidRequest, match="contact"):
         run(method, params)
     query.assert_not_called()
 
@@ -444,6 +464,14 @@ def test_dod_4_contacts_are_counted_by_a_choice_attribute(crm):
     crm.patch("lib.attio.AttioClient.list_attributes", return_value=CUSTOM_CONTACT_ATTRIBUTES)
     crm.patch("lib.attio.AttioClient.query", return_value=[person("1", "Pilote"), person("2", "Pilote")])
     assert run("count", {"object": "people", "by": "role"}) == {"total": 2, "complete": True, "by_role": {"Pilote": 2}}
+
+
+def test_dod_4_a_structure_is_still_found_by_its_name(crm):
+    crm.patch("lib.attio.AttioClient.list_attributes", return_value=[{"api_slug": "name", "type": "text"}])
+    crm.patch("lib.attio.AttioClient.query", return_value=[company("c1", "CCAS")])
+    assert run("records", {"object": "companies", "filter": {"name": {"$contains": "CCAS"}}}) == [
+        {"id": "c1", "type_de_compte": "CCAS"}
+    ]
 
 
 def test_dod_4_a_filter_on_another_attribute_reaches_attio(crm):
