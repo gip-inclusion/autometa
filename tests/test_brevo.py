@@ -80,7 +80,7 @@ def test_dod_1_templates_keep_name_subject_and_state(mocker):
 
 
 @pytest.mark.parametrize("payload", [["not", "a", "dict"], {"templates": ["x"]}])
-def test_facade_turns_an_unexpected_shape_into_a_failed_result(mocker, payload):
+def test_dod_1_an_unexpected_answer_fails_the_query_without_raising(mocker, payload):
     configure_account(mocker)
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
     mocker.patch("lib.brevo.httpx.HTTPTransport", return_value=transport)
