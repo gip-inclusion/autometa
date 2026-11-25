@@ -39,7 +39,7 @@ def template(t: dict, with_content: bool) -> dict:
         "subject": masked(t.get("subject")),
         "isActive": t.get("isActive"),
         "tag": masked(t.get("tag")),
-        "sender": (t.get("sender") or {}).get("name"),
+        "sender": masked((t.get("sender") or {}).get("name")),
         "createdAt": t.get("createdAt"),
         "modifiedAt": t.get("modifiedAt"),
     }
@@ -62,7 +62,7 @@ def campaign(c: dict, with_content: bool) -> dict:
         "status": c.get("status"),
         "type": c.get("type"),
         "tag": masked(c.get("tag")),
-        "sender": (c.get("sender") or {}).get("name"),
+        "sender": masked((c.get("sender") or {}).get("name")),
         "listIds": (c.get("recipients") or {}).get("lists") or [],
         "createdAt": c.get("createdAt"),
         "scheduledAt": c.get("scheduledAt"),

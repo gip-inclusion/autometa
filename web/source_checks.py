@@ -5,6 +5,7 @@ import logging
 import httpx
 from sqlalchemy import text
 
+from lib import brevo
 from lib.query import (
     CallerType,
     execute_appli_monrecap_query,
@@ -126,7 +127,7 @@ def check_tally() -> tuple[bool, str]:
 
 def check_brevo(instance: str) -> tuple[bool, str]:
     resp = httpx.get(
-        "https://api.brevo.com/v3/smtp/templates",
+        f"{brevo.BASE_URL}/smtp/templates",
         headers={"api-key": get_source_config("brevo", instance)["api_key"], "accept": "application/json"},
         params={"limit": 1},
         timeout=PROBE_TIMEOUT_SEC,
