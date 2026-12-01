@@ -1,0 +1,24 @@
+format: pdi.agent/1
+slug: temoignages-monrecap
+title: Témoignages Mon Récap
+mission: >-
+  Repérer chaque jour, parmi les réponses au questionnaire de satisfaction de Mon Récap,
+  les témoignages qui méritent d'être partagés avec l'équipe — belle histoire, preuve de
+  valeur, critique précise ou idée d'amélioration.
+destinations:
+  - id: equipe-slack
+    channel: slack
+    target: equipe-mon-recap
+    mode: conversational
+schedule: daily
+preparations:
+  - type: cron
+    task: tally-monrecap
+subagents:
+  - type: classifier
+    model: "clef:27b"
+    question: >-
+      Ce témoignage illustre-t-il concrètement une expérience vécue, une preuve de valeur ajoutée,
+      une critique précise ou une idée d'amélioration de Mon Récap — sans se réduire à une
+      remarque sur le prix ou des coordonnées de contact ?
+    threshold: 0.7
