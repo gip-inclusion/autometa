@@ -24,6 +24,3 @@ updates:
       opentelemetry:
         patterns:
           - "opentelemetry*"
-      sentry:
-        patterns:
-          - "sentry-sdk"

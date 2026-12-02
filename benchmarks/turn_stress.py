@@ -77,7 +77,6 @@ class Bench:
             "S3_SECRET_KEY": "autometa",
             "SLACK_BOT_TOKEN": "",
             "SLACK_CHAT_APP_TOKEN": "",
-            "SENTRY_DSN": "",
             "ADMIN_USERS": "admin@localhost",
         }
 
