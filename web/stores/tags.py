@@ -3,9 +3,10 @@
 import re
 from typing import Optional
 
-from sqlalchemy import and_, case, distinct, func, or_, select
+from sqlalchemy import and_, case, distinct, func, or_, select, text
 
 from lib.taxonomy import expand_implications, invert_implications, load_implications
+from web import config
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
@@ -237,6 +238,33 @@ class TagsMixin:
 
             # Why: the legacy SQL joined reports with `AND r.id IS NULL`, which never matches — kept as no report.
             return [(conv_with_report_row(c, None, None), tags_by_conv.get(c.id, [])) for c in convs]
+
+    def search_conversation_ids_by_embedding(
+        self,
+        query_embedding: list[float],
+        max_distance: float,
+        user_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[str]:
+        """Ids de conversations les plus proches du sens de la requête, les plus proches d'abord."""
+        qvec = "[" + ",".join(str(float(v)) for v in query_embedding) + "]"
+        with get_db() as session:
+            rows = session.execute(
+                text("""
+                    select e.conversation_id as cid,
+                           min(e.embedding <=> cast(:qvec as vector)) as distance
+                    from conversation_message_embeddings e
+                    join conversations c on c.id = e.conversation_id
+                    where e.embedding_model = :model
+                      and (c.conv_type = 'exploration' or c.conv_type is null)
+                      and (:user_id is null or c.user_id = :user_id)
+                    group by e.conversation_id
+                    order by distance asc
+                    limit :limit
+                """),
+                {"qvec": qvec, "model": config.EMBEDDING_MODEL, "user_id": user_id, "limit": limit},
+            ).all()
+        return [row.cid for row in rows if row.distance <= max_distance]
 
     def search_conversation_ids_by_keyword(
         self, query: str, user_id: Optional[str] = None, limit: int = 100
