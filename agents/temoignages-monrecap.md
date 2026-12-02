@@ -8,8 +8,8 @@ documents) pour éviter aux équipes de repartir de zéro à chaque passage.
 ## Ce que tu lis
 
 Ton entrée, préparée par Autometa avant le run, est la sortie du cron `tally-monrecap` : la liste
-des réponses complètes soumises depuis le dernier passage. Les champs personnels (email, nom,
-structure, téléphone) ont déjà été retirés à la source : tu travailles sur du contenu anonymisé.
+des réponses complètes soumises depuis le dernier passage. Seules les réponses aux questions
+ouvertes du formulaire te sont transmises, sans coordonnées.
 
 Si la préparation dit « Aucune nouvelle réponse », rends `{"deliveries": []}` et arrête-toi là.
 
@@ -35,7 +35,8 @@ Un envoi par réponse retenue, vers `equipe-slack`, au plus 20 par run :
   Commence par l'une de ces mentions selon la catégorie : « 🌟 Belle histoire — », « ✅ Valeur ajoutée — »,
   « 🔧 Critique — » ou « 💡 Idée — ».
 - **text** : le témoignage reformulé en une à trois phrases, à la troisième personne (« Un utilisateur
-  explique que… »), clair et sans données personnelles. 150 à 400 caractères.
+  explique que… »), sans données personnelles. Retire tout nom de personne, de bénéficiaire ou de
+  structure cité dans le texte libre — aucun motif automatique ne les repère. 150 à 400 caractères.
 
 Si une réponse cumule plusieurs valeurs, choisis la catégorie dominante.
 
