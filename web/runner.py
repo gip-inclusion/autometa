@@ -13,7 +13,6 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
-import sentry_sdk
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -36,7 +35,6 @@ from .helpers import format_future_date, utcnow
 from .otel import SpanStack, extract_trace_context, inject_trace_headers
 from .redis_conn import get_redis
 from .request_context import reset_conversation_id, set_conversation_id
-from .sentry import set_user_context
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -200,8 +198,7 @@ class TaskRunner:
                     continue
                 await r.set(f"{PREFIX}:running:{conv_id}", self._worker_id, ex=300)
                 turn = await asyncio.to_thread(prepare_turn, conv_id, await pick_backend())
-                # Why: "sentry_trace" was the pre-OTel key. Keep one release for rolling deploys.
-                trace_headers = payload.get("trace_headers") or payload.get("sentry_trace") or {}
+                trace_headers = payload.get("trace_headers") or {}
                 task = asyncio.create_task(
                     self._run_agent(conv_id, payload["prompt"], payload.get("user_email"), trace_headers, turn)
                 )
@@ -398,7 +395,6 @@ class TaskRunner:
                 # Sans ce filet elle resterait bloquée jusqu'au redémarrage du worker : le heartbeat
                 # rafraîchit la clé running: tant que _running la contient, donc le sweep l'ignore.
                 logger.exception("Fallback replay setup failed for %s", conversation_id)
-                sentry_sdk.capture_exception()
                 await self._abandon_conversation(conversation_id, limit_message)
                 return
 
@@ -413,7 +409,6 @@ class TaskRunner:
             # laisserait la conversation dans _running : le heartbeat rafraîchirait sa clé running:
             # indéfiniment, le sweep l'ignorerait, et le créneau serait perdu jusqu'au redémarrage.
             logger.exception("Agent task failed outside the stream for %s", conversation_id)
-            sentry_sdk.capture_exception()
             await self._abandon_conversation(conversation_id, "*Une erreur s'est produite, merci de réessayer.*")
 
     async def _stream_turn(
@@ -467,9 +462,6 @@ class TaskRunner:
             context=parent_ctx,
             attributes={"conversation_id": conversation_id, "agent_backend": turn.backend},
         ) as span:
-            if user_email:
-                set_user_context(user_email)
-            sentry_sdk.set_tag("agent_backend", turn.backend)
             conv_token = set_conversation_id(conversation_id)
 
             try:
@@ -502,11 +494,6 @@ class TaskRunner:
                                     "Agent exceeded tool call budget (%d) for %s",
                                     config.MAX_TOOL_CALLS,
                                     conversation_id,
-                                )
-                                sentry_sdk.add_breadcrumb(
-                                    message=f"Tool call budget exceeded: {tool_call_count}",
-                                    category="agent",
-                                    level="warning",
                                 )
                                 await backend.cancel(conversation_id)
                                 store.add_message(
@@ -590,7 +577,6 @@ class TaskRunner:
             except Exception:
                 logger.exception("Agent error for %s", conversation_id)
                 span.set_status(Status(StatusCode.ERROR))
-                sentry_sdk.capture_exception()
                 agent_status = "error"
             finally:
                 _close_tool_log()
@@ -816,9 +802,6 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
-        sentry_sdk.capture_message(
-            f"Resume unavailable for conversation {conv_id}; using history fallback", level="warning"
-        )
 
     # Why: ce qui suit la dernière question vue (sa réponse, « Interrompu », les alertes) est déjà dans la
     # session ou n'est que du bruit — le rattrapage part de la question suivante, et s'arrête avant celle

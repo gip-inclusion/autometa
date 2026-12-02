@@ -3,7 +3,6 @@
 import os
 from pathlib import Path
 
-import sentry_sdk
 from dotenv import load_dotenv
 
 from web.environment import Environment
@@ -157,15 +156,7 @@ PUBLIC_DASHBOARDS_PROD_URL = os.getenv("PUBLIC_DASHBOARDS_URL_PROD", "https://st
 
 # Deployment environment — capabilities (is_server, owns_shared_db) live in web/environment.py.
 # "prod" (matometa), "staging" (autometa-staging), "review" (PR apps); unset ⇒ "dev" (local).
-try:
-    ENV = Environment.current(os.getenv("AUTOMETA_ENV"))
-except ValueError as exc:
-    # Why: le crash survient à l'import, avant init_sentry() — sans capture explicite,
-    # une valeur AUTOMETA_ENV invalide tuerait le boot sans rien remonter à Sentry.
-    sentry_sdk.init(dsn=os.getenv("SENTRY_DSN", ""))
-    sentry_sdk.capture_exception(exc)
-    sentry_sdk.flush()
-    raise
+ENV = Environment.current(os.getenv("AUTOMETA_ENV"))
 
 if ENV.seeds_fixtures:
     # Why: la conversation d'administrateur du jeu de démonstration (lib/review_fixtures.py) appartient
@@ -261,12 +252,6 @@ ADDITIONAL_DIRS = ["/tmp", str(DATA_DIR / "cache"), str(INTERACTIVE_DIR), str(KN
 
 # Scalingo injecte APP (nom de l'app : matometa, autometa-staging, autometa-staging-prNNN).
 APP_NAME = os.getenv("APP", ENV.value)
-
-# Sentry
-SENTRY_DSN = os.getenv("SENTRY_DSN", "")
-SENTRY_ENVIRONMENT = ENV.value
-SENTRY_TRACES_SAMPLE_RATE = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.2"))
-SENTRY_PROFILES_SAMPLE_RATE = float(os.getenv("SENTRY_PROFILES_SAMPLE_RATE", "0"))
 
 # Data Inclusion datawarehouse (PostgreSQL via SSH tunnel)
 DATA_INCLUSION_DATABASE_URL = os.getenv("DATA_INCLUSION_DATABASE_URL", "")

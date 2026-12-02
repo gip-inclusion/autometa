@@ -4,7 +4,6 @@ import importlib
 
 import httpx
 import pytest
-from sentry_sdk.scrubber import DEFAULT_DENYLIST
 
 from web import scalingo
 
@@ -14,12 +13,6 @@ def configured(mocker):
     mocker.patch.object(scalingo.config, "SCALINGO_API_TOKEN", "tk-secret")
     mocker.patch.object(scalingo.config, "SCALINGO_APP_NAME", "matometa")
     mocker.patch.object(scalingo.config, "SCALINGO_API_URL", "https://api.osc-fr1.scalingo.com")
-
-
-def test_the_bearer_lives_in_a_local_sentry_knows_how_to_scrub():
-    # Why: l'EventScrubber de Sentry filtre les variables locales par nom et ne connaît pas
-    # `bearer` — sous ce nom, le jeton remonterait en clair dans les locals d'une exception.
-    assert set(scalingo.start_one_off.__code__.co_varnames) & set(DEFAULT_DENYLIST)
 
 
 def test_is_configured_requires_both_the_token_and_the_app(mocker):

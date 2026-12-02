@@ -16,7 +16,7 @@ Spec de référence : `docs/plans/2026-08-11-review-apps-ci-design.md`.
 - API Scalingo : `https://api.osc-fr1.scalingo.com/v1`. Échange de token : `https://auth.scalingo.com/v1/tokens/exchange`.
 - Secret CI : `SCALINGO_REVIEW_APP_TOKEN`, dans l'Environment GitHub `review-app` (déjà créé).
 - HTTP exclusivement en `httpx`, avec un `timeout=` explicite à chaque appel (`.claude/rules/code.md`).
-- Aucune lecture de variable d'environnement dans le script : `web/config.py` est le seul endroit autorisé, et il n'est pas importable en CI (il exige `DATABASE_URL` et charge Sentry). Le token arrive donc par **stdin**, jamais par `argv` (visible dans `ps`) ni par `os.environ`.
+- Aucune lecture de variable d'environnement dans le script : `web/config.py` est le seul endroit autorisé, et il n'est pas importable en CI (il exige `DATABASE_URL`). Le token arrive donc par **stdin**, jamais par `argv` (visible dans `ps`) ni par `os.environ`.
 - Imports groupés en tête de module, pas d'imports différés.
 - Pas de commentaire décrivant ce que fait le code. Docstrings d'une ligne maximum.
 - Pas de préfixe `_` par habitude : le réserver aux symboles volontairement privés.

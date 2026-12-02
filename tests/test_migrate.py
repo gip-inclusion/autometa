@@ -34,12 +34,9 @@ def test_wait_for_database_gives_up_at_the_deadline(mocker):
 def test_main_aborts_without_running_alembic_when_the_database_never_comes_up(mocker):
     mocker.patch("lib.migrate.wait_for_database", return_value=False)
     run = mocker.patch("lib.migrate.subprocess.run")
-    mocker.patch("lib.migrate.init_sentry")
-    capture = mocker.patch("lib.migrate.sentry_sdk.capture_message")
 
     assert migrate.main() == 1
     run.assert_not_called()
-    assert capture.call_args.kwargs.get("level") == "error"
 
 
 def test_main_runs_upgrade_head(mocker):
@@ -49,25 +46,3 @@ def test_main_runs_upgrade_head(mocker):
 
     assert migrate.main() == 0
     assert [c.args[0] for c in run.call_args_list] == [["alembic", "upgrade", "head"]]
-
-
-def test_main_reports_failure_to_sentry(mocker):
-    mocker.patch("lib.migrate.wait_for_database", return_value=True)
-    run = mocker.patch("lib.migrate.subprocess.run")
-    run.return_value.returncode = 1
-    init = mocker.patch("lib.migrate.init_sentry")
-    capture = mocker.patch("lib.migrate.sentry_sdk.capture_message")
-
-    assert migrate.main() == 1
-    init.assert_called_once()
-    assert capture.call_args.kwargs.get("level") == "error"
-
-
-def test_main_success_does_not_report(mocker):
-    mocker.patch("lib.migrate.wait_for_database", return_value=True)
-    run = mocker.patch("lib.migrate.subprocess.run")
-    run.return_value.returncode = 0
-    capture = mocker.patch("lib.migrate.sentry_sdk.capture_message")
-
-    assert migrate.main() == 0
-    capture.assert_not_called()

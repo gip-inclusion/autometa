@@ -135,12 +135,12 @@ def test_a_missing_session_alerts_only_when_the_engine_had_one(mocker, had_sessi
     _setup(
         mocker, [_msg(1, "user", "Q1"), _msg(2, "user", "Q2")], session_id="s" if had_session else None, resumable=False
     )
-    capture = mocker.patch.object(runner.sentry_sdk, "capture_message")
+    warn = mocker.patch.object(runner.logger, "warning")
 
     turn = runner.prepare_turn("c1", "cli")
 
     assert _contents(turn) == ["Q1"]
-    assert capture.called is alerted
+    assert any(c.args[0].startswith("Session file") for c in warn.call_args_list) is alerted
 
 
 def test_every_bootstrap_is_journalised_with_its_size(mocker):
