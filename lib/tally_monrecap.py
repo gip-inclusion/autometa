@@ -23,8 +23,25 @@ _state = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
-_PII_TYPES = {"INPUT_EMAIL", "INPUT_PHONE"}
-_PII_KEYWORDS = {"nom", "prénom", "prenom", "e-mail", "email", "structure", "organisation", "société", "societe"}
+# Questions autorisées à publier — toute question absente (y compris les champs cachés) est ignorée.
+_ALLOWED_QUESTION_IDS = {
+    "lbVK5o",
+    "XxvEad",
+    "xX94Bd",
+    "VLKbRl",
+    "1V2op4",
+    "pOPpky",
+    "MRdp7E",
+    "GxYXye",
+    "VLovyj",
+    "0BN6Z6",
+    "pbR6jZ",
+    "RG8vlK",
+    "xV0Bgk",
+    "erN2gJ",
+    "rj2GWo",
+    "2EO15e",
+}
 
 
 def _read_cursor() -> datetime | None:
@@ -51,52 +68,46 @@ def _write_cursor(cursor: datetime) -> None:
         conn.execute(stmt)
 
 
-def _submission_time(sub: dict) -> datetime | None:
+def submission_time(sub: dict) -> datetime | None:
     raw = sub.get("submittedAt") or sub.get("createdAt")
     if not raw:
         return None
     return datetime.fromisoformat(raw.replace("Z", "+00:00"))
 
 
-def _is_pii(label: str, q_type: str) -> bool:
-    if q_type in _PII_TYPES:
-        return True
-    return any(kw in label.lower() for kw in _PII_KEYWORDS)
-
-
-def _format_field(field: dict) -> str | None:
-    label = str(field.get("label") or field.get("key") or "")
-    q_type = str(field.get("type") or "")
-    value = field.get("value")
-    if value is None or value == "" or value == []:
+def format_response(response: dict, questions: dict[str, dict]) -> str | None:
+    q_id = response.get("questionId", "")
+    if q_id not in _ALLOWED_QUESTION_IDS:
         return None
-    if _is_pii(label, q_type):
+    answer = response.get("answer")
+    if answer is None or answer == "" or answer == []:
         return None
-    if isinstance(value, list):
-        text = ", ".join(str(v) for v in value if v is not None)
+    title = (questions.get(q_id) or {}).get("title") or ""
+    if isinstance(answer, list):
+        text = ", ".join(str(v) for v in answer if v is not None)
     else:
-        text = str(value)
-    return f"**{label}** : {text}" if label else text
+        text = str(answer)
+    return f"**{title}** : {text}" if title else text
 
 
-def _format_submission(index: int, total: int, sub: dict) -> str:
-    t = _submission_time(sub)
+def format_submission(index: int, total: int, sub: dict, questions: dict[str, dict]) -> str:
+    t = submission_time(sub)
     date_str = t.strftime("%Y-%m-%d %H:%M UTC") if t else "date inconnue"
     lines = [f"Réponse {index}/{total} · {date_str}"]
-    for field in sub.get("fields", []):
-        line = _format_field(field)
+    for response in sub.get("responses", []):
+        line = format_response(response, questions)
         if line:
             lines.append(line)
     return "\n".join(lines)
 
 
-def _filter_new(subs: list[dict], cursor: datetime | None) -> list[dict]:
+def filter_new(subs: list[dict], cursor: datetime | None) -> list[dict]:
     if not cursor:
         return subs
-    return [s for s in subs if (t := _submission_time(s)) is not None and t > cursor]
+    return [s for s in subs if (t := submission_time(s)) is not None and t > cursor]
 
 
-def _start_date(cursor: datetime | None) -> str:
+def query_start(cursor: datetime | None) -> str:
     if cursor:
         return (cursor - timedelta(days=1)).date().isoformat()
     return (datetime.now(UTC) - timedelta(days=30)).date().isoformat()
@@ -104,30 +115,32 @@ def _start_date(cursor: datetime | None) -> str:
 
 def main() -> None:
     cursor = _read_cursor()
-    start_date = _start_date(cursor)
-    since_str = cursor.strftime("%Y-%m-%d") if cursor else start_date
+    start = query_start(cursor)
+    since_str = cursor.strftime("%Y-%m-%d") if cursor else start
 
     with TallyClient() as client:
         form = client.get_form(FORM_ID)
         form_name = form.get("name") or form.get("title") or FORM_ID
-        all_subs = list(client.iter_submissions(FORM_ID, start_date=start_date, filter="completed"))
+        # Questions au niveau page (hors soumissions) — même liste sur toutes les pages
+        first_page = client.list_submissions(FORM_ID, start_date=start, filter="completed", page=1, limit=1)
+        questions = {q["id"]: q for q in first_page.get("questions", [])}
+        all_subs = list(client.iter_submissions(FORM_ID, start_date=start, filter="completed"))
 
-    new_subs = _filter_new(all_subs, cursor)
+    new_subs = filter_new(all_subs, cursor)
 
     if not new_subs:
         print(f"Aucune nouvelle réponse complète depuis {since_str}.")
         return
 
-    new_subs.sort(key=lambda s: _submission_time(s) or datetime(2000, 1, 1, tzinfo=UTC))
-
-    latest = max((t for s in new_subs if (t := _submission_time(s))), default=None)
+    new_subs.sort(key=lambda s: submission_time(s) or datetime(2000, 1, 1, tzinfo=UTC))
+    latest = max((t for s in new_subs if (t := submission_time(s))), default=None)
 
     print(f"Formulaire : {form_name}")
     print(f"Nouvelles réponses complètes depuis {since_str} : {len(new_subs)}")
     print()
     for i, sub in enumerate(new_subs, 1):
         print("---")
-        print(_format_submission(i, len(new_subs), sub))
+        print(format_submission(i, len(new_subs), sub, questions))
     print("---")
 
     if latest:
