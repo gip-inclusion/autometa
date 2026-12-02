@@ -234,6 +234,7 @@ def execute_autometa_tables_query(
     sql: str,
     caller: CallerType,
     timeout: int = 60,
+    params: dict | None = None,
 ) -> QueryResult:
     """Execute a SQL query on autometa_tables_db. Returns QueryResult, never raises."""
     from web import config
@@ -251,6 +252,7 @@ def execute_autometa_tables_query(
                 database_url=config.AUTOMETA_TABLES_DATABASE_URL,
                 sql=sql,
                 source="autometa_tables_db",
+                params=params,
                 timeout=timeout,
             )
         )
