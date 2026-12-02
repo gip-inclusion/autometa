@@ -35,6 +35,7 @@ def wait_for_database(timeout: float = DATABASE_WAIT_SECONDS) -> bool:
 
 def main() -> int:
     if not wait_for_database():
+        logger.error("Deploy migration aborted: database never became reachable")
         return 1
     result = subprocess.run(["alembic", "upgrade", "head"])
     if result.returncode != 0:

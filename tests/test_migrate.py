@@ -34,9 +34,11 @@ def test_wait_for_database_gives_up_at_the_deadline(mocker):
 def test_main_aborts_without_running_alembic_when_the_database_never_comes_up(mocker):
     mocker.patch("lib.migrate.wait_for_database", return_value=False)
     run = mocker.patch("lib.migrate.subprocess.run")
+    error = mocker.patch("lib.migrate.logger.error")
 
     assert migrate.main() == 1
     run.assert_not_called()
+    error.assert_called_once()
 
 
 def test_main_runs_upgrade_head(mocker):
