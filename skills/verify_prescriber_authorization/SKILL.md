@@ -37,22 +37,31 @@ Un identifiant n'entre dans une requête que s'il est un entier, un SIRET que s'
 Rassembler d'abord les faits structurés ; le web ne sert qu'en dernier recours.
 
 1. **SIRENE** : `python -m skills.verify_prescriber_authorization.scripts.establishment <SIRET>` —
-   état, siège ou secondaire, dates de création, forme juridique avec son libellé, activité, numéros
-   FINESS, lien vers la fiche. Pour une commune, il cherche un CCAS ou CIAS ouvert dans la même commune ; pour un
-   ministère, il rappelle que PJJ et SPIP ont leur propre service territorial.
-2. **Précédents sur La plateforme** (skill `autometa_tables_db`) : les organisations du même SIREN et
-   leur statut. Un **doublon** est une organisation de même SIRET et de même type déjà habilitée. Un
-   même SIRET avec des types différents est normal (gestionnaire CHRS + CHU, services d'un
-   département).
+   état, siège ou secondaire, dates de création, forme juridique avec son libellé, activité, lien
+   vers la fiche. Il donne aussi la catégorie FINESS (CADA, CHRS, pension de famille…) des
+   établissements du SIRET et des autres établissements du même SIREN : c'est souvent le fait
+   décisif, et un établissement du SIREN qui porte le nom déclaré signale un SIRET à corriger. Pour
+   une commune, il cherche un CCAS ou CIAS ouvert dans la même commune ; pour un ministère, il
+   rappelle que PJJ et SPIP ont leur propre service territorial.
+2. **Précédents sur La plateforme** (skill `autometa_tables_db`). D'abord le même SIRET : un
+   **doublon** est une organisation de même SIRET et de même type déjà habilitée. Un même SIRET avec
+   des types différents est normal (gestionnaire CHRS + CHU, services d'un département).
    ```sql
-   SELECT id, nom, type, habilitée, date_inscription, siret_org_prescripteur
-   FROM organisations WHERE left(siret_org_prescripteur, 9) = '<SIREN>'
+   SELECT id, nom, type, habilitée, date_inscription
+   FROM organisations WHERE siret_org_prescripteur = '<SIRET>' AND id <> <id>
+   ```
+   Puis le SIREN, en comptes seulement : un grand réseau (France Travail, Coallia) y a des centaines
+   d'organisations.
+   ```sql
+   SELECT type, habilitée, count(*) FROM organisations
+   WHERE left(siret_org_prescripteur, 9) = '<SIREN>' AND id <> <id> GROUP BY 1, 2 ORDER BY 3 DESC
    ```
 3. **data·inclusion** (skill `autometa_tables_db`), hors source `emplois-de-linclusion`, qui ne fait
    que reprendre la déclaration :
    ```sql
    SELECT source, nom, siret, commune, site_web, reseaux_porteurs FROM data_inclusion.structures_v1
    WHERE left(siret, 9) = '<SIREN>' AND source <> 'emplois-de-linclusion'
+   ORDER BY siret = '<SIRET>' DESC LIMIT 20
    ```
 4. **Liste de référence** : l'article Zendesk Guide 14733442624657 « Liste des prescripteurs
    habilités au national », relu à chaque vérification (il est modifié de temps en temps). Citer la
