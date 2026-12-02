@@ -34,39 +34,28 @@ Un identifiant n'entre dans une requête que s'il est un entier, un SIRET que s'
 
 ## Méthode
 
-Rassembler d'abord les faits structurés ; le web ne sert qu'en dernier recours.
+Un seul appel rassemble les faits structurés ; le web ne sert qu'en dernier recours.
 
-1. **SIRENE** : `python -m skills.verify_prescriber_authorization.scripts.establishment <SIRET>` —
-   état, siège ou secondaire, dates de création, forme juridique avec son libellé, activité, lien
-   vers la fiche. Il donne aussi la catégorie FINESS (CADA, CHRS, pension de famille…) des
-   établissements du SIRET et des autres établissements du même SIREN : c'est souvent le fait
-   décisif, et un établissement du SIREN qui porte le nom déclaré signale un SIRET à corriger. Pour
-   une commune, il cherche un CCAS ou CIAS ouvert dans la même commune ; pour un ministère, il
-   rappelle que PJJ et SPIP ont leur propre service territorial.
-2. **Précédents sur La plateforme** (skill `autometa_tables_db`). D'abord le même SIRET : un
-   **doublon** est une organisation de même SIRET et de même type déjà habilitée. Un même SIRET avec
-   des types différents est normal (gestionnaire CHRS + CHU, services d'un département).
-   ```sql
-   SELECT id, nom, type, habilitée, date_inscription
-   FROM organisations WHERE siret_org_prescripteur = '<SIRET>' AND id <> <id>
-   ```
-   Puis le SIREN, en comptes seulement : un grand réseau (France Travail, Coallia) y a des centaines
-   d'organisations.
-   ```sql
-   SELECT type, habilitée, count(*) FROM organisations
-   WHERE left(siret_org_prescripteur, 9) = '<SIREN>' AND id <> <id> GROUP BY 1, 2 ORDER BY 3 DESC
-   ```
-3. **data·inclusion** (skill `autometa_tables_db`), hors source `emplois-de-linclusion`, qui ne fait
-   que reprendre la déclaration :
-   ```sql
-   SELECT source, nom, siret, commune, site_web, reseaux_porteurs FROM data_inclusion.structures_v1
-   WHERE left(siret, 9) = '<SIREN>' AND source <> 'emplois-de-linclusion'
-   ORDER BY siret = '<SIRET>' DESC LIMIT 20
-   ```
-4. **Liste de référence** : l'article Zendesk Guide 14733442624657 « Liste des prescripteurs
-   habilités au national », relu à chaque vérification (il est modifié de temps en temps). Citer la
-   catégorie retenue par son libellé dans la liste, sans numéro inventé.
-5. **Type « Autre »** : une habilitation préfectorale arrive toujours en « Autre » (OHPD et OCASF ne
+1. **Faits** : `python -m skills.verify_prescriber_authorization.scripts.establishment <SIRET> --org <id>`
+   (`--org` seulement si l'identifiant est connu). Il donne, en une à deux secondes :
+   - **SIRENE** : état, siège ou secondaire, dates de création, forme juridique avec son libellé,
+     activité, lien vers la fiche. Pour une commune, les CCAS et CIAS ouverts dans la commune ; pour
+     un ministère, le rappel que PJJ et SPIP ont leur propre service territorial.
+   - **FINESS** : la catégorie (CADA, CHRS, pension de famille…) des établissements du SIRET et des
+     autres établissements du SIREN. C'est souvent le fait décisif, et un établissement du SIREN qui
+     porte le nom déclaré signale un SIRET à corriger.
+   - **La plateforme**, hors l'organisation vérifiée : les organisations au même SIRET, puis les
+     comptes par type au même SIREN. Un **doublon** est une organisation de même SIRET et de même
+     type déjà habilitée. Un même SIRET avec des types différents est normal (gestionnaire CHRS +
+     CHU, services d'un département).
+   - **Domaines des membres** (avec `--org`), calculés sans lire les adresses. La table
+     `utilisateurs` ne porte qu'un rattachement par personne : un membre peut manquer.
+   - **data·inclusion** au même SIREN, hors la source `emplois-de-linclusion`, qui ne fait que
+     reprendre la déclaration.
+   - **Liste nationale** : l'article Zendesk Guide « Liste des prescripteurs habilités au national »,
+     relu à chaque appel. Citer la catégorie retenue par son libellé dans la liste, sans numéro
+     inventé.
+2. **Type « Autre »** : une habilitation préfectorale arrive toujours en « Autre » (OHPD et OCASF ne
    sont pas proposés à l'inscription). La structure dépose sa pièce via un formulaire, qui crée un
    ticket « Habilitation Préfectorale à vérifier » (étiquette
    `zammadix_habilitation_prefectorale`) avec l'identifiant de l'organisation et un lien vers le
@@ -74,15 +63,11 @@ Rassembler d'abord les faits structurés ; le web ne sert qu'en dernier recours.
    préfectoral d'habilitation IAE (préfecture, date, durée), ou autre chose (agrément d'ESAT,
    récépissé d'association, déclaration d'organisme de formation, avis SIRENE, arrêté national de
    2021…). Sans ticket : le dire, la pièce n'a pas été déposée.
-6. **Web, en dernier recours** (WebFetch) : https://annuaire.action-sociale.org, sites en .gouv.fr,
-   annuaires de réseau, site de la structure.
-7. **Domaine** : ceux des membres se calculent en SQL, sans jamais lire les adresses. La table
-   `utilisateurs` ne porte qu'un rattachement par personne : un membre peut manquer.
-   ```sql
-   SELECT DISTINCT split_part(email, '@', 2) AS domaine FROM utilisateurs WHERE id_organisation = <id>
-   ```
-   Un domaine n'est accepté que si une source tierce le relie au SIRET. Une messagerie grand public
-   (gmail.com, orange.fr, hotmail.fr, laposte.net…) ne prouve rien.
+3. **Web, seulement si ces faits ne suffisent pas** (WebFetch) : https://annuaire.action-sociale.org,
+   sites en .gouv.fr, annuaires de réseau, site de la structure.
+
+Un domaine n'est accepté que si une source tierce le relie au SIRET. Une messagerie grand public
+(gmail.com, orange.fr, hotmail.fr, laposte.net…) ne prouve rien.
 
 ## Règles
 
