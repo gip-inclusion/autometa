@@ -26,7 +26,6 @@ from .publications import list_publications
 from .redis_conn import close_redis
 from .request_context import request_id_middleware
 from .runner import runner
-from .sentry import init_sentry, set_user_context
 from .warmup import run as warmup
 
 # FIXME(vperron): have a logging level config ?
@@ -37,9 +36,7 @@ for _logger_name in ("botocore", "boto3", "urllib3", "s3transfer", "httpcore", "
     logging.getLogger(_logger_name).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
-# Why: OTel must init before Sentry so SentrySpanProcessor is wired before any span is created.
 init_otel()
-init_sentry()
 
 if config.MEMORY_PROFILE_DEEP:
     tracemalloc.start(10)
@@ -95,14 +92,6 @@ instrument_app(app)
 
 app.middleware("http")(request_id_middleware)
 app.middleware("http")(csp.csp_middleware)
-
-
-@app.middleware("http")
-async def sentry_user_middleware(request: Request, call_next):
-    """Attach the authenticated user to every Sentry event/transaction."""
-    email = request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER
-    set_user_context(email)
-    return await call_next(request)
 
 
 app.mount("/static", StaticFiles(directory="web/static"), name="static")

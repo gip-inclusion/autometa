@@ -24,8 +24,6 @@ def start_one_off(command: str) -> str:
     try:
         exchange = httpx.post(TOKEN_EXCHANGE_URL, auth=("", config.SCALINGO_API_TOKEN), timeout=10)
         exchange.raise_for_status()
-        # Why: le nom `token` est dans la liste de l'EventScrubber de Sentry — sous un autre
-        # nom, le bearer remonterait en clair dans les locals d'une exception imprévue.
         token = exchange.json()["token"]
         run = httpx.post(
             f"{config.SCALINGO_API_URL}/v1/apps/{config.SCALINGO_APP_NAME}/run",

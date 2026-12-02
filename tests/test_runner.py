@@ -510,9 +510,15 @@ def test_consumer_picks_task(mocker, fake_redis):
     asyncio.run(_run())
 
 
-def test_consumer_reads_legacy_sentry_trace_key_for_rolling_deploy(mocker, fake_redis):
-    """In-flight Redis payloads queued before this PR use 'sentry_trace';
-    the consumer must still extract them so traces aren't dropped during deploy."""
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"trace_headers": {"traceparent": "new"}}, {"traceparent": "new"}),
+        ({}, {}),
+        ({"sentry_trace": {"sentry-trace": "legacy"}}, {}),
+    ],
+)
+def test_consumer_passes_the_trace_headers_to_the_agent(mocker, fake_redis, headers, expected):
     runner = make_runner(mocker, fake_redis)
     mock_store = patch_store(mocker)
     mock_conv = mocker.MagicMock()
@@ -529,12 +535,14 @@ def test_consumer_reads_legacy_sentry_trace_key_for_rolling_deploy(mocker, fake_
     async def _run():
         await fake_redis.rpush(
             "autometa:tasks",
-            json.dumps({
-                "conv_id": "c1",
-                "prompt": "hi",
-                "history": [],
-                "sentry_trace": {"sentry-trace": "abc-1"},
-            }),
+            json.dumps(
+                {
+                    "conv_id": "c1",
+                    "prompt": "hi",
+                    "history": [],
+                }
+                | headers
+            ),
         )
         consumer = asyncio.create_task(runner._consumer_loop())
         await asyncio.sleep(0.3)
@@ -542,41 +550,7 @@ def test_consumer_reads_legacy_sentry_trace_key_for_rolling_deploy(mocker, fake_
         await asyncio.gather(consumer, return_exceptions=True)
 
     asyncio.run(_run())
-    assert captured["trace_headers"] == {"sentry-trace": "abc-1"}
-
-
-def test_consumer_prefers_new_trace_headers_key_over_legacy(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_conv = mocker.MagicMock()
-    mock_conv.needs_response = True
-    mock_store.get_conversation.return_value = mock_conv
-
-    captured = {}
-
-    async def fake_run_agent(*args, **kwargs):
-        captured["trace_headers"] = args[3]
-
-    mocker.patch.object(runner, "_run_agent", side_effect=fake_run_agent)
-
-    async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks",
-            json.dumps({
-                "conv_id": "c1",
-                "prompt": "hi",
-                "history": [],
-                "trace_headers": {"sentry-trace": "new"},
-                "sentry_trace": {"sentry-trace": "legacy"},
-            }),
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.3)
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
-
-    asyncio.run(_run())
-    assert captured["trace_headers"] == {"sentry-trace": "new"}
+    assert captured["trace_headers"] == expected
 
 
 def test_consumer_skips_stale_task(mocker, fake_redis):

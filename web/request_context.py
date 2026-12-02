@@ -5,7 +5,6 @@ import time
 import uuid
 from contextvars import ContextVar, Token
 
-import sentry_sdk
 from fastapi import Request
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -20,10 +19,7 @@ current_client_ip: ContextVar[str | None] = ContextVar("autometa_client_ip", def
 
 def set_conversation_id(conversation_id: str | None) -> Token[str | None]:
     """Bind a conversation id to the current context. Returns a token; pass to reset_conversation_id()."""
-    token = current_conversation_id.set(conversation_id)
-    if conversation_id:
-        sentry_sdk.set_tag("conversation_id", conversation_id)
-    return token
+    return current_conversation_id.set(conversation_id)
 
 
 def reset_conversation_id(token: Token[str | None]) -> None:
@@ -40,7 +36,6 @@ async def request_id_middleware(request: Request, call_next):
     forwarded = request.headers.get("X-Forwarded-For")
     client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
     ip_tok = current_client_ip.set(client_ip)
-    sentry_sdk.set_tag("request_id", request_id)
     start = time.perf_counter()
     response = None
     status_code = 500
