@@ -30,7 +30,6 @@ def unite(siret="13000548100010", etat="A", nature="9220", sigle=None, **complem
                 "code_postal": "69001",
                 "commune": "69381",
                 "liste_enseignes": None,
-                "liste_finess": ["690000000"],
             }
         ],
     }
@@ -41,13 +40,14 @@ def response(*results, status=200):
     return httpx.Response(status, json={"results": list(results)}, request=request)
 
 
-def answer(mocker, *responses):
+def answer(mocker, *responses, finess_rows=()):
+    mocker.patch.object(establishment.finess, "lookup", return_value=list(finess_rows))
     return mocker.patch.object(establishment.httpx, "get", side_effect=list(responses))
 
 
-def test_fiche_lists_the_facts_of_the_matching_establishment(mocker):
+def test_facts_lists_the_facts_of_the_matching_establishment(mocker):
     get = answer(mocker, response(unite(sigle="AE", est_association=True, est_finess=True, est_siae=False)))
-    assert establishment.fiche("130 005 481 00010").splitlines() == [
+    assert establishment.facts("130 005 481 00010").splitlines() == [
         "Nom : ASSOCIATION EXEMPLE (AE)",
         "Enseignes : aucune",
         "SIRET 13000548100010 : ouvert, établissement secondaire, créé le 2026-11-24",
@@ -57,7 +57,8 @@ def test_fiche_lists_the_facts_of_the_matching_establishment(mocker):
         "Activité (NAF) : établissement 88.99B, unité légale 88.99B",
         "Forme juridique : 9220 Association déclarée",
         "Indicateurs : association, FINESS",
-        "FINESS : 690000000",
+        "FINESS de l'établissement : aucun",
+        "FINESS des autres établissements du SIREN : aucun",
         "Fiche : https://annuaire-entreprises.data.gouv.fr/etablissement/13000548100010",
     ]
     assert get.call_args.kwargs == {"params": {"q": "13000548100010"}, "timeout": 5}
@@ -68,16 +69,29 @@ def test_fiche_lists_the_facts_of_the_matching_establishment(mocker):
     [
         (unite(etat="F"), "SIRET 13000548100010 : fermé, établissement secondaire, créé le 2026-11-24"),
         (unite(sigle="EXEMPLE"), "Nom : ASSOCIATION EXEMPLE"),
-        (unite(nature="5710"), "Forme juridique : 5710 (libellé à chercher)"),
+        (unite(nature="5710"), "Forme juridique : 5710 SAS, société par actions simplifiée"),
+        (unite(nature="0001"), "Forme juridique : 0001 (libellé à chercher)"),
         (
             unite(nature="7113"),
             "Repère : PJJ et SPIP s'inscrivent avec le SIRET de leur service territorial (7172), pas du ministère.",
         ),
     ],
 )
-def test_fiche_renders_each_fact(mocker, unite_, line):
+def test_facts_renders_each_fact(mocker, unite_, line):
     answer(mocker, response(unite_))
-    assert line in establishment.fiche("13000548100010").splitlines()
+    assert line in establishment.facts("13000548100010").splitlines()
+
+
+def test_facts_names_the_finess_categories_of_the_siret_and_its_siren(mocker):
+    rows = [
+        {"siret": "13000548100010", "categorie": "CADA", "raison_sociale": "CADA EXEMPLE", "commune": "69001 LYON"},
+        {"siret": "13000548100028", "categorie": "CHRS", "raison_sociale": "CHRS EXEMPLE", "commune": "69002 LYON"},
+    ]
+    answer(mocker, response(unite()), finess_rows=rows)
+    lines = establishment.facts("13000548100010").splitlines()
+    assert "FINESS de l'établissement : CADA — CADA EXEMPLE (69001 LYON, SIRET 13000548100010)" in lines
+    assert "FINESS des autres établissements du SIREN : CHRS — CHRS EXEMPLE (69002 LYON, SIRET 13000548100028)" in lines
+    establishment.finess.lookup.assert_called_once_with("13000548100010")
 
 
 @pytest.mark.parametrize(
@@ -90,9 +104,9 @@ def test_fiche_renders_each_fact(mocker, unite_, line):
         ([], "CCAS ou CIAS ouvert dans la commune : aucun"),
     ],
 )
-def test_fiche_looks_for_the_ccas_of_a_commune(mocker, ccas, line):
+def test_facts_looks_for_the_ccas_of_a_commune(mocker, ccas, line):
     get = answer(mocker, response(unite(nature="7210")), response(*ccas))
-    assert line in establishment.fiche("13000548100010").splitlines()
+    assert line in establishment.facts("13000548100010").splitlines()
     assert get.call_args.kwargs["params"] == {
         "nature_juridique": "7361,7367",
         "code_commune": "69381",
@@ -101,15 +115,15 @@ def test_fiche_looks_for_the_ccas_of_a_commune(mocker, ccas, line):
 
 
 @pytest.mark.parametrize("results", [[], [unite(siret="13000548100028")]])
-def test_fiche_says_when_the_siret_is_not_found(mocker, results):
+def test_facts_says_when_the_siret_is_not_found(mocker, results):
     answer(mocker, response(*results))
-    assert establishment.fiche("13000548100010") == "SIRET 13000548100010 introuvable dans Recherche d'entreprises."
+    assert establishment.facts("13000548100010") == "SIRET 13000548100010 introuvable dans Recherche d'entreprises."
 
 
 @pytest.mark.parametrize("siret", ["123", "1300054810001A", "13000548100010; DROP"])
-def test_fiche_refuses_anything_but_fourteen_digits_without_calling(mocker, siret):
+def test_facts_refuses_anything_but_fourteen_digits_without_calling(mocker, siret):
     get = answer(mocker)
-    assert establishment.fiche(siret) == "SIRET refusé : 14 chiffres attendus."
+    assert establishment.facts(siret) == "SIRET refusé : 14 chiffres attendus."
     get.assert_not_called()
 
 
