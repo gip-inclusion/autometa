@@ -5,6 +5,7 @@ import logging
 import httpx
 from sqlalchemy import text
 
+from lib import brevo
 from lib.query import (
     CallerType,
     execute_appli_monrecap_query,
@@ -121,6 +122,18 @@ def check_tally() -> tuple[bool, str]:
     if resp.status_code == 200:
         total = resp.json().get("total")
         return (True, f"{total} formulaires" if total is not None else "joignable")
+    return (False, f"HTTP {resp.status_code}")
+
+
+def check_brevo(instance: str) -> tuple[bool, str]:
+    resp = httpx.get(
+        f"{brevo.BASE_URL}/smtp/templates",
+        headers={"api-key": get_source_config("brevo", instance)["api_key"], "accept": "application/json"},
+        params={"limit": 1},
+        timeout=PROBE_TIMEOUT_SEC,
+    )
+    if resp.status_code == 200:
+        return (True, f"{resp.json().get('count', 0)} modèles")
     return (False, f"HTTP {resp.status_code}")
 
 
