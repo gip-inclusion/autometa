@@ -1,8 +1,10 @@
 import json
 import re
+import sys
 from argparse import Namespace
 from pathlib import Path
 
+import httpx
 import pytest
 
 from skills.campagne_email.scripts import deposit
@@ -181,3 +183,82 @@ def test_unknown_requester_and_address_leave_their_properties_empty(notion_calls
     assert "Demandée par" not in properties
     assert "Conversation Autometa : adresse de l'application inconnue" in output
     assert "pas de compte Notion" in output
+
+
+def test_the_draft_defaults_to_the_conversation_folder(mocker, tmp_path):
+    mocker.patch.object(deposit.config, "agent_conversation_id", return_value="conv-1")
+    mocker.patch.object(deposit.config, "WORKDIR_ROOT", tmp_path)
+    assert deposit.draft_path(None) == tmp_path / "conv-1" / "campagne.json"
+
+
+def test_without_a_conversation_the_draft_path_must_be_given(mocker):
+    mocker.patch.object(deposit.config, "agent_conversation_id", return_value=None)
+    with pytest.raises(ValueError, match="AUTOMETA_CONVERSATION_ID absent"):
+        deposit.draft_path(None)
+
+
+@pytest.mark.parametrize(("raw", "names"), [(["13", "59"], ["13", "59"]), ("13", ["13"])])
+def test_a_multi_select_property_takes_one_option_per_value(raw, names):
+    schema = {"Départements": {"type": "multi_select"}}
+    assert deposit.property_value(schema, "departements", raw) == {"multi_select": [{"name": n} for n in names]}
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [({}, "Propriété absente de la base"), ({"Départements": {"type": "checkbox"}}, "non pris en charge")],
+)
+def test_a_property_the_base_cannot_hold_is_refused(schema, message):
+    with pytest.raises(ValueError, match=message):
+        deposit.property_value(schema, "departements", "13")
+
+
+def test_a_draft_that_is_not_an_object_is_refused():
+    with pytest.raises(ValueError, match="objet JSON"):
+        deposit.fields(["campagne"])
+
+
+@pytest.mark.parametrize(
+    ("email", "lookup", "reason"),
+    [
+        (None, None, "personne connectée inconnue"),
+        ("bizdev@exemple.fr", httpx.ConnectError("refusé"), "comptes Notion illisibles"),
+        ("bizdev@exemple.fr", deposit.notion.NotionRateLimitError("429"), "comptes Notion illisibles"),
+    ],
+)
+def test_an_unreadable_requester_leaves_demandee_par_empty(mocker, email, lookup, reason):
+    mocker.patch.object(deposit.config, "agent_user_email", return_value=email)
+    notion_user = mocker.patch.object(deposit.backlog, "notion_user", side_effect=lookup)
+    account, warning = deposit.requester()
+    assert account is None
+    assert reason in warning
+    assert notion_user.called is (email is not None)
+
+
+def notion_error(status):
+    request = httpx.Request("POST", "https://api.notion.com/v1/pages")
+    return httpx.HTTPStatusError("erreur", request=request, response=httpx.Response(status, text="indisponible"))
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (ValueError("Outil inconnu"), "Refusé, rien n'est écrit : Outil inconnu"),
+        (notion_error(502), "Notion répond 502 : indisponible"),
+        (httpx.ConnectTimeout("délai"), "Notion ne répond pas"),
+        (deposit.notion.NotionRateLimitError("429"), "Notion limite les appels"),
+    ],
+)
+def test_the_script_turns_each_failure_into_a_message(mocker, monkeypatch, error, message):
+    monkeypatch.setattr(sys, "argv", ["deposit", "campagne.json", "--go"])
+    mocker.patch.object(deposit, "run", side_effect=error)
+    with pytest.raises(SystemExit, match=message):
+        deposit.main()
+
+
+def test_the_script_prints_what_run_returns(mocker, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["deposit", "campagne.json"])
+    run = mocker.patch.object(deposit, "run", return_value="Vérification seulement")
+    deposit.main()
+    assert capsys.readouterr().out == "Vérification seulement\n"
+    assert run.call_args.args[0].draft == "campagne.json"
+    assert run.call_args.args[0].go is False
