@@ -211,6 +211,11 @@ RESULT = QueryResult(success=True, data=[])
             {"form_id": "form1", "filter": "completed", "timeout": 30},
         ),
         (
+            lambda: dashboard_api.query_attio("entries", {"list": "sales"}),
+            "execute_attio_query",
+            {"method": "entries", "params": {"list": "sales"}, "timeout": 60},
+        ),
+        (
             lambda: dashboard_api.search_zendesk_tickets("group:emplois", sort_by="created_at", max_results=1000),
             "execute_zendesk_search",
             {"query": "group:emplois", "sort_by": "created_at", "sort_order": None, "max_results": 1000},

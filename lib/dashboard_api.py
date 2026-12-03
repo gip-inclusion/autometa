@@ -28,6 +28,7 @@ __all__ = [
     "list_variants",
     "query_airtable",
     "query_appli_monrecap",
+    "query_attio",
     "query_autometa_tables",
     "query_brevo",
     "query_data_inclusion",
@@ -191,6 +192,11 @@ def query_brevo(instance: str, method: str, params: dict | None = None, timeout:
     return query.execute_brevo_query(
         instance=instance, method=method, caller=CallerType.APP, params=params, timeout=timeout
     )
+
+
+def query_attio(method: str, params: dict | None = None, timeout: int = 60) -> QueryResult:
+    """Lit le CRM Attio sans emails ni téléphones, les contacts en totaux seulement. Ne lève jamais."""
+    return query.execute_attio_query(method=method, caller=CallerType.APP, params=params, timeout=timeout)
 
 
 def query_tally(form_id: str, filter: str | None = None, timeout: int = 30) -> QueryResult:
