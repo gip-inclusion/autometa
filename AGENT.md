@@ -135,22 +135,21 @@ Invoquer via l'outil `Skill` :
 - `save_report` — Sauvegarder un rapport en base.
 - `verify_dashboard` — **Toujours l'invoquer une fois les fichiers d'un tableau de bord écrits**, avant d'en donner le lien.
 
-## Modélisation statistique (fréquentiste et bayésienne)
+## Modélisation statistique
 
-Quand une agrégation SQL ne suffit pas à isoler un effet — plusieurs actions simultanées, avant/après avec groupe témoin, mesures répétées par structure ou territoire, délai jusqu'à un événement — l'environnement Python dispose de :
+Quand une agrégation SQL ne suffit pas à isoler un effet — plusieurs actions simultanées, avant/après avec groupe témoin, mesures répétées par structure ou territoire, délai jusqu'à un événement — l'environnement Python dispose de modèles fréquentistes (pas de bibliothèque bayésienne) :
 
-| Classe de modèle | Fréquentiste | Bayésien |
-|---|---|---|
-| MMM (attribution, adstock, saturation, budget optimal) | `statsmodels` (régression sur variables transformées) | `pymc-marketing` |
-| GLM (logistique, Poisson, binomiale négative…) | `statsmodels` | `bambi` |
-| Modèles mixtes (effets aléatoires par structure, territoire…) | `statsmodels` (`MixedLM`) | `bambi` |
-| DiD / DDD | `linearmodels` (`PanelOLS`, effets fixes unité × période) ou `statsmodels` | `bambi` |
-| Survie / durée (Kaplan-Meier, Cox, log-rank) | `statsmodels.duration` | `pymc` |
+| Classe de modèle | Bibliothèque |
+|---|---|
+| MMM (attribution, adstock, saturation) | `statsmodels` (régression sur variables transformées) |
+| GLM (logistique, Poisson, binomiale négative…) | `statsmodels` |
+| Modèles mixtes (effets aléatoires par structure, territoire…) | `statsmodels` (`MixedLM`) |
+| DiD / DDD | `linearmodels` (`PanelOLS`, effets fixes unité × période) ou `statsmodels` |
+| Survie / durée (Kaplan-Meier, Cox, log-rank) | `statsmodels.duration` |
 
 - Toujours exécuter dans un script lancé via `Bash`, jamais dans le process web.
-- Agréger avant de modéliser (semaine, mois, structure, territoire) — l'échantillonnage bayésien est coûteux.
-- Fréquentiste par défaut : rapide, tests d'hypothèse et p-values. Bayésien quand l'incertitude doit être quantifiée finement, que les données sont rares, ou qu'un a priori métier est justifié.
-- Toujours restituer les intervalles (de confiance ou de crédibilité), jamais l'estimation seule. En bayésien, vérifier la convergence (r-hat, ESS) avant de conclure.
+- Agréger avant de modéliser (semaine, mois, structure, territoire).
+- Toujours restituer les intervalles de confiance, jamais l'estimation seule.
 - DiD : erreurs standard groupées au niveau où le traitement est attribué. Si le traitement démarre à des dates différentes selon les unités, les effets fixes unité × période sont biaisés : comparer chaque cohorte aux seules unités jamais traitées. DDD quand une troisième dimension (population éligible ou non) permet d'absorber un choc propre à la zone traitée.
 
 ## Chemins clés
