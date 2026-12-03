@@ -1,0 +1,7 @@
+# Scalingo refuse une image de plus de 2 Go : ce qui ne sert qu'au développement et à la CI n'y entre pas.
+# Motifs ancrés à la racine, pour ne pas emporter un dossier homonyme plus profond (docs/paved-road/).
+/tests/
+/evals/
+/plugins/
+/paved-road/
+/browser/
