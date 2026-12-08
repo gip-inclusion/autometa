@@ -169,7 +169,7 @@ def deliver(mocker, doc: dict, deliveries: object, run_id: str = RUN_ID, chain=N
         ([make_envoi("#general")], "'#general' n'est ni une destination"),
         ([make_envoi(channel="C0AUTRE001")], "attendu destination, title, text"),
         ([make_envoi(title=" ")], "non vides"),
-        ([make_envoi(key="../x")], "key en minuscules"),
+        ([make_envoi(key=42)], "key en minuscules"),
         ("pas une liste", "attendu une liste"),
     ],
 )
@@ -179,6 +179,21 @@ def test_dod_3_production_outside_the_list_refuses_the_whole_run(store, post, mo
     assert store.count() == 0
     assert store.run().status == "refused"
     post.assert_not_called()
+
+
+def test_one_free_form_key_no_longer_refuses_the_run(store, post, mocker):
+    """Alert of 08/12: deliveries[3] had a key outside the format and the whole run was thrown away."""
+    keys = ["mep-2026-11", "mep-2026-12", None, "Évaluation Été 2026", "mep-2027-01"]
+    envois = [make_envoi("produit.opportunite", **({"key": k} if k else {})) for k in keys]
+    deliver(mocker, make_agent(("produit.opportunite", "background")), envois)
+    assert store.run().status == "collected"
+    assert [d["key"] for d in store.deliveries()] == [
+        "mep-2026-11",
+        "mep-2026-12",
+        None,
+        "evaluation-ete-2026",
+        "mep-2027-01",
+    ]
 
 
 def test_dod_3_invalid_agent_configuration_is_refused(store, post, mocker):

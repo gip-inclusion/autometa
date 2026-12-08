@@ -432,6 +432,7 @@ def collect(run_id: str) -> Optional[str]:
         except json.JSONDecodeError as exc:
             output, error = None, f"sortie du run {run_id} illisible : {exc}"
         else:
+            agent_delivery.normalize_keys(run_id, output)
             current = {n: agent_files.read(session, agent.id, n)["content"] for n in agent.config.get("files", [])}
             errors = agent_delivery.validate_output(agent.config, run_id, output, current)
             error = f"sortie du run {run_id} refusée, rien n'est écrit : " + " ; ".join(errors) if errors else None

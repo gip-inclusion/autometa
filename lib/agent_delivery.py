@@ -1,7 +1,9 @@
 """Deliver an agent's productions to its Slack and Notion destinations, as its mode allows: publish or not, review or not."""
 
+import hashlib
 import logging
 import re
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
@@ -22,12 +24,14 @@ __all__ = [
     "approve",
     "build_digests",
     "file_entries",
+    "normalize_keys",
     "record",
     "reject",
     "run_subagents",
     "send",
     "send_pending",
     "show",
+    "slug_key",
     "summary",
     "validate_output",
 ]
@@ -50,6 +54,7 @@ SUBAGENT_ATTEMPTS_MAX = 3
 # Why: a delivery left sending past this was taken by a process that died before recording the outcome.
 CLAIM_TIMEOUT = timedelta(hours=1)
 LINK = re.compile(r"https?://[^\s)>\]]+")
+KEY = re.compile(r"[a-z0-9-]{1,80}")
 
 
 class DeliveryNotPending(ValueError):
@@ -77,11 +82,32 @@ def delivery_errors(index: int, delivery: object, modes: dict[str, str]) -> list
         return [f"{path} : title et text doivent être des textes non vides."]
     if len(delivery["title"]) > TITLE_MAX or len(delivery["text"]) > TEXT_MAX:
         return [f"{path} : title de {TITLE_MAX} caractères au plus, text de {TEXT_MAX} au plus."]
-    if "key" in delivery and not (
-        isinstance(delivery["key"], str) and re.fullmatch(r"[a-z0-9-]{1,80}", delivery["key"])
-    ):
+    if "key" in delivery and not (isinstance(delivery["key"], str) and KEY.fullmatch(delivery["key"])):
         return [f"{path} : key en minuscules, chiffres et tirets, 80 caractères au plus."]
     return []
+
+
+def slug_key(key: str) -> str:
+    """A free-form key as lowercase ASCII letters, digits and single dashes, 80 characters at most; empty if none is left."""
+    ascii_key = unicodedata.normalize("NFKD", key).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_key).strip("-")
+    if len(slug) <= 80:
+        return slug
+    # Why: two long keys sharing their first 71 characters must stay two pages or two entries.
+    return f"{slug[:71].rstrip('-')}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
+
+
+def normalize_keys(run_id: str, output: object) -> None:
+    """Why: the worker writes keys freely (accents, capitals, spaces, length); one such key refused the whole run."""
+    deliveries = output.get("deliveries") if isinstance(output, dict) else None
+    for i, d in enumerate(deliveries if isinstance(deliveries, list) else []):
+        if not (isinstance(d, dict) and isinstance(d.get("key"), str)) or KEY.fullmatch(d["key"]):
+            continue
+        raw = d.pop("key")
+        key = slug_key(raw)
+        logger.warning("run %s : deliveries[%s].key %r normalisée en %r", run_id, i, raw, key)
+        if key:
+            d["key"] = key
 
 
 def modes_of(agent: dict) -> dict[str, str]:
