@@ -43,7 +43,7 @@ LLM_MODEL = os.getenv("LLM_MODEL", "claude-haiku-4-5")
 # NOTE: Real security boundary is the container, not LLM tool restrictions
 ALLOWED_TOOLS = os.getenv(
     "ALLOWED_TOOLS",
-    "Read,Write,Edit,Glob,Grep,"
+    "Read,Write,Edit,Glob,Grep,WebFetch,"
     "Bash(curl:*inclusion.gouv.fr*),Bash(curl:*inclusion.beta.gouv.fr*),"
     "Bash(curl:*github.com/gip-inclusion*),Bash(curl:*github.com/betagouv*),"
     "Bash(curl:*raw.githubusercontent.com/gip-inclusion*),Bash(curl:*raw.githubusercontent.com/betagouv*),"
@@ -195,6 +195,7 @@ NOTION_REPORTS_DB = os.getenv("NOTION_REPORTS_DB")
 NOTION_TAGS_DB = os.getenv("NOTION_TAGS_DB")
 NOTION_BACKLOG_DB = os.getenv("NOTION_BACKLOG_DB")
 NOTION_ANNUAIRE_DB = os.getenv("NOTION_ANNUAIRE_DB")
+NOTION_CAMPAIGNS_DB = os.getenv("NOTION_CAMPAIGNS_DB")
 FIGMA_ACCESS_TOKEN = os.getenv("FIGMA_ACCESS_TOKEN")
 
 

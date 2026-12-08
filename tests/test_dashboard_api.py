@@ -211,6 +211,11 @@ RESULT = QueryResult(success=True, data=[])
             {"form_id": "form1", "filter": "completed", "timeout": 30},
         ),
         (
+            lambda: dashboard_api.query_attio("entries", {"list": "sales"}),
+            "execute_attio_query",
+            {"method": "entries", "params": {"list": "sales"}, "timeout": 60},
+        ),
+        (
             lambda: dashboard_api.search_zendesk_tickets("group:emplois", sort_by="created_at", max_results=1000),
             "execute_zendesk_search",
             {"query": "group:emplois", "sort_by": "created_at", "sort_order": None, "max_results": 1000},
@@ -224,6 +229,11 @@ RESULT = QueryResult(success=True, data=[])
             lambda: dashboard_api.zendesk_view_ticket_dates(3),
             "execute_zendesk_view_dates",
             {"view_id": 3},
+        ),
+        (
+            lambda: dashboard_api.query_brevo("emplois", "templates"),
+            "execute_brevo_query",
+            {"instance": "emplois", "method": "templates", "params": None, "timeout": 60},
         ),
     ],
 )

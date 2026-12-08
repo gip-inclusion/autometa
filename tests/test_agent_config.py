@@ -336,10 +336,9 @@ def test_dod_17_labels_days_and_files_compose_freely_and_are_described_for_the_r
 
 
 def test_review_1_6_validating_again_reads_no_model_list_again(mocker):
-    agent_config.validate(make_agent())
+    preparations = [{"type": "url", "url": "https://example.org/a.md"}]
+    agent_config.validate(make_agent(preparations=preparations))
     read = mocker.spy(agent_config.yaml, "safe_load")
     for _ in range(3):
-        assert (
-            agent_config.validate(make_agent(preparations=[{"type": "url", "url": "https://example.org/a.md"}])) == []
-        )
+        assert agent_config.validate(make_agent(preparations=preparations)) == []
     read.assert_not_called()
