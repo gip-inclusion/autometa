@@ -107,3 +107,45 @@ def test_container_memory_falls_back_to_cgroup_v1(mocker, tmp_path):
 def test_container_memory_outside_a_container_is_all_none(mocker, tmp_path):
     mocker.patch("web.memory_introspect.CGROUP", tmp_path / "absent")
     assert set(memory_introspect.container_memory().values()) == {None}
+
+
+def write_cgroup(root, files):
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content)
+
+
+V2_STAT = "anon 1500\nfile 900\nactive_file 300\ninactive_file 600\n"
+V1_STAT = "cache 900\ninactive_file 10\ntotal_inactive_file 600\nswap 5\ntotal_swap 200\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (
+            {
+                "memory.max": "4000\n",
+                "memory.current": "2400\n",
+                "memory.stat": V2_STAT,
+                "memory.swap.current": "200\n",
+            },
+            (2000, 4000),
+        ),
+        ({"memory.max": "4000\n", "memory.current": "2400\n", "memory.stat": V2_STAT}, (1800, 4000)),
+        (
+            {
+                "memory/memory.limit_in_bytes": "4000\n",
+                "memory/memory.usage_in_bytes": "2400\n",
+                "memory/memory.stat": V1_STAT,
+            },
+            (2000, 4000),
+        ),
+        ({"memory.max": "max\n", "memory.current": "2400\n", "memory.stat": V2_STAT}, None),
+        ({}, None),
+    ],
+    ids=["v2-avec-swap", "v2-sans-swap", "v1", "v2-sans-limite", "hors-conteneur"],
+)
+def test_container_pressure_is_ram_without_reclaimable_cache_plus_swap(mocker, tmp_path, files, expected):
+    mocker.patch("web.memory_introspect.CGROUP", tmp_path)
+    write_cgroup(tmp_path, files)
+    assert memory_introspect.container_pressure() == expected

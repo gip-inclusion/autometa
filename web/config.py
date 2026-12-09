@@ -256,6 +256,10 @@ WEB_WORKERS = int(os.getenv("WEB_WORKERS", os.cpu_count() or 1))
 MEMORY_PROFILE_INTERVAL = int(os.getenv("MEMORY_PROFILE_INTERVAL", "300"))
 MEMORY_PROFILE_DEEP = os.getenv("MEMORY_PROFILE_DEEP", "false").lower() == "true"
 
+# Garde-fou mémoire : au-delà de cette part de la limite du conteneur (swap compris), l'agent le plus gourmand est tué.
+MEMORY_GUARD_THRESHOLD = float(os.getenv("MEMORY_GUARD_THRESHOLD", "0.85"))
+MEMORY_GUARD_INTERVAL = float(os.getenv("MEMORY_GUARD_INTERVAL", "5"))
+
 # Additional directories the agent can access (beyond working directory)
 KNOWLEDGE_DIR = BASE_DIR / "knowledge"
 ADDITIONAL_DIRS = ["/tmp", str(DATA_DIR / "cache"), str(INTERACTIVE_DIR), str(KNOWLEDGE_DIR)]
