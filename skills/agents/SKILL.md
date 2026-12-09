@@ -194,6 +194,21 @@ python -m skills.agents.scripts.agents retire <proposition>      # tour suivant,
    `retire` au tour suivant, après le oui. Lancer un run reste soumis à la confirmation de
    `compose_and_launch_job`.
 
+## Supprimer les jobs d'un agent retiré
+
+Retirer un agent arrête ses runs planifiés mais laisse ses jobs sur `/jobs`. Seul le propriétaire
+de l'agent, une fois l'agent retiré, peut les supprimer : le job actuel, ceux d'une version
+antérieure et ceux de ses runs, avec leurs runs. La suppression est sans retour.
+
+```bash
+python -m skills.agents.scripts.agents propose-delete-jobs --agent <slug>   # liste les jobs, ne supprime rien
+python -m skills.agents.scripts.agents delete-jobs --agent <slug>           # tour suivant, après le oui de l'utilisateur
+```
+
+Montrer la liste et demander « Je supprime ces jobs ? » ; même garde que `create` : sans oui
+explicite dans un message ultérieur, ne rien supprimer. Un job qu'aucun agent ne porte (lancé par
+`compose_and_launch_job`) n'a pas de propriétaire connu : il ne se supprime pas d'ici.
+
 ## Faire tourner un agent
 
 Un agent n'est pas un processus allumé : chaque run est un conteneur jetable qui va au bout puis

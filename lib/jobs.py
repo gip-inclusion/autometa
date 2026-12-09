@@ -56,6 +56,18 @@ def trigger_run(pipeline_id: str, input_uri: str | None = None, idempotency_key:
     return run
 
 
+def delete_pipeline(pipeline_id: str) -> bool:
+    """Delete a pipeline and its runs from the jobs engine; False when the engine no longer knows it."""
+    try:
+        _request("DELETE", f"/pipelines/{_safe_id(pipeline_id)}")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+        return False
+    notify_alert_channel(f"🗑️ Pipeline de job supprimé : `{pipeline_id}`")
+    return True
+
+
 def list_runs(pipeline_id: str | None = None, status: str | None = None, limit: int = 50) -> list[dict]:
     params: dict = {"limit": limit}
     if pipeline_id:

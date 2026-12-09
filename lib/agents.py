@@ -9,13 +9,13 @@ from functools import partial
 from typing import Optional
 
 import httpx
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from lib import agent_config, agent_connectors, agent_delivery, agent_files, agent_subagents, job_inputs, jobs
 from web import config, cron
 from web.db import get_db
-from web.models import Agent, AgentDelivery, AgentProposal, AgentRun, Message
+from web.models import Agent, AgentDelivery, AgentProposal, AgentRun, JobTag, Message
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ __all__ = [
     "apply",
     "present_retire",
     "revert",
+    "present_delete_jobs",
+    "delete_jobs",
     "show",
     "catalogue",
     "present_launch",
@@ -287,7 +289,7 @@ def apply(changeset_id: str) -> dict:
                 "system_prompt": current.system_prompt,
                 "pipeline_id": current.pipeline_id,
             }
-            proposal.payload = {**payload, "previous": previous}
+            proposal.payload = {**payload, "previous": previous, "pipeline_id": pipeline_id}
         current.config, current.system_prompt, current.pipeline_id = (
             payload["config"],
             payload["system_prompt"],
@@ -337,6 +339,55 @@ def revert(changeset_id: str) -> dict:
         agent.updated_at = now()
         proposal.status = "reverted"
         return as_manifest(proposal)
+
+
+def retired_agent_of_user(session: Session, slug: str) -> Agent:
+    """The agent, once retired, when the current user owns it; never another account's."""
+    agent = find_agent(session, slug)
+    if agent is None:
+        raise ValueError(f"aucun agent {slug}")
+    if agent.owner_email.lower() != (config.agent_user_email() or "").lower():
+        raise PermissionError(f"l'agent {slug} appartient à un autre compte")
+    if agent.status != "retired":
+        raise ValueError(f"l'agent {slug} est actif : le retirer d'abord")
+    return agent
+
+
+def pipelines_of(session: Session, agent: Agent) -> list[str]:
+    """Every job the agent had: the current one, those its runs used, those a change replaced or created."""
+    changes = session.execute(
+        select(
+            AgentProposal.payload["previous"]["pipeline_id"].astext, AgentProposal.payload["pipeline_id"].astext
+        ).where(AgentProposal.agent_slug == agent.slug, AgentProposal.action == "update")
+    )
+    used = session.scalars(select(AgentRun.pipeline_id).where(AgentRun.agent_id == agent.id))
+    return sorted({agent.pipeline_id, *used, *filter(None, (p for row in changes for p in row))})
+
+
+def present_delete_jobs(slug: str) -> dict:
+    """The jobs of a retired agent that deleting would remove, marked as shown so that only a later message may do it."""
+    with get_db() as session:
+        agent = retired_agent_of_user(session, slug)
+        propose(session, slug, "delete-jobs", {})
+        return {
+            "agent": slug,
+            "pipelines": pipelines_of(session, agent),
+            "effect": "supprime ces jobs et leurs runs du moteur de jobs, sans retour",
+        }
+
+
+def delete_jobs(slug: str) -> dict:
+    """Delete every job of a retired agent of the current user, once confirmed in a later message."""
+    with get_db() as session:
+        lock(session, slug)
+        agent = retired_agent_of_user(session, slug)
+        confirm(session, pending(session, slug, "delete-jobs", "suppression des jobs"))
+        pipelines = pipelines_of(session, agent)
+    deleted = [p for p in pipelines if jobs.delete_pipeline(p)]
+    with get_db() as session:
+        session.execute(delete(JobTag).where(JobTag.pipeline_id.in_(pipelines)))
+    logger.info("agent %s : jobs supprimés %s, déjà absents %d", slug, deleted, len(pipelines) - len(deleted))
+    return {"agent": slug, "deleted": deleted, "already_gone": [p for p in pipelines if p not in deleted]}
 
 
 def show(changeset_id: str) -> dict:
