@@ -444,6 +444,21 @@ def test_execute_dashboard_storage_query_calls_client(mocker):
     assert client.call_args.kwargs["timeout"] == 60
 
 
+def test_execute_autometa_tables_query_passes_bound_params(mocker):
+    from lib import query as q
+
+    client = mocker.patch(
+        "lib.query._pg_execute_sql",
+        return_value=mocker.MagicMock(columns=["x"], rows=[[1]], row_count=1),
+    )
+
+    result = q.execute_autometa_tables_query(sql="SELECT :x", caller=q.CallerType.AGENT, params={"x": 1})
+
+    assert result.data == {"columns": ["x"], "rows": [[1]], "row_count": 1}
+    assert client.call_args.kwargs["source"] == "autometa_tables_db"
+    assert client.call_args.kwargs["params"] == {"x": 1}
+
+
 def test_execute_datadog_query_aggregates_over_the_window(mocker):
     from lib import query as q
 
