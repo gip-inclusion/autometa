@@ -48,3 +48,11 @@ def test_without_a_conversation_no_conversation_is_read(mocker):
 
     assert "Slack" not in built
     read.assert_not_called()
+
+
+def test_the_context_index_comes_with_the_order_to_read_it_first(mocker):
+    mocker.patch.object(base, "build_context_index", return_value="- knowledge/sites/emplois.md")
+
+    built, _ = prompt(mocker, None)
+
+    assert "# Contexte disponible\n\n- knowledge/sites/emplois.md\n\nIMPORTANT : Lis les fichiers knowledge" in built
