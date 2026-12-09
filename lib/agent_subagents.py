@@ -4,6 +4,7 @@ import json
 
 import httpx
 
+from lib.prompts import prompt
 from web import config
 
 __all__ = ["run_chain"]
@@ -93,8 +94,9 @@ def extract(subagent: dict, delivery: dict) -> tuple[dict, dict]:
         "required": list(schema),
         "additionalProperties": False,
     }
-    instructions = "Extrais de ce texte les champs demandés. Réponds par l'objet JSON seul, sans rien inventer."
-    raw = chat(subagent["model"], instructions, delivery, format=json_schema, options={"temperature": 0})
+    raw = chat(
+        subagent["model"], prompt("subagent_extraction"), delivery, format=json_schema, options={"temperature": 0}
+    )
     try:
         fields = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -111,12 +113,13 @@ def extract(subagent: dict, delivery: dict) -> tuple[dict, dict]:
 
 def summarize(subagent: dict, delivery: dict) -> tuple[dict, dict]:
     limit = subagent["max_length"]
-    instructions = (
-        f"Résume ce texte en français, en {limit} caractères au plus. Garde les faits, n'ajoute ni lien, "
-        "ni mention de personne, ni canal. Réponds par le résumé seul."
-    )
     # Why: about 3 characters per token in French; the cap keeps a runaway answer bounded.
-    text = chat(subagent["model"], instructions, delivery, options={"temperature": 0.2, "num_predict": limit // 2 + 64})
+    text = chat(
+        subagent["model"],
+        prompt("subagent_summary", limit=limit),
+        delivery,
+        options={"temperature": 0.2, "num_predict": limit // 2 + 64},
+    )
     if not text or len(text) > limit:
         raise RuntimeError(f"résumé de {len(text)} caractères, attendu 1 à {limit}")
     return {**delivery, "text": text}, {"length": len(text)}

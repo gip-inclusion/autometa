@@ -1,7 +1,5 @@
 """Consignes de l'agent : celles d'une conversation venue de Slack ne s'ajoutent qu'à elle."""
 
-from pathlib import Path
-
 import pytest
 
 from web.agents import base
@@ -11,8 +9,6 @@ from web.stores.records import Conversation
 @pytest.fixture(autouse=True)
 def instructions(tmp_path, monkeypatch, mocker):
     (tmp_path / "AGENT.md").write_text("Consignes générales.")
-    (tmp_path / "prompts").mkdir()
-    (tmp_path / "prompts" / "slack.md").write_text((Path(__file__).parents[1] / "prompts" / "slack.md").read_text())
     monkeypatch.setattr(base.config, "BASE_DIR", tmp_path)
     mocker.patch.object(base, "build_context_index", return_value="")
 
