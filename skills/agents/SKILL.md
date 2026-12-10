@@ -198,7 +198,8 @@ python -m skills.agents.scripts.agents retire <proposition>      # tour suivant,
 
 Retirer un agent arrête ses runs planifiés mais laisse ses jobs sur `/jobs`. Seul le propriétaire
 de l'agent, une fois l'agent retiré, peut les supprimer : le job actuel, ceux d'une version
-antérieure et ceux de ses runs, avec leurs runs. La suppression est sans retour.
+antérieure (retrouvés aussi par leur nom, `agent-<slug>` et `agent-<slug>-vN`) et ceux de ses runs,
+avec leurs runs. La suppression est sans retour.
 
 ```bash
 python -m skills.agents.scripts.agents propose-delete-jobs --agent <slug>   # liste les jobs, ne supprime rien

@@ -65,6 +65,7 @@ def conversation(mocker):
 def engine(mocker):
     """The jobs engine, faked: one pipeline creation, one completed run of that pipeline."""
     mocker.patch("lib.agents.jobs.create_pipeline", return_value={"id": PIPELINE_ID})
+    mocker.patch("lib.agents.jobs.list_pipelines", return_value=[])
     mocker.patch("lib.agents.jobs.get_run", return_value={"pipeline_id": PIPELINE_ID, "status": "completed"})
     output = {"deliveries": [{"destination": "produit.signal_faible", "title": "MEP", "text": "Effet nul."}]}
     mocker.patch("lib.agents.jobs.get_run_output", return_value=json.dumps(output))
@@ -1373,6 +1374,38 @@ def test_deleting_the_jobs_of_a_retired_agent_needs_a_later_yes_and_removes_ever
     assert store.count(JobTag) == 0
     with pytest.raises(PermissionError, match="suppression des jobs jamais proposé"):
         agents.delete_jobs(SLUG)
+
+
+def test_the_jobs_of_an_agent_are_also_found_by_name_never_another_agents(store, conversation, engine, mocker):
+    """A job created by a change made before its id was noted is found by its name."""
+    retire(conversation, created_agent(conversation)["id"])
+    orphan, neighbour = "66666666-6666-6666-6666-666666666666", "77777777-7777-7777-7777-777777777777"
+    with get_db() as session:
+        session.add(
+            Agent(
+                slug=f"{SLUG}-v9",
+                config={},
+                system_prompt="x",
+                pipeline_id=neighbour,
+                version=1,
+                status="active",
+                owner_email="autre@example.org",
+                changeset_id="autre",
+            )
+        )
+    engine.list_pipelines.return_value = [
+        {"id": PIPELINE_ID, "name": f"agent-{SLUG}"},
+        {"id": orphan, "name": f"agent-{SLUG}-v3"},
+        {"id": neighbour, "name": f"agent-{SLUG}-v9"},
+        {"id": RUN_PIPELINE, "name": f"agent-{SLUG}-bis"},
+        {"id": CHANGED_PIPELINE, "name": "veille-dora"},
+    ]
+    removed = mocker.patch("lib.agents.jobs.delete_pipeline", return_value=True)
+
+    assert agents.present_delete_jobs(SLUG)["pipelines"] == [PIPELINE_ID, orphan]
+    conversation.user_replies()
+    assert agents.delete_jobs(SLUG)["deleted"] == [PIPELINE_ID, orphan]
+    assert [c.args[0] for c in removed.call_args_list] == [PIPELINE_ID, orphan]
 
 
 def test_an_interrupted_deletion_reports_what_is_gone_and_what_failed(store, conversation, engine, mocker):

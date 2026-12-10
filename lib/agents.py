@@ -353,36 +353,42 @@ def retired_agent_of_user(session: Session, slug: str) -> Agent:
     return agent
 
 
-def pipelines_of(session: Session, agent: Agent) -> list[str]:
+def pipelines_of(session: Session, agent: Agent, engine: list[dict]) -> list[str]:
     """Every job the agent had: the current one, those its runs used, those a change replaced or created."""
+    # Why: a change applied before its job id was noted in the proposal left a job known only by its name.
+    named = re.compile(rf"agent-{re.escape(agent.slug)}(-v\d+)?")
+    others = set(session.scalars(select(Agent.slug).where(Agent.id != agent.id)))
+    by_name = [p["id"] for p in engine if named.fullmatch(p["name"]) and p["name"].removeprefix("agent-") not in others]
     changes = session.execute(
         select(
             AgentProposal.payload["previous"]["pipeline_id"].astext, AgentProposal.payload["pipeline_id"].astext
         ).where(AgentProposal.agent_slug == agent.slug, AgentProposal.action == "update")
     )
     used = session.scalars(select(AgentRun.pipeline_id).where(AgentRun.agent_id == agent.id))
-    return sorted({agent.pipeline_id, *used, *filter(None, (p for row in changes for p in row))})
+    return sorted({agent.pipeline_id, *used, *by_name, *filter(None, (p for row in changes for p in row))})
 
 
 def present_delete_jobs(slug: str) -> dict:
     """The jobs of a retired agent that deleting would remove, marked as shown so that only a later message may do it."""
+    engine = jobs.list_pipelines()
     with get_db() as session:
         agent = retired_agent_of_user(session, slug)
         propose(session, slug, "delete-jobs", {})
         return {
             "agent": slug,
-            "pipelines": pipelines_of(session, agent),
+            "pipelines": pipelines_of(session, agent, engine),
             "effect": "supprime ces jobs et leurs runs du moteur de jobs, sans retour",
         }
 
 
 def delete_jobs(slug: str) -> dict:
     """Delete every job of a retired agent of the current user, once confirmed in a later message."""
+    engine = jobs.list_pipelines()
     with get_db() as session:
         lock(session, slug)
         agent = retired_agent_of_user(session, slug)
         confirm(session, pending(session, slug, "delete-jobs", "suppression des jobs"))
-        pipelines = pipelines_of(session, agent)
+        pipelines = pipelines_of(session, agent, engine)
     result = {"agent": slug, "deleted": [], "already_gone": [], "failed": []}
     for pipeline_id in pipelines:
         try:
