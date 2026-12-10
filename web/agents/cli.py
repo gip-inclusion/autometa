@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import time
@@ -165,7 +166,18 @@ class CLIBackend(AgentBackend):
 
     def _extra_cmd_args(self) -> list[str]:
         """Extra CLI arguments appended before -p. Override in subclasses."""
-        return []
+        # Why: le hook est donné ici et non dans .claude/settings.json, qui vaut aussi pour les sessions de
+        # développement du dépôt. Le moteur de secours remplace ces arguments : sa fenêtre est différente.
+        instructions = shlex.quote(str(Path(__file__).with_name("relay_instructions.md")))
+        settings = {
+            "env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(config.CONTEXT_RELAY_PCT)}
+            if config.CONTEXT_RELAY_PCT
+            else {},
+            "hooks": {
+                "PreCompact": [{"matcher": "auto", "hooks": [{"type": "command", "command": f"cat {instructions}"}]}]
+            },
+        }
+        return ["--settings", json.dumps(settings)]
 
     def _tool_permission_args(self) -> list[str]:
         """Permission/tool flags for the CLI (allow-list + always-blocked tools)."""
@@ -612,6 +624,9 @@ class CLIBackend(AgentBackend):
         if event_type == "user":
             msg_payload = event.get("message", {})
             content_blocks = msg_payload.get("content", [])
+            # Why: le CLI rend en texte, et non en blocs, le résumé d'une conversation demandé par /compact.
+            if isinstance(content_blocks, str):
+                return []
 
             for block in content_blocks:
                 if block.get("type") == "tool_result":

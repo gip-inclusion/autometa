@@ -8,6 +8,7 @@ from web.config import ADMIN_USERS
 from web.database import store
 from web.db import get_db
 from web.models import Tag
+from web.routes import conversations
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -224,6 +225,58 @@ def test_send_message_persists_and_submits(client, submit_mock):
     assert updated.needs_response
     assert updated.session_id
     assert [m.content for m in updated.messages] == ["salut"]
+
+
+@pytest.mark.parametrize(
+    ("earlier", "opening", "ending"),
+    [
+        (
+            [],
+            "You are editing a knowledge file.",
+            "Current content of x.md:\n---\nvoir {staged_path}\n---\n\nUser request: ajoute",
+        ),
+        (["avant"], "(Reminder: write changes to ", "\n\nUser request: ajoute"),
+    ],
+    ids=["first message", "later message"],
+)
+def test_a_knowledge_conversation_tells_the_agent_where_to_write(
+    client, submit_mock, mocker, tmp_path, earlier, opening, ending
+):
+    mocker.patch("web.routes.conversations.KNOWLEDGE_ROOT", tmp_path)
+    (tmp_path / "x.md").write_text("voir {staged_path}")
+    conv = store.create_conversation(user_id=ALICE, conv_type="knowledge", file_path="x.md")
+    for text in earlier:
+        store.add_message(conv.id, "user", text)
+
+    client.post(f"/api/conversations/{conv.id}/messages", headers=headers(), json={"content": "ajoute"})
+
+    sent = submit_mock.await_args.args[1]
+    assert sent.startswith(opening)
+    assert sent.endswith(ending)
+
+
+def test_the_first_message_titles_the_conversation(mocker):
+    mocker.patch.object(conversations.threading, "Thread", side_effect=lambda target, daemon: mocker.Mock(start=target))
+    ask = mocker.patch.object(conversations.llm, "generate_text", return_value="Candidats en Bretagne")
+    conv = store.create_conversation(user_id=ALICE)
+
+    conversations.generate_conversation_title("combien de candidats en Bretagne ?", conv.id)
+
+    assert ask.call_args.args[0].endswith("de cette demande:\n\ncombien de candidats en Bretagne ?")
+    assert store.get_conversation(conv.id).title == "Candidats en Bretagne"
+
+
+def test_generate_title_asks_for_a_short_title_from_the_whole_conversation(client, mocker):
+    ask = mocker.patch.object(conversations.llm, "generate_text", return_value='"Candidats en Bretagne"')
+    conv = store.create_conversation(user_id=ALICE)
+    store.add_message(conv.id, "user", "combien de candidats ?")
+    store.add_message(conv.id, "assistant", "42")
+
+    client.post(f"/api/conversations/{conv.id}/generate-title", headers=headers())
+
+    assert ask.call_args.args[0].startswith("Ecris un titre court et direct (6-10 mots)")
+    assert ask.call_args.args[0].endswith("\n\nMessage utilisateur 1: combien de candidats ?\n\nDerniere reponse: 42")
+    assert store.get_conversation(conv.id).title == "Candidats en Bretagne"
 
 
 def test_auth_status_reports_backend(client):

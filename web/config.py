@@ -32,6 +32,9 @@ CLAUDE_CLI = os.getenv("CLAUDE_CLI", "claude")
 # Retries quand le CLI échoue sur une erreur transitoire de l'API Anthropic (5xx / overloaded).
 CLI_TRANSIENT_MAX_RETRIES = int(os.getenv("AUTOMETA_CLI_TRANSIENT_MAX_RETRIES", "2"))
 
+# Part de la fenêtre du modèle (en %) au-delà de laquelle le moteur principal repart d'un résumé ; 0 = seuil du CLI.
+CONTEXT_RELAY_PCT = int(os.getenv("CONTEXT_RELAY_PCT") or 0)
+
 # Modèle pour les short prompts (titres, tags) — appelé par web.llm_call.
 LLM_MODEL = os.getenv("LLM_MODEL", "claude-haiku-4-5")
 
