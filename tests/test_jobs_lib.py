@@ -249,3 +249,18 @@ def test_dod_4_launch_cli_rejects_incoherent_arguments(mocker, argv):
     mocker.patch("lib.jobs.trigger_run")
     with pytest.raises(SystemExit):
         _load_launch_cli().main(argv)
+
+
+@pytest.mark.parametrize(("status", "deleted", "notified"), [(200, True, 1), (404, False, 0)])
+def test_delete_pipeline_reports_whether_the_engine_still_had_it(mocker, status, deleted, notified):
+    req = mocker.patch("httpx.request", return_value=_fake_response({"id": PIPELINE_ID}, status=status))
+    notify = mocker.patch("lib.jobs.notify_alert_channel")
+    assert jobs.delete_pipeline(PIPELINE_ID) is deleted
+    assert req.call_args.args == ("DELETE", f"https://orch.example/pipelines/{PIPELINE_ID}")
+    assert notify.call_count == notified
+
+
+def test_delete_pipeline_lets_other_engine_errors_through(mocker):
+    mocker.patch("httpx.request", return_value=_fake_response({"detail": "run en cours"}, status=409))
+    with pytest.raises(httpx.HTTPStatusError):
+        jobs.delete_pipeline(PIPELINE_ID)
