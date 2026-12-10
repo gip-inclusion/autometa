@@ -169,7 +169,7 @@ def deliver(mocker, doc: dict, deliveries: object, run_id: str = RUN_ID, chain=N
         ([make_envoi("#general")], "'#general' n'est ni une destination"),
         ([make_envoi(channel="C0AUTRE001")], "attendu destination, title, text"),
         ([make_envoi(title=" ")], "non vides"),
-        ([make_envoi(key="../x")], "key en minuscules"),
+        ([make_envoi(key=["a"])], "key en minuscules"),
         ("pas une liste", "attendu une liste"),
     ],
 )
@@ -179,6 +179,21 @@ def test_dod_3_production_outside_the_list_refuses_the_whole_run(store, post, mo
     assert store.count() == 0
     assert store.run().status == "refused"
     post.assert_not_called()
+
+
+def test_one_free_form_key_no_longer_refuses_the_run(store, post, mocker):
+    """Alert of 08/12: deliveries[3] had a key outside the format and the whole run was thrown away."""
+    keys = ["mep-2026-11", "mep-2026-12", None, "Évaluation Été 2026", "mep-2027-01"]
+    envois = [make_envoi("produit.opportunite", **({"key": k} if k else {})) for k in keys]
+    deliver(mocker, make_agent(("produit.opportunite", "background")), envois)
+    assert store.run().status == "collected"
+    assert [d["key"] for d in store.deliveries()] == [
+        "mep-2026-11",
+        "mep-2026-12",
+        None,
+        "evaluation-ete-2026",
+        "mep-2027-01",
+    ]
 
 
 def test_dod_3_invalid_agent_configuration_is_refused(store, post, mocker):
@@ -536,6 +551,27 @@ def test_dod_7_same_key_updates_the_notion_page_instead_of_creating_another(stor
         ("DELETE", "blocks/b1"),
         ("PATCH", "blocks/page-1/children"),
     ]
+    assert store.delivery(run_id=second_run)["notion_page_url"] == "https://notion.so/page-1"
+
+
+def test_two_spellings_of_one_slug_in_a_run_write_two_notion_pages(store, fake_notion, mocker):
+    """Review of #357: 'Avis BOAMP 25' and 'avis-boamp-25' in one run, the first overwrote the second."""
+    envois = [make_envoi("produit.opportunite", key=k) for k in ("Avis BOAMP 25", "avis-boamp-25")]
+    deliver(mocker, make_agent(("produit.opportunite", "autonomous")), envois)
+    first, second = store.delivery(rank=0), store.delivery(rank=1)
+    assert second["key"] == "avis-boamp-25" and first["key"].startswith("avis-boamp-25-")
+    assert fake_notion.writes().count(("POST", "pages")) == 2
+    assert ("PATCH", "pages/page-1") not in fake_notion.writes()
+
+
+def test_a_key_written_another_way_in_a_later_run_updates_the_page_of_its_slug(store, fake_notion, mocker):
+    """Review of #357: from one run to the next the slug is the key, as for a long key's hash."""
+    agent = make_agent(("produit.opportunite", "autonomous"))
+    deliver(mocker, agent, [make_envoi("produit.opportunite", key="evaluation-ete-2026")])
+    fake_notion.calls.clear()
+    second_run = "22222222-2222-2222-2222-222222222222"
+    deliver(mocker, agent, [make_envoi("produit.opportunite", key="Évaluation Été 2026")], second_run)
+    assert ("PATCH", "pages/page-1") in fake_notion.writes()
     assert store.delivery(run_id=second_run)["notion_page_url"] == "https://notion.so/page-1"
 
 
