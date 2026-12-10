@@ -100,7 +100,7 @@ def normalize_keys(run_id: str, output: object) -> None:
     """Why: the worker writes keys freely (accents, capitals, spaces, length); one such key refused the whole run."""
     deliveries = output.get("deliveries") if isinstance(output, dict) else None
     for i, d in enumerate(deliveries if isinstance(deliveries, list) else []):
-        if not (isinstance(d, dict) and isinstance(d.get("key"), str)) or KEY.fullmatch(d["key"]):
+        if not (isinstance(d, dict) and isinstance(d.get("key"), str)) or slug_key(d["key"]) == d["key"]:
             continue
         key = slug_key(d.pop("key"))
         # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.

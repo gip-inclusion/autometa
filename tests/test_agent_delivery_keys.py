@@ -40,9 +40,9 @@ def make_output(*keys):
 
 
 def test_normalize_keys_rewrites_only_the_faulty_key_and_validation_then_passes():
-    output = make_output(None, "mep-2026-11", "a--b", "Évaluation Été", "🌟")
+    output = make_output(None, "mep-2026-11", "Évaluation Été", "🌟")
     agent_delivery.normalize_keys(RUN_ID, output)
-    assert [d.get("key") for d in output["deliveries"]] == [None, "mep-2026-11", "a--b", "evaluation-ete", None]
+    assert [d.get("key") for d in output["deliveries"]] == [None, "mep-2026-11", "evaluation-ete", None]
     modes = {"d": "background"}
     assert [e for i, d in enumerate(output["deliveries"]) for e in agent_delivery.delivery_errors(i, d, modes)] == []
 
@@ -58,3 +58,12 @@ def test_normalize_keys_logs_neither_the_raw_key_nor_its_slug(caplog):
     caplog.set_level(logging.WARNING, logger="lib.agent_delivery")
     agent_delivery.normalize_keys(RUN_ID, make_output("Relance Mme Dupont candidature 2026"))
     assert caplog.messages == [f"run {RUN_ID} : deliveries[0].key normalisée"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "key"), [("veille--dora", "veille-dora"), ("-a-", "a"), ("Veille--Dora", "veille-dora")]
+)
+def test_normalize_keys_gives_a_key_the_format_accepts_the_slug_of_its_other_spellings(raw, key):
+    output = make_output(raw)
+    agent_delivery.normalize_keys(RUN_ID, output)
+    assert output["deliveries"][0]["key"] == key
