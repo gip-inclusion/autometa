@@ -196,3 +196,12 @@ def test_any_source_field_named_as_a_secret_is_a_known_secret(mocker):
 def test_plain_text_is_left_alone(text):
     assert redact(text) == text
     assert secret_kinds(text) == []
+
+
+def test_a_plain_word_setting_masks_nothing(mocker):
+    mocker.patch.object(redaction.config, "S3_ACCESS_KEY", "autometa")
+    mocker.patch.object(redaction.config, "S3_SECRET_KEY", "autometa")
+    text = "autometa_tables_db sur https://autometa.inclusion.gouv.fr"
+
+    assert redact(text) == text
+    assert secret_kinds(text) == []

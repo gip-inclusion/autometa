@@ -102,7 +102,9 @@ def known_secrets() -> list[str]:
     # Why: un en-tête `Authorization: Basic` porte ces identifiants encodés en base64, jamais en clair : seule leur forme
     # encodée permet de reconnaître à coup sûr nos propres identifiants (Metabase RDVI, Scalingo).
     values += [base64.b64encode(p.encode()).decode() for p in pairs if p and not p.endswith(":") and "${env." not in p]
-    return [v for v in values if len(v) > 6 and not v.startswith("${env.")]
+    # Why: un mot seul (`autometa`, valeur de développement de S3) n'est jamais un secret généré, et le masquer
+    # partout casserait le texte ordinaire (`autometa_tables_db`, les adresses du site).
+    return [v for v in values if len(v) > 6 and not v.isalpha() and not v.startswith("${env.")]
 
 
 def secret_kinds(text: str) -> list[str]:
