@@ -5,6 +5,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cache
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -60,6 +61,12 @@ def build_context_index() -> str:
     return "\n\n".join(sections)
 
 
+@cache
+def slack_instructions() -> str:
+    """Les consignes Slack, lues une fois par processus : une modification sur disque n'est jamais relue."""
+    return (config.BASE_DIR / "prompts" / "slack.md").read_text()
+
+
 def build_system_prompt(conversation_id: str | None = None) -> str | None:
     """Les consignes de l'agent : AGENT.md, la date, l'index du contexte, et prompts/slack.md si elle vient de Slack."""
     agents_md_path = config.BASE_DIR / "AGENT.md"
@@ -77,8 +84,7 @@ def build_system_prompt(conversation_id: str | None = None) -> str | None:
         logger.info("System prompt includes context index with knowledge and cache files")
     conv = conversation_id and store.get_conversation(conversation_id, include_messages=False)
     if conv and conv.origin == "slack":
-        slack = (config.BASE_DIR / "prompts" / "slack.md").read_text()
-        parts.append("\n" + slack.replace("{BASE_URL}", config.BASE_URL))
+        parts.append("\n" + slack_instructions().replace("{BASE_URL}", config.BASE_URL))
     return "\n".join(parts)
 
 
