@@ -109,7 +109,6 @@ def test_a_configured_secret_is_masked_wherever_it_appears(mocker):
 )
 def test_our_basic_credentials_are_recognised_once_encoded(mocker, sources, scalingo, pair):
     mocker.patch.object(redaction, "load_config", return_value=sources)
-    mocker.patch.object(redaction, "list_instances", side_effect=lambda kind: list(sources.get(kind, {})))
     mocker.patch.object(redaction.config, "SCALINGO_API_TOKEN", scalingo)
     encoded = base64.b64encode(pair.encode()).decode()
 
@@ -120,17 +119,53 @@ def test_our_basic_credentials_are_recognised_once_encoded(mocker, sources, scal
 def test_the_zendesk_oauth_client_secret_is_masked(mocker):
     sources = {"zendesk": {"emplois": {"client_id": "client-public", "client_secret": FAUX}}}
     mocker.patch.object(redaction, "load_config", return_value=sources)
-    mocker.patch.object(redaction, "list_instances", side_effect=lambda kind: list(sources.get(kind, {})))
 
     assert redact(f"réponse de Zendesk : {FAUX}") == "réponse de Zendesk : ***"
     assert secret_kinds(FAUX) == ["secret de configuration"]
 
 
-@pytest.mark.parametrize("setting", ["DORA_STAGING_DB_URL", "MONRECAP_APPLI_DB_URL"])
-def test_database_urls_are_known_secrets(mocker, setting):
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "DORA_STAGING_DB_URL",
+        "MONRECAP_APPLI_DB_URL",
+        "OLLAMA_API_KEY",
+        "SLACK_CHAT_APP_TOKEN",
+        "AIRTABLE_TOKEN",
+        "S3_SECRET_KEY",
+        "DATA_INCLUSION_SSH_KEY_PASSPHRASE",
+    ],
+)
+def test_a_setting_named_as_a_secret_is_a_known_secret(mocker, setting):
     mocker.patch.object(redaction.config, setting, "db-secret-value-123")
 
     assert "db-secret-value-123" in redaction.known_secrets()
+
+
+@pytest.mark.parametrize(
+    ("value", "known"),
+    [("redis://autometa:mot-de-passe-redis@redis.example:6379", True), ("https://autometa.example", False)],
+    ids=["URL with credentials", "plain URL"],
+)
+def test_a_url_setting_is_a_known_secret_only_with_credentials(mocker, value, known):
+    mocker.patch.object(redaction.config, "REDIS_URL", value)
+
+    assert (value in redaction.known_secrets()) is known
+
+
+def test_any_source_field_named_as_a_secret_is_a_known_secret(mocker):
+    sources = {
+        "brevo": {"marketing": {"api_key": "cle-brevo-factice"}},
+        "attio": {"crm": {"api_key": "cle-attio-factice"}},
+        "dora_staging": {"database_url": "postgresql://lecteur:mdp-factice@hote/dora"},
+        "grist": {"webinaires": {"doc_id": "document-public"}},
+    }
+    mocker.patch.object(redaction, "load_config", return_value=sources)
+
+    known = redaction.known_secrets()
+
+    assert {"cle-brevo-factice", "cle-attio-factice", "postgresql://lecteur:mdp-factice@hote/dora"} <= set(known)
+    assert "document-public" not in known
 
 
 @pytest.mark.parametrize(
@@ -159,5 +194,14 @@ def test_database_urls_are_known_secrets(mocker, setting):
     ],
 )
 def test_plain_text_is_left_alone(text):
+    assert redact(text) == text
+    assert secret_kinds(text) == []
+
+
+def test_a_plain_word_setting_masks_nothing(mocker):
+    mocker.patch.object(redaction.config, "S3_ACCESS_KEY", "autometa")
+    mocker.patch.object(redaction.config, "S3_SECRET_KEY", "autometa")
+    text = "autometa_tables_db sur https://autometa.inclusion.gouv.fr"
+
     assert redact(text) == text
     assert secret_kinds(text) == []
