@@ -5,6 +5,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cache
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -60,13 +61,21 @@ def build_context_index() -> str:
     return "\n\n".join(sections)
 
 
+@cache
+def agent_instructions() -> str | None:
+    """AGENT.md, lu une fois par processus : une modification sur disque n'est jamais relue."""
+    # Why: l'agent a Bash dans un conteneur partagé ; des consignes réécrites par un tour piégé ne doivent pas devenir
+    # celles des tours suivants. Comme le code, AGENT.md ne change qu'au redéploiement.
+    path = config.BASE_DIR / "AGENT.md"
+    return path.read_text() if path.exists() else None
+
+
 def build_system_prompt(conversation_id: str | None = None) -> str | None:
     """Les consignes de l'agent : AGENT.md, la date, l'index du contexte, et celles d'une conversation venue de Slack."""
-    agents_md_path = config.BASE_DIR / "AGENT.md"
-    if not agents_md_path.exists():
+    agents_content = agent_instructions()
+    if agents_content is None:
         return None
     today = date.today().strftime("%A %d %B %Y")
-    agents_content = agents_md_path.read_text()
     context_index = build_context_index()
     parts = [agents_content, f"\nAujourd'hui, nous sommes le {today}."]
     if context_index:

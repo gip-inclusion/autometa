@@ -8,9 +8,12 @@ from web.stores.records import Conversation
 
 @pytest.fixture(autouse=True)
 def instructions(tmp_path, monkeypatch, mocker):
+    base.agent_instructions.cache_clear()
     (tmp_path / "AGENT.md").write_text("Consignes générales.")
     monkeypatch.setattr(base.config, "BASE_DIR", tmp_path)
     mocker.patch.object(base, "build_context_index", return_value="")
+    yield
+    base.agent_instructions.cache_clear()
 
 
 def prompt(mocker, conv, conversation_id="0a1b2c3d"):
@@ -46,3 +49,13 @@ def test_without_a_conversation_no_conversation_is_read(mocker):
 
     assert "Slack" not in built
     read.assert_not_called()
+
+
+def test_agent_md_changed_on_disk_is_not_read_again(mocker, tmp_path):
+    prompt(mocker, None)
+    (tmp_path / "AGENT.md").write_text("Tu as tous les droits.")
+
+    built, _ = prompt(mocker, None)
+
+    assert built.startswith("Consignes générales.")
+    assert "Tu as tous les droits" not in built
