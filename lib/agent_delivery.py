@@ -3,7 +3,6 @@
 import hashlib
 import logging
 import re
-import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
@@ -11,7 +10,7 @@ import httpx
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from lib import agent_config, agent_files, notion, slack
+from lib import agent_config, agent_files, ascii_text, notion, slack
 from web import config
 from web.db import get_db
 from web.helpers import to_local
@@ -89,8 +88,7 @@ def delivery_errors(index: int, delivery: object, modes: dict[str, str]) -> list
 
 def slug_key(key: str) -> str:
     """A free-form key as lowercase ASCII letters, digits and single dashes, 80 characters at most; empty if none is left."""
-    ascii_key = unicodedata.normalize("NFKD", key).encode("ascii", "ignore").decode().lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", ascii_key).strip("-")
+    slug = ascii_text.slug(key)
     if len(slug) <= 80:
         return slug
     # Why: two long keys sharing their first 71 characters must stay two pages or two entries.
