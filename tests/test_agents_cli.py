@@ -4,10 +4,12 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import time
 
 import pytest
 
+from tests.test_process_tree import wait_dead
 from web.agents import cli
 from web.agents.cli import API_DOWN_MESSAGE, CLIBackend, signal_name, transient_api_error, usage_limit_reset
 from web.environment import Environment
@@ -307,14 +309,20 @@ def test_cancel_without_process_returns_false():
     assert asyncio.run(make_backend().cancel("nope")) is False
 
 
-def test_cancel_terminates_tracked_process(mocker):
+@pytest.mark.parametrize(
+    ("wait_error", "signals"),
+    [(None, [signal.SIGTERM]), (TimeoutError, [signal.SIGTERM, signal.SIGKILL])],
+    ids=["arret-propre", "arret-force"],
+)
+def test_cancel_signals_the_whole_process_tree(mocker, wait_error, signals):
+    kill_tree = mocker.patch("web.agents.cli.process_tree.kill_tree")
     backend = make_backend()
-    process = mocker.MagicMock()
-    process.wait = mocker.AsyncMock()
+    process = mocker.MagicMock(pid=4242)
+    process.wait = mocker.AsyncMock(side_effect=wait_error)
     backend._processes["c1"] = process
 
     assert asyncio.run(backend.cancel("c1")) is True
-    process.send_signal.assert_called_once()
+    assert [call.args for call in kill_tree.call_args_list] == [(4242, sig) for sig in signals]
     assert "c1" not in backend._processes
 
 
@@ -723,6 +731,7 @@ def test_a_cli_we_cancelled_is_not_reported_as_killed_by_the_system(stub_config,
 
 
 def test_cancel_marks_the_conversation_as_cancelled_by_us(mocker):
+    mocker.patch("web.agents.cli.process_tree.kill_tree")
     backend = make_backend()
     process = mocker.MagicMock()
     process.wait = mocker.AsyncMock()
@@ -734,3 +743,87 @@ def test_cancel_marks_the_conversation_as_cancelled_by_us(mocker):
 @pytest.mark.parametrize(("number", "name"), [(9, "SIGKILL"), (15, "SIGTERM"), (200, "inconnu")])
 def test_signal_name(number, name):
     assert signal_name(number) == name
+
+
+ASSISTANT_LINE = 'echo \'{"type": "assistant", "message": {"content": [{"type": "text", "text": "Je lis"}]}}\''
+
+
+def collect_killing_on_first_answer(backend, act):
+    async def _run():
+        messages = []
+        async for message in backend.send_message(conversation_id="c1", message="salut", history=[]):
+            messages.append(message)
+            if message.type == "assistant":
+                await act(backend)
+        return messages
+
+    return asyncio.run(_run())
+
+
+async def kill_for_memory(backend):
+    backend.kill_for_memory("c1", 1500 * 1024 * 1024)
+
+
+def test_an_agent_killed_for_memory_tells_the_user_why(stub_config, mocker, caplog):
+    container_memory = mocker.patch("web.agents.cli.memory_introspect.container_memory")
+    stub_config(f"{ASSISTANT_LINE}\nsleep 30")
+
+    messages = collect_killing_on_first_answer(make_backend(), kill_for_memory)
+
+    assert messages[-1].type == "error"
+    assert messages[-1].content == (
+        "L'agent a été arrêté : il occupait 1500 Mio de mémoire et menaçait de bloquer le serveur pour tout le "
+        "monde. Relancez votre demande en la découpant, par exemple un fichier ou quelques pages à la fois."
+    )
+    assert messages[-1].raw["memory_kill"] == 1500 * 1024 * 1024
+    container_memory.assert_not_called()
+    assert "tué par le système" not in caplog.text
+
+
+def test_a_memory_kill_reaches_the_background_children_of_the_agent(stub_config, tmp_path):
+    stub_config(f"sleep 300 &\necho $! > {tmp_path}/child.pid\n{ASSISTANT_LINE}\nwait")
+
+    collect_killing_on_first_answer(make_backend(), kill_for_memory)
+
+    assert wait_dead(int((tmp_path / "child.pid").read_text()))
+
+
+def test_a_cancel_reaches_the_background_children_of_the_agent(stub_config, tmp_path):
+    stub_config(f"sleep 300 &\necho $! > {tmp_path}/child.pid\n{ASSISTANT_LINE}\nwait")
+
+    async def cancel(backend):
+        await backend.cancel("c1")
+
+    collect_killing_on_first_answer(make_backend(), cancel)
+
+    assert wait_dead(int((tmp_path / "child.pid").read_text()))
+
+
+def test_the_agent_runs_in_its_own_process_group(stub_config, tmp_path):
+    stub_config('ps -o pgid= -p $$ > "$(dirname "$0")/pgid"\necho \'{"type": "result", "subtype": "success"}\'')
+
+    collect_messages(make_backend())
+
+    assert int((tmp_path / "pgid").read_text()) != os.getpgrp()
+
+
+def test_agent_pids_lists_running_agents_not_yet_killed_for_memory(mocker):
+    mocker.patch("web.agents.cli.process_tree.kill_tree")
+    backend = make_backend()
+    for conv, pid, returncode in [("vivant", 11, None), ("fini", 22, 0), ("gourmand", 33, None)]:
+        backend._processes[conv] = mocker.MagicMock(pid=pid, returncode=returncode)
+
+    backend.kill_for_memory("gourmand", 1)
+
+    assert backend.agent_pids() == {"vivant": 11}
+
+
+def test_a_later_turn_of_a_memory_killed_conversation_is_a_normal_turn(stub_config):
+    backend = make_backend()
+    stub_config(f"{ASSISTANT_LINE}\nsleep 30")
+    collect_killing_on_first_answer(backend, kill_for_memory)
+    stub_config('echo \'{"type": "result", "subtype": "success"}\'')
+
+    messages = collect_messages(backend)
+
+    assert [m.type for m in messages] == ["system"]

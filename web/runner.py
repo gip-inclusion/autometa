@@ -27,7 +27,7 @@ from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
 from web.engine_limits import limit_key
 
-from . import complexity, config, session_sync, uploads
+from . import complexity, config, memory_guard, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -77,6 +77,7 @@ class TaskRunner:
         self._consumer_task: asyncio.Task | None = None
         self._heartbeat_task: asyncio.Task | None = None
         self._sweep_task: asyncio.Task | None = None
+        self._memory_guard_task: asyncio.Task | None = None
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -90,6 +91,7 @@ class TaskRunner:
         self._consumer_task = asyncio.create_task(self._consumer_loop())
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         self._sweep_task = asyncio.create_task(self._sweep_loop())
+        self._memory_guard_task = asyncio.create_task(memory_guard.watch([get_agent(name) for name in engines()]))
         logger.info(
             "Task runner started (worker=%s, max_concurrent=%s)",
             self._worker_id,
@@ -97,7 +99,7 @@ class TaskRunner:
         )
 
     async def shutdown(self):
-        for task in (self._consumer_task, self._heartbeat_task, self._sweep_task):
+        for task in (self._consumer_task, self._heartbeat_task, self._sweep_task, self._memory_guard_task):
             if task:
                 task.cancel()
         for task in self._cancel_tasks.values():

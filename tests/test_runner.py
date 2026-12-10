@@ -716,14 +716,14 @@ def test_dod_4_startup_succeeds_while_redis_is_down_with_conversations_to_releas
     async def _run():
         await runner.startup()
         await asyncio.sleep(1)
-        loops = [runner._consumer_task, runner._heartbeat_task, runner._sweep_task]
+        loops = [runner._consumer_task, runner._heartbeat_task, runner._sweep_task, runner._memory_guard_task]
         alive = [not task.done() for task in loops]
         for task in loops:
             task.cancel()
         await asyncio.gather(*loops, return_exceptions=True)
         return alive
 
-    assert asyncio.run(_run()) == [True, True, True]
+    assert asyncio.run(_run()) == [True, True, True, True]
 
 
 def test_consumer_recovers_and_notifies_on_setup_failure(mocker, fake_redis):
