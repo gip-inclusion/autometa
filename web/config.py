@@ -32,6 +32,9 @@ CLAUDE_CLI = os.getenv("CLAUDE_CLI", "claude")
 # Retries quand le CLI échoue sur une erreur transitoire de l'API Anthropic (5xx / overloaded).
 CLI_TRANSIENT_MAX_RETRIES = int(os.getenv("AUTOMETA_CLI_TRANSIENT_MAX_RETRIES", "2"))
 
+# Part de la fenêtre du modèle (en %) au-delà de laquelle le moteur principal repart d'un résumé ; 0 = seuil du CLI.
+CONTEXT_RELAY_PCT = int(os.getenv("CONTEXT_RELAY_PCT") or 0)
+
 # Modèle pour les short prompts (titres, tags) — appelé par web.llm_call.
 LLM_MODEL = os.getenv("LLM_MODEL", "claude-haiku-4-5")
 
@@ -297,6 +300,7 @@ MATOMO_TAG_MANAGER_CONTAINER_ID = os.getenv("MATOMO_TAG_MANAGER_CONTAINER_ID", "
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "minishlab/potion-multilingual-128M")
 EMBEDDING_BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", "32"))
 EMBEDDING_CRON_LIMIT = int(os.environ.get("EMBEDDING_CRON_LIMIT", "1000"))
+SIMILAR_CONVERSATIONS_MAX_DISTANCE = float(os.environ.get("SIMILAR_CONVERSATIONS_MAX_DISTANCE", "0.75"))
 
 
 # Why: /tmp est partagé par toutes les conversations du conteneur : chacune y a son dossier de travail, créé par

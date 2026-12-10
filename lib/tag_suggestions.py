@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from lib.prompts import prompt
 from web import config, llm
 from web.alerts import notify_alert_channel
 from web.db import get_db, get_engine
@@ -121,20 +122,7 @@ COLLECTORS = {
 
 
 def build_prompt(taxonomy: str, subject: Subject) -> str:
-    return f"""Attribue des tags à cet objet, en piochant UNIQUEMENT dans le vocabulaire ci-dessous.
-
-{taxonomy}
-
-Règles :
-- N'invente aucun tag : seuls les identifiants listés sont valides.
-- Respecte les cardinalités indiquées pour chaque facette.
-- Si l'objet porte sur Autometa lui-même, réponds `meta` et rien d'autre n'est obligatoire.
-- Dans le doute sur une facette, ne mets rien pour cette facette.
-
-Objet à taguer :
-{subject.body}
-
-Réponds UNIQUEMENT avec les identifiants séparés par des virgules, rien d'autre."""
+    return prompt("tags", taxonomy=taxonomy, subject=subject.body)
 
 
 def parse_response(response: str, valid: set[str]) -> list[str]:

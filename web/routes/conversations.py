@@ -10,13 +10,14 @@ import uuid
 from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from lib import job_mentions
+from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
 from web import config, conversation_actions, conversation_html, llm
 from web.alerts import notify_alert_channel
 from web.concurrency import run_in_thread
 from web.config import ADMIN_USERS
+from web.conversation_embeddings.query_embedding import embed_query, is_embedding_model_ready
 from web.database import page_entries, store
 from web.db import get_db
 from web.deps import get_current_user, templates
@@ -52,11 +53,8 @@ def generate_conversation_title(user_message: str, conv_id: str) -> None:
     def _generate():
         try:
             model = config.OLLAMA_TITLE_MODEL if config.LLM_BACKEND in ("ollama", "cli-ollama") else config.LLM_MODEL
-            prompt = (
-                "Ecris un resume concis EN FRANCAIS (max 10 mots, sans guillemets) "
-                f"de cette demande:\n\n{user_message[:500]}"
-            )
-            title = llm.generate_text(prompt, model=model, max_tokens=50).strip()[:100]
+            asked = prompts.prompt("conversation_title", request=user_message[:500])
+            title = llm.generate_text(asked, model=model, max_tokens=50).strip()[:100]
             if title:
                 store.update_conversation(conv_id, title=title)
         # Why: runs in a background daemon thread for title generation, must not crash.
@@ -262,6 +260,27 @@ def message_value(
     return {"text": text}
 
 
+@router.get("/{conv_id}/similar")
+def similar_conversations(conv_id: str, user_email: str = Depends(get_current_user)):
+    """Return similar conversations ordered by proximity to the first user message."""
+    conv = store.get_conversation(conv_id)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+
+    first_message = next((msg.content for msg in conv.messages if msg.type == "user"), "")
+    if not first_message.strip() or not is_embedding_model_ready():
+        return {"conversations": []}
+
+    ids = store.search_conversation_ids_by_embedding(
+        embed_query(first_message),
+        max_distance=config.SIMILAR_CONVERSATIONS_MAX_DISTANCE,
+        exclude_id=conv_id,
+        limit=3,
+    )
+    conversations = store.get_conversations_by_ids(ids)
+    return {"conversations": [{"id": cid, "title": conversations[cid].title} for cid in ids if cid in conversations]}
+
+
 @router.delete("/{conv_id}")
 def delete_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id)
@@ -361,12 +380,8 @@ def generate_title(conv_id: str, user_email: str = Depends(get_current_user)):
 
     try:
         model = config.OLLAMA_TITLE_MODEL if config.LLM_BACKEND in ("ollama", "cli-ollama") else config.LLM_MODEL
-        prompt = (
-            "Ecris un titre court et direct (6-10 mots) sur le theme de cette conversation. "
-            "En francais uniquement. Pas de guillemets.\n\n"
-            f"{context}"
-        )
-        title = llm.generate_text(prompt, model=model, max_tokens=50).strip().strip("\"'")[:100]
+        asked = prompts.prompt("conversation_title_again", context=context)
+        title = llm.generate_text(asked, model=model, max_tokens=50).strip().strip("\"'")[:100]
         store.update_conversation(conv_id, title=title)
         return {"title": title}
 
@@ -507,26 +522,17 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
             else:
                 file_content = "(fichier introuvable)"
 
-            knowledge_context = f"""You are editing a knowledge file.
-
-IMPORTANT: Write ALL changes to the staging directory:
-  {staging_dir}/
-
-The original file is at: knowledge/{conv.file_path}
-Your working copy is at: {staged_path}
-
-Current content of {conv.file_path}:
----
-{file_content}
----
-
-User request: """
+            knowledge_context = prompts.prompt(
+                "knowledge_edit",
+                staging_dir=staging_dir,
+                file_path=conv.file_path,
+                staged_path=staged_path,
+                file_content=file_content,
+            )
         else:
-            knowledge_context = f"""(Reminder: write changes to {staged_path})
+            knowledge_context = prompts.prompt("knowledge_edit_reminder", staged_path=staged_path)
 
-User request: """
-
-        prompt = knowledge_context + prompt
+        prompt = f"{knowledge_context} {prompt}"
 
     await runner.submit(conv_id, prompt, history, user_email, session_id=session_id)
 
