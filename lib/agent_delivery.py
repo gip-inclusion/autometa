@@ -89,23 +89,34 @@ def delivery_errors(index: int, delivery: object, modes: dict[str, str]) -> list
 def slug_key(key: str) -> str:
     """A free-form key as lowercase ASCII letters, digits and single dashes, 80 characters at most; empty if none is left."""
     slug = ascii_text.slug(key)
-    if len(slug) <= 80:
-        return slug
     # Why: two long keys sharing their first 71 characters must stay two pages or two entries, and the hash is of
     # the slug so that a long key written another way (case, accents) keeps its page or entry.
-    return f"{slug[:71].rstrip('-')}-{hashlib.sha256(slug.encode()).hexdigest()[:8]}"
+    return slug if len(slug) <= 80 else hashed(slug, slug)
+
+
+def hashed(slug: str, seed: str) -> str:
+    return f"{slug[:71].rstrip('-')}-{hashlib.sha256(seed.encode()).hexdigest()[:8]}"
 
 
 def normalize_keys(run_id: str, output: object) -> None:
-    """Why: the worker writes keys freely (accents, capitals, spaces, length); one such key refused the whole run."""
+    """Each key as its slug; from one run to the next the slug is the key, so another spelling updates its page."""
     deliveries = output.get("deliveries") if isinstance(output, dict) else None
-    for i, d in enumerate(deliveries if isinstance(deliveries, list) else []):
-        if not (isinstance(d, dict) and "key" in d and isinstance(d["key"], str | int | None)):
-            continue
+    keyed = [
         # Why: a model with no key writes null, and a number is a key too; both refused the run for good.
-        key = slug_key("" if d["key"] is None else str(d["key"]))
-        if key != d["key"]:
-            # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.
+        (i, d, "" if d["key"] is None else str(d["key"]))
+        for i, d in enumerate(deliveries if isinstance(deliveries, list) else [])
+        if isinstance(d, dict) and "key" in d and isinstance(d["key"], str | int | None)
+    ]
+    owners: dict[tuple[str, str], str] = {}
+    # Why: two spellings of one slug in a run are two productions (one would overwrite the other); a key already
+    # clean keeps the slug, the other gets a suffix drawn from its own spelling, the same at every run.
+    for i, d, raw in sorted(keyed, key=lambda k: slug_key(k[2]) != k[2]):
+        key = slug_key(raw)
+        # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.
+        if key and owners.setdefault((str(d.get("destination")), key), raw) != raw:
+            key = hashed(key, raw)
+            logger.warning("run %s : deliveries[%s].key a le slug d'une autre clé du run, suffixée", run_id, i)
+        elif key != d["key"]:
             logger.warning("run %s : deliveries[%s].key normalisée", run_id, i)
         if key:
             d["key"] = key

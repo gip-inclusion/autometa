@@ -76,3 +76,35 @@ def test_normalize_keys_drops_a_null_key_and_writes_a_number_as_text():
     output["deliveries"][0]["key"], output["deliveries"][1]["key"] = None, 2026
     agent_delivery.normalize_keys(RUN_ID, output)
     assert [d.get("key", "absente") for d in output["deliveries"]] == ["absente", "2026"]
+
+
+def keys_after(*deliveries):
+    output = {"deliveries": [{"destination": d, "title": "t", "text": "x", "key": k} for d, k in deliveries]}
+    agent_delivery.normalize_keys(RUN_ID, output)
+    return [d.get("key") for d in output["deliveries"]]
+
+
+def test_normalize_keys_keeps_two_spellings_of_one_slug_in_a_run_apart():
+    keys = keys_after(("d", "Avis BOAMP 25"), ("d", "avis-boamp-25"), ("d", "AVIS boamp 25"))
+    assert keys[1] == "avis-boamp-25"
+    assert keys[0].startswith("avis-boamp-25-") and keys[2].startswith("avis-boamp-25-")
+    assert len(set(keys)) == 3
+    assert keys_after(("d", "Avis BOAMP 25"), ("d", "avis-boamp-25"), ("d", "AVIS boamp 25")) == keys
+
+
+@pytest.mark.parametrize(
+    ("deliveries", "keys"),
+    [
+        ((("d", "Avis BOAMP 25"), ("e", "avis-boamp-25")), ["avis-boamp-25", "avis-boamp-25"]),
+        ((("d", "Avis BOAMP 25"), ("d", "Avis BOAMP 25")), ["avis-boamp-25", "avis-boamp-25"]),
+        ((("d", 2026), ("d", "2026")), ["2026", "2026"]),
+    ],
+)
+def test_normalize_keys_leaves_one_slug_shared_across_destinations_or_by_one_spelling(deliveries, keys):
+    assert keys_after(*deliveries) == keys
+
+
+def test_normalize_keys_logs_a_collision_without_the_key(caplog):
+    caplog.set_level(logging.WARNING, logger="lib.agent_delivery")
+    keys_after(("d", "avis-boamp-25"), ("d", "Avis BOAMP 25"))
+    assert caplog.messages == [f"run {RUN_ID} : deliveries[1].key a le slug d'une autre clé du run, suffixée"]
