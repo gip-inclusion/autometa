@@ -444,6 +444,7 @@ class TaskRunner:
         limit_reset: str | None = None
         limit_message: str | None = None
         completed = False
+        relaying = False
         run_usage = RunUsage()
 
         def _close_tool_log():
@@ -542,6 +543,17 @@ class TaskRunner:
                         if event.raw.get("subtype") == "api_retry":
                             store.add_message(conversation_id, "system", json.dumps(event.raw))
                             await self.notify(conversation_id)
+                            relaying = False
+                        # Why: le CLI répète « compacting » pendant qu'il résume ; la page n'a besoin que du début et de la
+                        # fin, sauf après un nouvel essai d'API, qui a remplacé la ligne d'attente.
+                        status = event.raw.get("status")
+                        if event.raw.get("subtype") == "status" and (status == "compacting") != relaying:
+                            relaying = not relaying
+                            store.add_message(
+                                conversation_id, "system", json.dumps({"subtype": "status", "status": status})
+                            )
+                            await self.notify(conversation_id)
+                        _log_relay(conversation_id, event.raw, turn.backend)
                         if event.raw.get("type") == "result" and event.raw.get("usage"):
                             _record_thinking_tail(conversation_id, event.raw["usage"], run_usage, turn.backend)
 
@@ -689,6 +701,20 @@ def _record_span_usage(usage: dict):
     if model := usage.get("model"):
         attrs["gen_ai.request.model"] = model
     span.set_attributes(attrs)
+
+
+def _log_relay(conversation_id: str, raw_event: dict, backend: str) -> None:
+    extra = {"session.id": conversation_id, "agent.backend": backend}
+    if raw_event.get("subtype") == "compact_boundary":
+        relay = raw_event.get("compact_metadata") or {}
+        sizes = {
+            "agent.context_before": relay.get("pre_tokens"),
+            "agent.context_after": relay.get("post_tokens"),
+            "agent.relay_duration": relay.get("duration_ms"),
+        }
+        logger.info("agent.context.relayed", extra=extra | sizes)
+    elif raw_event.get("compact_result") not in (None, "success"):
+        logger.warning("agent.context.relay_failed", extra=extra | {"agent.relay_result": raw_event["compact_result"]})
 
 
 def _record_usage(conversation_id: str, raw_event: dict, run_usage: RunUsage, backend: str) -> None:
