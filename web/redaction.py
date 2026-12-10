@@ -3,7 +3,7 @@
 import base64
 import re
 
-from lib.sources import list_instances, load_config
+from lib.sources import load_config
 
 from . import config
 
@@ -75,34 +75,34 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PRESIGNED_PARAM = re.compile(r"([?&]X-Amz-[A-Za-z-]+=[\w%./~-]+)")
 
 
+# Why: la liste se lit dans les noms des réglages, pas dans une liste tenue à la main : une clé ajoutée plus tard à
+# web/config.py ou à sources.yaml est masquée sans qu'on y pense.
+SECRET_SETTING = re.compile(r"(?:TOKEN|SECRET|PASSWORD|PASSPHRASE|_KEY|DATABASE_URL|_DB_URL|_DSN)$")
+SECRET_FIELDS = {"token", "api_key", "password", "basic_auth", "client_secret", "database_url", "ssh_key"}
+
+
+def fields(node: object, names: set[str]) -> list[str]:
+    """Les valeurs des champs nommés `names` dans la configuration des sources, à toute profondeur."""
+    if not isinstance(node, dict):
+        return []
+    found = [value for key, value in node.items() if key in names and isinstance(value, str)]
+    return found + [value for child in node.values() for value in fields(child, names)]
+
+
 def known_secrets() -> list[str]:
     """Valeurs secrètes résolues, dont celles de config/sources.yaml, et les identifiants Basic tels qu'encodés."""
     values = [
-        config.NOTION_TOKEN,
-        config.GRIST_API_KEY,
-        config.LIVESTORM_API_KEY,
-        config.SLACK_BOT_TOKEN,
-        config.TALLY_API_KEY,
-        config.DATADOG_API_KEY,
-        config.DATADOG_APP_KEY,
-        config.AUTOMETA_TABLES_DATABASE_URL,
-        config.DATA_INCLUSION_DATABASE_URL,
-        config.DATABASE_URL,
-        config.DASHBOARD_STORAGE_DB_URL,
-        config.DORA_STAGING_DB_URL,
-        config.MONRECAP_APPLI_DB_URL,
-        config.SCALINGO_API_TOKEN,
+        value
+        for name, value in vars(config).items()
+        if isinstance(value, str) and (SECRET_SETTING.search(name) or (name.endswith("URL") and "@" in value))
     ]
-    pairs = [f":{config.SCALINGO_API_TOKEN}"]
-    for source_type in ("matomo", "metabase", "zendesk"):
-        for instance in list_instances(source_type):
-            cfg = load_config().get(source_type, {}).get(instance, {})
-            values += [cfg.get(key) for key in ("token", "api_key", "password", "basic_auth", "client_secret")]
-            pairs.append(cfg.get("basic_auth"))
+    sources = load_config()
+    values += fields(sources, SECRET_FIELDS)
+    pairs = [f":{config.SCALINGO_API_TOKEN}", *fields(sources, {"basic_auth"})]
     # Why: un en-tête `Authorization: Basic` porte ces identifiants encodés en base64, jamais en clair : seule leur forme
     # encodée permet de reconnaître à coup sûr nos propres identifiants (Metabase RDVI, Scalingo).
     values += [base64.b64encode(p.encode()).decode() for p in pairs if p and not p.endswith(":") and "${env." not in p]
-    return [v for v in values if v and len(v) > 6 and not v.startswith("${env.")]
+    return [v for v in values if len(v) > 6 and not v.startswith("${env.")]
 
 
 def secret_kinds(text: str) -> list[str]:
