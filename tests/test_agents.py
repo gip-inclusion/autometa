@@ -1368,10 +1368,39 @@ def test_deleting_the_jobs_of_a_retired_agent_needs_a_later_yes_and_removes_ever
         "agent": SLUG,
         "deleted": [PIPELINE_ID, CHANGED_PIPELINE],
         "already_gone": [RUN_PIPELINE],
+        "failed": [],
     }
     assert store.count(JobTag) == 0
     with pytest.raises(PermissionError, match="suppression des jobs jamais proposé"):
         agents.delete_jobs(SLUG)
+
+
+def test_an_interrupted_deletion_reports_what_is_gone_and_what_failed(store, conversation, engine, mocker):
+    created = created_agent(conversation)
+    engine.create_pipeline.return_value = {"id": CHANGED_PIPELINE}
+    changed = agents.plan(CONFIG, "Tu es analyste produit, version 2.")
+    conversation.user_replies()
+    agents.apply(changed["id"])
+    retire(conversation, changed["id"])
+    retire(conversation, created["id"])
+    with get_db() as session:
+        session.add(Tag(name="veille", type="nature", label="Veille"))
+        session.flush()
+        tag_id = session.scalar(select(Tag.id).where(Tag.name == "veille"))
+        session.add_all([JobTag(pipeline_id=p, tag_id=tag_id) for p in (PIPELINE_ID, CHANGED_PIPELINE)])
+    running = httpx.HTTPStatusError("409", request=httpx.Request("DELETE", "http://jobs"), response=httpx.Response(409))
+    mocker.patch("lib.agents.jobs.delete_pipeline", side_effect=[True, running])
+    agents.present_delete_jobs(SLUG)
+    conversation.user_replies()
+
+    assert agents.delete_jobs(SLUG) == {
+        "agent": SLUG,
+        "deleted": [PIPELINE_ID],
+        "already_gone": [],
+        "failed": [CHANGED_PIPELINE],
+    }
+    with get_db() as session:
+        assert session.scalars(select(JobTag.pipeline_id)).all() == [CHANGED_PIPELINE]
 
 
 @pytest.mark.parametrize(

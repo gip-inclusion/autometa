@@ -383,11 +383,17 @@ def delete_jobs(slug: str) -> dict:
         agent = retired_agent_of_user(session, slug)
         confirm(session, pending(session, slug, "delete-jobs", "suppression des jobs"))
         pipelines = pipelines_of(session, agent)
-    deleted = [p for p in pipelines if jobs.delete_pipeline(p)]
+    result = {"agent": slug, "deleted": [], "already_gone": [], "failed": []}
+    for pipeline_id in pipelines:
+        try:
+            result["deleted" if jobs.delete_pipeline(pipeline_id) else "already_gone"].append(pipeline_id)
+        except httpx.HTTPError as exc:
+            logger.warning("agent %s : suppression du job %s en échec : %s", slug, pipeline_id, exc)
+            result["failed"].append(pipeline_id)
     with get_db() as session:
-        session.execute(delete(JobTag).where(JobTag.pipeline_id.in_(pipelines)))
-    logger.info("agent %s : jobs supprimés %s, déjà absents %d", slug, deleted, len(pipelines) - len(deleted))
-    return {"agent": slug, "deleted": deleted, "already_gone": [p for p in pipelines if p not in deleted]}
+        session.execute(delete(JobTag).where(JobTag.pipeline_id.in_(result["deleted"] + result["already_gone"])))
+    logger.info("agent %s : jobs supprimés %s, déjà absents %s", slug, result["deleted"], result["already_gone"])
+    return result
 
 
 def show(changeset_id: str) -> dict:

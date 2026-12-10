@@ -208,6 +208,8 @@ python -m skills.agents.scripts.agents delete-jobs --agent <slug>           # to
 Montrer la liste et demander « Je supprime ces jobs ? » ; même garde que `create` : sans oui
 explicite dans un message ultérieur, ne rien supprimer. Un job qu'aucun agent ne porte (lancé par
 `compose_and_launch_job`) n'a pas de propriétaire connu : il ne se supprime pas d'ici.
+Un job en `failed` (run encore en cours, moteur injoignable) est toujours là : le dire avec ce qui
+a déjà disparu, et proposer de recommencer plus tard (nouvelle proposition, nouveau oui).
 
 ## Faire tourner un agent
 
