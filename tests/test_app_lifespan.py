@@ -1,8 +1,10 @@
 """Tests for web/app.py lifespan — dashboard_storage schema bootstrap at startup."""
 
 import asyncio
+from threading import Event
 
 import pytest
+from huggingface_hub.errors import HFValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from web import app as app_module
@@ -10,6 +12,7 @@ from web import app as app_module
 
 def _mock_lifespan_deps(mocker):
     mocker.patch("web.app.warmup")
+    mocker.patch("web.app.prepare_embedding_model")
     mocker.patch("web.app.sync_to_s3.start_sync_watcher")
     mocker.patch("web.app.runner.startup", new=mocker.AsyncMock())
     mocker.patch("web.app.runner.shutdown", new=mocker.AsyncMock())
@@ -78,3 +81,59 @@ def test_lifespan_runs_without_a_slack_listener(mocker):
     asyncio.run(_drive_lifespan())
 
     app_module.runner.shutdown.assert_awaited_once()
+
+
+def test_lifespan_starts_serving_while_embedding_preparation_is_pending(mocker):
+    _mock_lifespan_deps(mocker)
+    mocker.patch("web.app.failure_detection.ensure_schema")
+    started = Event()
+    finished = Event()
+
+    def prepare(stop_event):
+        started.set()
+        assert stop_event.wait(5)
+        finished.set()
+
+    load = mocker.patch("web.app.prepare_embedding_model", side_effect=prepare)
+
+    async def run():
+        async with app_module.lifespan(app_module.app):
+            assert await asyncio.to_thread(started.wait, 2)
+            assert not finished.is_set()
+        assert finished.is_set()
+
+    asyncio.run(run())
+
+    load.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [HFValidationError("invalid model"), ValueError("corrupted cache")])
+def test_lifespan_logs_embedding_failure_once_and_keeps_serving(mocker, caplog, error):
+    _mock_lifespan_deps(mocker)
+    mocker.patch("web.app.failure_detection.ensure_schema")
+    slack = mocker.patch("web.app.slack_listener.start").return_value
+    prepare = mocker.patch("web.app.prepare_embedding_model", side_effect=error)
+
+    asyncio.run(_drive_lifespan())
+
+    records = [r for r in caplog.records if r.name == app_module.__name__ and r.levelname == "ERROR"]
+    assert len(records) == 1
+    assert records[0].message == "Embedding model preparation failed unexpectedly"
+    assert records[0].exc_info[1] is error
+    prepare.assert_called_once()
+    app_module.runner.shutdown.assert_awaited_once()
+    slack.close.assert_called_once()
+    app_module.close_redis.assert_awaited_once()
+
+
+def test_embedding_preparation_callback_ignores_cancellation(caplog):
+    async def run():
+        task = asyncio.create_task(asyncio.sleep(60))
+        task.add_done_callback(app_module.report_embedding_preparation)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+
+    asyncio.run(run())
+
+    assert not [record for record in caplog.records if record.name == app_module.__name__]
