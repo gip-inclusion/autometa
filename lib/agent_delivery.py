@@ -100,13 +100,17 @@ def normalize_keys(run_id: str, output: object) -> None:
     """Why: the worker writes keys freely (accents, capitals, spaces, length); one such key refused the whole run."""
     deliveries = output.get("deliveries") if isinstance(output, dict) else None
     for i, d in enumerate(deliveries if isinstance(deliveries, list) else []):
-        if not (isinstance(d, dict) and isinstance(d.get("key"), str)) or slug_key(d["key"]) == d["key"]:
+        if not (isinstance(d, dict) and "key" in d and isinstance(d["key"], str | int | None)):
             continue
-        key = slug_key(d.pop("key"))
-        # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.
-        logger.warning("run %s : deliveries[%s].key normalisée", run_id, i)
+        # Why: a model with no key writes null, and a number is a key too; both refused the run for good.
+        key = slug_key("" if d["key"] is None else str(d["key"]))
+        if key != d["key"]:
+            # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.
+            logger.warning("run %s : deliveries[%s].key normalisée", run_id, i)
         if key:
             d["key"] = key
+        else:
+            del d["key"]
 
 
 def modes_of(agent: dict) -> dict[str, str]:

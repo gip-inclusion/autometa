@@ -169,7 +169,7 @@ def deliver(mocker, doc: dict, deliveries: object, run_id: str = RUN_ID, chain=N
         ([make_envoi("#general")], "'#general' n'est ni une destination"),
         ([make_envoi(channel="C0AUTRE001")], "attendu destination, title, text"),
         ([make_envoi(title=" ")], "non vides"),
-        ([make_envoi(key=42)], "key en minuscules"),
+        ([make_envoi(key=["a"])], "key en minuscules"),
         ("pas une liste", "attendu une liste"),
     ],
 )

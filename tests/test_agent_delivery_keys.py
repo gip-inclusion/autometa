@@ -47,7 +47,9 @@ def test_normalize_keys_rewrites_only_the_faulty_key_and_validation_then_passes(
     assert [e for i, d in enumerate(output["deliveries"]) for e in agent_delivery.delivery_errors(i, d, modes)] == []
 
 
-@pytest.mark.parametrize("output", [None, "texte", {"deliveries": "pas une liste"}, {"deliveries": ["x", {"key": 42}]}])
+@pytest.mark.parametrize(
+    "output", [None, "texte", {"deliveries": "pas une liste"}, {"deliveries": ["x", {"key": [42]}, {"key": 4.2}]}]
+)
 def test_normalize_keys_leaves_what_validation_must_refuse(output):
     before = repr(output)
     agent_delivery.normalize_keys(RUN_ID, output)
@@ -67,3 +69,10 @@ def test_normalize_keys_gives_a_key_the_format_accepts_the_slug_of_its_other_spe
     output = make_output(raw)
     agent_delivery.normalize_keys(RUN_ID, output)
     assert output["deliveries"][0]["key"] == key
+
+
+def test_normalize_keys_drops_a_null_key_and_writes_a_number_as_text():
+    output = make_output("x", "y")
+    output["deliveries"][0]["key"], output["deliveries"][1]["key"] = None, 2026
+    agent_delivery.normalize_keys(RUN_ID, output)
+    assert [d.get("key", "absente") for d in output["deliveries"]] == ["absente", "2026"]
