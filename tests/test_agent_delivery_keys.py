@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 
 from lib import agent_delivery
@@ -50,3 +52,9 @@ def test_normalize_keys_leaves_what_validation_must_refuse(output):
     before = repr(output)
     agent_delivery.normalize_keys(RUN_ID, output)
     assert repr(output) == before
+
+
+def test_normalize_keys_logs_neither_the_raw_key_nor_its_slug(caplog):
+    caplog.set_level(logging.WARNING, logger="lib.agent_delivery")
+    agent_delivery.normalize_keys(RUN_ID, make_output("Relance Mme Dupont candidature 2026"))
+    assert caplog.messages == [f"run {RUN_ID} : deliveries[0].key normalisée"]

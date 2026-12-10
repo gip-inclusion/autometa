@@ -102,9 +102,9 @@ def normalize_keys(run_id: str, output: object) -> None:
     for i, d in enumerate(deliveries if isinstance(deliveries, list) else []):
         if not (isinstance(d, dict) and isinstance(d.get("key"), str)) or KEY.fullmatch(d["key"]):
             continue
-        raw = d.pop("key")
-        key = slug_key(raw)
-        logger.warning("run %s : deliveries[%s].key %r normalisée en %r", run_id, i, raw, key)
+        key = slug_key(d.pop("key"))
+        # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.
+        logger.warning("run %s : deliveries[%s].key normalisée", run_id, i)
         if key:
             d["key"] = key
 
