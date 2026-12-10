@@ -1,4 +1,4 @@
-"""CLI: propose, create after confirmation, retire an agent; deliver its runs and approve its deliveries."""
+"""CLI: propose, create after confirmation, retire an agent and delete its jobs; deliver its runs and approve its deliveries."""
 
 import argparse
 import json
@@ -35,6 +35,8 @@ def main(argv=None) -> int:
     for name, help_text in (
         ("propose-launch", "montrer ce qu'un run lancé maintenant ferait, sans rien lancer"),
         ("launch", "préparations puis run, seulement après confirmation dans un message ultérieur"),
+        ("propose-delete-jobs", "montrer les jobs d'un agent retiré que la suppression enlèverait"),
+        ("delete-jobs", "supprimer ces jobs, seulement après confirmation dans un message ultérieur"),
     ):
         commands.add_parser(name, help=help_text).add_argument("--agent", required=True)
     deliver = commands.add_parser("deliver", help="livrer la sortie d'un run terminé")
@@ -73,6 +75,8 @@ def main(argv=None) -> int:
         "destinations": agents.catalogue,
         "propose-launch": lambda: agents.present_launch(args.agent),
         "launch": lambda: agents.launch(args.agent),
+        "propose-delete-jobs": lambda: agents.present_delete_jobs(args.agent),
+        "delete-jobs": lambda: agents.delete_jobs(args.agent),
         "deliver": lambda: agents.deliver_run(args.agent, args.run),
         "show-delivery": lambda: agents.present_delivery(args.agent, args.delivery),
         "approve-delivery": lambda: agents.approve_delivery(args.agent, args.delivery),
