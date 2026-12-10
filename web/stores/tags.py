@@ -3,12 +3,14 @@
 import re
 from typing import Optional
 
-from sqlalchemy import and_, case, distinct, func, or_, select
+from sqlalchemy import Float, and_, case, cast, distinct, func, or_, select
 
 from lib.taxonomy import expand_implications, invert_implications, load_implications
+from web import config
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
+from web.models import ConversationMessageEmbedding as EmbeddingModel
 from web.models import ConversationTag as ConvTagModel
 from web.models import Message as MsgModel
 from web.models import Report as ReportModel
@@ -237,6 +239,33 @@ class TagsMixin:
 
             # Why: the legacy SQL joined reports with `AND r.id IS NULL`, which never matches — kept as no report.
             return [(conv_with_report_row(c, None, None), tags_by_conv.get(c.id, [])) for c in convs]
+
+    def search_conversation_ids_by_embedding(
+        self,
+        query_embedding: list[float],
+        max_distance: float,
+        exclude_id: str,
+        limit: int,
+    ) -> list[str]:
+        """Ids de conversations les plus proches du sens de la requête, les plus proches d'abord."""
+        distance = func.min(
+            EmbeddingModel.embedding.op("<=>", return_type=Float)(cast(query_embedding, EmbeddingModel.embedding.type))
+        ).label("distance")
+        stmt = (
+            select(EmbeddingModel.conversation_id.label("cid"), distance)
+            .join(ConvModel, ConvModel.id == EmbeddingModel.conversation_id)
+            .where(
+                EmbeddingModel.embedding_model == config.EMBEDDING_MODEL,
+                EmbeddingModel.conversation_id != exclude_id,
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+            )
+            .group_by(EmbeddingModel.conversation_id)
+            .order_by(distance)
+            .limit(limit)
+        )
+        with get_db() as session:
+            rows = session.execute(stmt).all()
+        return [row.cid for row in rows if row.distance <= max_distance]
 
     def search_conversation_ids_by_keyword(
         self, query: str, user_id: Optional[str] = None, limit: int = 100
