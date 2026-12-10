@@ -3,9 +3,9 @@
 import json
 import secrets
 
-from web import config
+from lib.prompts import prompt
 
-HEAD = (config.BASE_DIR / "prompts" / "slack_thread.md").read_text().strip()
+HEAD = prompt("slack_thread")
 
 
 def merged(contexts: list[str]) -> str:
