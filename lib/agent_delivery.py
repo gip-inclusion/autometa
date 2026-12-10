@@ -91,8 +91,9 @@ def slug_key(key: str) -> str:
     slug = ascii_text.slug(key)
     if len(slug) <= 80:
         return slug
-    # Why: two long keys sharing their first 71 characters must stay two pages or two entries.
-    return f"{slug[:71].rstrip('-')}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
+    # Why: two long keys sharing their first 71 characters must stay two pages or two entries, and the hash is of
+    # the slug so that a long key written another way (case, accents) keeps its page or entry.
+    return f"{slug[:71].rstrip('-')}-{hashlib.sha256(slug.encode()).hexdigest()[:8]}"
 
 
 def normalize_keys(run_id: str, output: object) -> None:

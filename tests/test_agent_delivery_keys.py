@@ -28,6 +28,11 @@ def test_slug_key_cuts_a_long_key_to_80_and_keeps_two_long_keys_apart():
     assert agent_delivery.slug_key(LONG + "-a") == first
 
 
+@pytest.mark.parametrize("variant", [LONG.upper(), LONG.replace("a-jour", "à jour"), LONG.replace("-", " ")])
+def test_slug_key_gives_a_long_key_written_another_way_the_same_slug(variant):
+    assert agent_delivery.slug_key(variant) == agent_delivery.slug_key(LONG)
+
+
 def make_output(*keys):
     return {"deliveries": [{"destination": "d", "title": "t", "text": "x", **({"key": k} if k else {})} for k in keys]}
 
