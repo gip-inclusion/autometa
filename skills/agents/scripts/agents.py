@@ -1,4 +1,4 @@
-"""CLI: propose, create after confirmation, retire an agent and delete its jobs; deliver its runs and approve its deliveries."""
+"""CLI: list and show agents, propose, create after confirmation, retire them and delete their jobs; deliver and approve."""
 
 import argparse
 import json
@@ -26,11 +26,23 @@ def main(argv=None) -> int:
     )
     for name, help_text in (
         ("create", "créer ou modifier l'agent, seulement après confirmation dans un message ultérieur"),
-        ("propose-retire", "montrer ce que retirer cette proposition déferait, sans rien retirer"),
-        ("retire", "retirer, seulement après confirmation dans un message ultérieur"),
         ("show", "voir une proposition"),
     ):
         commands.add_parser(name, help=help_text).add_argument("changeset")
+    for name, help_text in (
+        (
+            "propose-retire",
+            "montrer ce que retirer l'agent (--agent) ou défaire une proposition ferait, sans rien retirer",
+        ),
+        ("retire", "retirer l'agent ou défaire la proposition, seulement après confirmation dans un message ultérieur"),
+    ):
+        target = commands.add_parser(name, help=help_text).add_mutually_exclusive_group(required=True)
+        target.add_argument("changeset", nargs="?")
+        target.add_argument("--agent")
+    commands.add_parser("list", help="tous les agents, actifs et retirés, avec leur propriétaire et leur dernier run")
+    commands.add_parser(
+        "show-agent", help="un agent : configuration, consigne, propriétaire, derniers runs"
+    ).add_argument("--agent", required=True)
     commands.add_parser("destinations", help="destinations, modèles, préparations et cadences permis")
     for name, help_text in (
         ("propose-launch", "montrer ce qu'un run lancé maintenant ferait, sans rien lancer"),
@@ -69,9 +81,13 @@ def main(argv=None) -> int:
             args.config.read_text(), args.instructions.read_text(), {f.name: f.read_text() for f in args.file}
         ),
         "create": lambda: agents.apply(args.changeset),
-        "propose-retire": lambda: agents.present_retire(args.changeset),
-        "retire": lambda: agents.revert(args.changeset),
+        "propose-retire": lambda: (
+            agents.present_retire_agent(args.agent) if args.agent is not None else agents.present_retire(args.changeset)
+        ),
+        "retire": lambda: agents.retire_agent(args.agent) if args.agent is not None else agents.revert(args.changeset),
         "show": lambda: agents.show(args.changeset),
+        "list": agents.list_agents,
+        "show-agent": lambda: agents.describe(args.agent),
         "destinations": agents.catalogue,
         "propose-launch": lambda: agents.present_launch(args.agent),
         "launch": lambda: agents.launch(args.agent),
