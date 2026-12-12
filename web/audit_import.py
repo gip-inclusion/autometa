@@ -1,0 +1,136 @@
+"""One-off import of the audit runs kept as JSON files by the local tool into the audit tables."""
+
+import argparse
+import logging
+from datetime import datetime
+from pathlib import Path
+
+from sqlalchemy import func, select, update
+
+from web.audit import Criterion, Finding, Issue, Run, read_json
+from web.db import get_db
+from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
+
+logger = logging.getLogger(__name__)
+
+VERIFICATION = {"confirmé": "confirmed", "partiel": "partial", "non vérifié": "unverified"}
+CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
+
+
+def moment(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def import_criteria(session, folder: Path) -> int:
+    """The shared grid, then the local criteria that amend it."""
+    criteria = {c["code"]: c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])}
+    for criterion in map(Criterion.model_validate, criteria.values()):
+        session.merge(
+            AuditCriterion(
+                code=criterion.code,
+                family=criterion.family,
+                definition=criterion.definition,
+                detection=criterion.detection,
+                message_types=criterion.on,
+                pattern=criterion.pattern,
+                status=CRITERION_STATUS[criterion.status],
+                added_at=criterion.added_at,
+                added_by=criterion.added_by,
+            )
+        )
+    return len(criteria)
+
+
+def import_issues(session, folder: Path) -> int:
+    known = set(session.scalars(select(AuditIssue.code)))
+    issues = [i for i in map(Issue.model_validate, read_json(folder / "issues.json", [])) if i.code not in known]
+    session.add_all(
+        AuditIssue(
+            code=issue.code,
+            title=issue.title,
+            action=issue.action,
+            criteria=issue.criteria,
+            signature=issue.signature,
+            status="watched",
+            notion_page_id=issue.notion_page_id,
+            created_at=moment(issue.created_at) or func.now(),
+        )
+        for issue in issues
+    )
+    return len(issues)
+
+
+def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, int]:
+    """Runs that are not yet in the tables, with their findings; an open run comes in closed, an abandoned one stays out."""
+    with get_db() as session:
+        counts = {"criteria": import_criteria(session, folder), "issues": import_issues(session, folder)}
+        session.flush()
+        issue_ids = dict(session.execute(select(AuditIssue.code, AuditIssue.id)).all())
+        known = set(session.scalars(select(AuditRun.id)))
+        runs = [Run.model_validate_json(path.read_text()) for path in folder.glob("runs/*/run.json")]
+        runs = [run for run in runs if run.id not in known and run.status != "abandonné"]
+        findings = 0
+        for run in runs:
+            session.add(
+                AuditRun(
+                    id=run.id,
+                    kind=run.kind,
+                    status="closed",
+                    audited=run.id not in unaudited,
+                    after_message_id=run.after_message_id,
+                    last_message_id=run.last_message_id,
+                    stats=run.stats,
+                    summary=run.summary,
+                    started_at=moment(run.started_at),
+                    finished_at=moment(run.finished_at),
+                )
+            )
+            # Why: no ORM relationship orders the inserts; the run must exist before its findings.
+            session.flush()
+            run_folder = folder / "runs" / str(run.id)
+            authors = read_json(run_folder / "authors.json", {})
+            for finding in map(Finding.model_validate, read_json(run_folder / "findings.json", [])):
+                findings += 1
+                session.add(
+                    AuditFinding(
+                        run_id=run.id,
+                        conversation_id=finding.conversation_id,
+                        message_id=finding.message_id,
+                        message_at=moment(finding.timestamp),
+                        author_email=authors.get(finding.conversation_id),
+                        criterion=finding.criterion,
+                        cause=finding.cause,
+                        severity=finding.severity,
+                        verification=VERIFICATION[finding.verification],
+                        description=finding.description,
+                        evidence=finding.evidence,
+                        action=finding.action,
+                        correction=finding.correction,
+                        origin=finding.origin,
+                        status="watched" if finding.issue else "to_triage",
+                        issue_id=issue_ids.get(finding.issue),
+                    )
+                )
+        session.flush()
+        # Why: the oldest runs kept no list of authors; where the conversation is in this database, it names its own.
+        session.execute(
+            update(AuditFinding)
+            .where(AuditFinding.author_email.is_(None), AuditFinding.conversation_id == Conversation.id)
+            .values(author_email=Conversation.user_id)
+        )
+        # Why: the imported runs keep their numbers; the sequence must start after them.
+        session.execute(select(func.setval(func.pg_get_serial_sequence("audit_runs", "id"), func.max(AuditRun.id))))
+        return {**counts, "runs": len(runs), "findings": findings}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, help="le dossier data/audit de l'outil local")
+    parser.add_argument("--unaudited", type=int, nargs="*", default=[], help="runs clos sans audit")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logger.info("importé : %s", import_folder(args.folder, set(args.unaudited)))
+
+
+if __name__ == "__main__":
+    main()
