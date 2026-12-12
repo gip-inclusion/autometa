@@ -64,6 +64,15 @@
   #section-audit .audit-item-head { font-size: 0.875rem; }
   #section-audit .filter-sidebar .filter-checkbox-item .filter-count, #section-audit .filter-section-title { color: #565e66; }
   #section-audit .audit-item code { color: #343a40; background: #f1f3f5; padding: 0.0625rem 0.25rem; border-radius: 0.25rem; }
+  #section-audit .audit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.75rem 0 0.25rem; padding-left: 0.75rem; }
+  #section-audit .audit-actions .form-select { width: auto; max-width: 28rem; }
+  #section-audit .audit-theme > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.875rem 1.5rem; background: #f8f9fa; border-bottom: 1px solid #e0e0e0; cursor: pointer; list-style: none; }
+  #section-audit .audit-theme > summary::-webkit-details-marker { display: none; }
+  #section-audit .audit-theme > summary::before { content: "▸"; color: #565e66; }
+  #section-audit .audit-theme[open] > summary::before { content: "▾"; }
+  #section-audit .audit-theme-name { font-weight: 600; }
+  #section-audit .audit-theme-size { color: #565e66; font-size: 0.8125rem; }
+  #section-audit .audit-theme .audit-item { padding-left: 2.5rem; }
   #section-audit .audit-counts { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
   @media (max-width: 991.98px) {
     #section-audit { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
@@ -97,8 +106,9 @@
             <a class="filter-toggle {% if view == name %}active{% endif %}" href="{{ href }}" {{ boost }}><i class="{{ icon }}"></i> {{ label }}</a>
             {% endfor %}
           </div>
-          {% if view == "findings" %}
+          {% if facets %}
           <div class="filter-bar-mobile-row">
+            {% if view == "findings" %}
             <div class="filter-dropdown">
               <button class="filter-dropdown-btn active" type="button" data-bs-toggle="dropdown" aria-expanded="false">
                 {{ dict(periods)[days] }} <i class="ri-arrow-down-s-line"></i>
@@ -109,6 +119,7 @@
                 {% endfor %}
               </div>
             </div>
+            {% endif %}
             {% for facet in facets %}
             {% set checked = facet.terms | selectattr("checked") | list | length %}
             <div class="filter-dropdown">
@@ -122,7 +133,7 @@
             </div>
             {% endfor %}
             {% if filtered %}
-            <a class="filter-reset" href="{{ default_view }}" {{ boost }}><i class="ri-close-line"></i> Effacer</a>
+            <a class="filter-reset" href="{{ default_view if view == 'findings' else '/audit' }}" {{ boost }}><i class="ri-close-line"></i> Effacer</a>
             {% endif %}
           </div>
           {% endif %}
@@ -171,6 +182,16 @@
         {% if filtered %}
         <a class="filter-reset mt-3" href="{{ default_view }}" {{ boost }}><i class="ri-close-line"></i> Revenir à la vue par défaut</a>
         {% endif %}
+        {% elif view == "issues" %}
+        {% for facet in facets %}
+        <div class="filter-section">
+          <div class="filter-section-title">{{ facet.title }}</div>
+          {% for term in facet.terms %}{{ term_item(facet, term) }}{% endfor %}
+        </div>
+        {% endfor %}
+        {% if filtered %}
+        <a class="filter-reset mt-3" href="/audit" {{ boost }}><i class="ri-close-line"></i> Revenir à la vue par défaut</a>
+        {% endif %}
         {% endif %}
       </aside>
 
@@ -208,14 +229,31 @@
               {% if f.correction %}<dt>Correction</dt><dd>{{ f.correction }}</dd>{% endif %}
               <dt>Cause</dt><dd>{{ f.cause }}</dd>
             </dl>
+            <div class="audit-actions">
+              <label class="small" for="finding-issue-{{ f.id }}">Problème</label>
+              <select class="form-select form-select-sm" id="finding-issue-{{ f.id }}" data-finding="{{ f.id }}" data-current="{{ f.issue or '' }}" onchange="auditRegroup(this)">
+                <option value="" {% if not f.issue %}selected{% endif %}>non regroupé</option>
+                {% for code, title in problems %}
+                <option value="{{ code }}" {% if code == f.issue %}selected{% endif %}>{{ code }} — {{ title | truncate(80) }}</option>
+                {% endfor %}
+                <option value="+">+ nouveau problème…</option>
+              </select>
+            </div>
           </details>
           {% else %}
           <p class="audit-list-note">Aucun incident ne correspond à ces filtres.</p>
           {% endfor %}
 
           {% elif view == "issues" %}
-          <p class="audit-list-note"><strong>{{ issues | length }}</strong> problème{{ "s" if issues | length != 1 }}. <span id="auditSearchCount"></span></p>
-          {% for i in issues %}
+          <p class="audit-list-note"><strong>{{ issues | length }}</strong> problème{{ "s" if issues | length != 1 }} sous {{ themes | length }} thème{{ "s" if themes | length != 1 }}. <span id="auditSearchCount"></span></p>
+          {% for theme in themes %}
+          <details class="audit-theme" {% if theme.open or themes | length == 1 %}open{% endif %}>
+            <summary>
+              <span class="audit-theme-name">{{ theme.name or "Sans thème" }}</span>
+              <span class="audit-theme-size">{{ theme.issues | length }} problème{{ "s" if theme.issues | length != 1 }}</span>
+              {{ severity_counts(theme.counts) }}
+            </summary>
+          {% for i in theme.issues %}
           <details class="audit-item" id="issue-{{ i.code }}" {% if i.code == opened %}open{% endif %}
                    data-search="{{ [i.code, i.title, i.action, i.signature] | join(' ') | lower }}">
             <summary>
@@ -234,8 +272,32 @@
             <dl>
               <dt>Critères</dt><dd>{{ i.criteria | join(", ") }}</dd>
               <dt>Mécanisme et plan</dt><dd>{{ i.action }}</dd>
-              <dt>Signature</dt><dd><code>{{ i.signature }}</code></dd>
+              {% if i.signature %}<dt>Signature</dt><dd><code>{{ i.signature }}</code></dd>{% endif %}
+              {% if i.decided_by %}<dt>Dernière décision</dt><dd>{{ i.decided_by.split("@")[0] }}, {{ format_relative_date(i.decided_at) }}</dd>{% endif %}
             </dl>
+            <div class="audit-actions" data-issue="{{ i.code }}" data-title="{{ i.title }}">
+              {% for value, label in [("watched", "Suivre"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
+              <button class="btn btn-sm btn-outline-primary" type="button" onclick="auditDecide(this, '{{ value }}')">{{ label }}</button>
+              {% endfor %}
+              <button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditRename(this)">Renommer</button>
+              <select class="form-select form-select-sm" aria-label="Thème du problème" data-current="{{ i.theme }}" onchange="auditTheme(this)">
+                <option value="" {% if not i.theme %}selected{% endif %}>Sans thème</option>
+                {% for name in theme_names %}
+                <option value="{{ name }}" {% if name == i.theme %}selected{% endif %}>Thème : {{ name }}</option>
+                {% endfor %}
+                <option value="+">+ nouveau thème…</option>
+              </select>
+              {% if i.status != "accepted" %}
+              <select class="form-select form-select-sm" aria-label="Fusionner dans un autre problème" onchange="auditMerge(this)">
+                <option value="">Fusionner dans…</option>
+                {% for code, title in problems if code != i.code %}
+                <option value="{{ code }}">{{ code }} — {{ title | truncate(80) }}</option>
+                {% endfor %}
+              </select>
+              {% endif %}
+            </div>
+          </details>
+          {% endfor %}
           </details>
           {% else %}
           <p class="audit-list-note">Aucun problème.</p>
@@ -272,8 +334,9 @@
 // Why: les filtres sont résolus côté serveur, comme sur Conversations ; la recherche, elle, ne trie que ce qui est
 // affiché et se rejoue après chaque rechargement de la liste.
 function auditLoad(url) {
-  // Why: une URL sans aucun paramètre ramène à la vue par défaut ; la période y reste toujours écrite.
-  if (!url.searchParams.has('days')) url.searchParams.set('days', '0');
+  // Why: une URL sans aucun paramètre ramène à la vue par défaut ; un paramètre y reste toujours écrit.
+  if (url.pathname === '/audit/findings' && !url.searchParams.has('days')) url.searchParams.set('days', '0');
+  if (url.pathname === '/audit' && !url.search) url.searchParams.set('status', '');
   history.pushState({}, '', url.toString());
   htmx.trigger('#section-audit', 'htmx:abort');
   htmx.ajax('GET', url.toString(), {
@@ -297,10 +360,60 @@ function auditOne(key, value) {
   auditLoad(url);
 }
 
+// Why: un geste d'admin part en POST depuis la page elle-même, puis la liste se recharge à la même adresse.
+async function auditAct(url, body) {
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    alert('Refusé : ' + (typeof data.detail === 'string' ? data.detail : 'valeur invalide'));
+  }
+  auditLoad(new URL(window.location.href));
+}
+
+function auditDecide(button, status) {
+  auditAct(`/api/audit/issues/${button.parentElement.dataset.issue}/status`, { status });
+}
+
+function auditRename(button) {
+  const title = prompt('Nouveau titre du problème', button.parentElement.dataset.title);
+  if (title && title.trim()) auditAct(`/api/audit/issues/${button.parentElement.dataset.issue}/title`, { title: title.trim() });
+}
+
+function auditTheme(select) {
+  const url = `/api/audit/issues/${select.parentElement.dataset.issue}/theme`;
+  if (select.value !== '+') return auditAct(url, { theme: select.value });
+  const theme = prompt('Nom du nouveau thème');
+  if (theme && theme.trim()) return auditAct(url, { theme: theme.trim() });
+  select.value = select.dataset.current;
+}
+
+function auditMerge(select) {
+  const code = select.parentElement.dataset.issue;
+  if (select.value && confirm(`Fusionner ${code} dans ${select.value} ? ${code} disparaît, ses incidents passent à ${select.value}.`)) {
+    auditAct(`/api/audit/issues/${code}/merge`, { into: select.value });
+  } else {
+    select.value = '';
+  }
+}
+
+function auditRegroup(select) {
+  const url = `/api/audit/findings/${select.dataset.finding}/issue`;
+  if (select.value !== '+') return auditAct(url, { issue: select.value });
+  const title = prompt('Titre du nouveau problème');
+  if (title && title.trim()) return auditAct(url, { title: title.trim() });
+  select.value = select.dataset.current;
+}
+
 function auditSearch() {
   const query = document.getElementById('auditSearchInput').value.trim().toLowerCase();
   const items = [...document.querySelectorAll('#section-audit .audit-item')];
   items.forEach(item => { item.hidden = !item.dataset.search.includes(query); });
+  // Why: un thème replié cacherait ce que la recherche a trouvé ; un thème sans résultat n'a rien à montrer.
+  document.querySelectorAll('#section-audit .audit-theme').forEach(theme => {
+    const found = [...theme.querySelectorAll('.audit-item')].some(item => !item.hidden);
+    theme.hidden = !found;
+    if (query) theme.open = found;
+  });
   const count = document.getElementById('auditSearchCount');
   if (count) count.textContent = query ? `${items.filter(item => !item.hidden).length} sur ${items.length} correspondent à la recherche.` : '';
 }

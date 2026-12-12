@@ -1,17 +1,21 @@
 """Audit screen, admins only: the findings of the conversation audit, their issues and the runs that produced them."""
 
+from collections import Counter
 from datetime import timedelta
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import Text, case, cast, func, select
 
+from web import audit_triage
 from web.config import ADMIN_USERS
 from web.db import get_db
 from web.deps import get_current_user, templates
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
 
+from .agents import same_origin
 from .html import get_sidebar_data
 
 router = APIRouter()
@@ -21,6 +25,8 @@ STATUSES = {"to_triage": "à trier", "watched": "suivi", "accepted": "accepté",
 VERIFICATIONS = {"confirmed": "confirmé", "partial": "partiel", "unverified": "non vérifié"}
 # Why: MOYEN and MINEUR findings are noisy one by one and old ones are history; the page opens on what needs a look.
 DEFAULT_VIEW = "/audit/findings?severity=CRITIQUE&severity=GRAVE&days=30"
+# Why: an ignored issue is settled; the page opens on the ones that still ask for something.
+DEFAULT_ISSUES = "/audit?status=to_triage&status=watched&status=accepted"
 # Why: a page of findings stays readable; the filters narrow it down, the count says how many are left out.
 PAGE = 200
 # The filters of the findings, by query parameter: each takes several values, and none means all.
@@ -139,13 +145,21 @@ def findings_page(
             ],
             "facets": facets,
             "definitions": definitions,
+            "problems": session.execute(select(AuditIssue.code, AuditIssue.title).order_by(AuditIssue.id)).all(),
         }
     return page(request, user_email, context)
 
 
 @router.get("/audit")
-def issues_page(request: Request, issue: str = "", user_email: str = Depends(get_current_user)):
+def issues_page(
+    request: Request,
+    issue: str = "",
+    status: list[str] = Query(default=[]),
+    user_email: str = Depends(get_current_user),
+):
     admin_only(user_email)
+    if not request.query_params:
+        return RedirectResponse(DEFAULT_ISSUES)
     with get_db() as session:
         counts = severity_counts(
             session.execute(
@@ -163,9 +177,88 @@ def issues_page(request: Request, issue: str = "", user_email: str = Depends(get
             {**columns(i), "counts": counts.get(i.id, {}), "first_seen": first_seen, "last_seen": last_seen}
             for i, first_seen, last_seen in rows
         ]
+    # Why: the page sends an empty status when every box is unticked, which means every status.
+    status = [value for value in status if value]
+    by_status = Counter(i["status"] for i in issues)
+    facet = {"key": "status", "title": "Statut", "terms": terms("status", by_status, status, {})}
+    problems = sorted((i["id"], i["code"], i["title"], i["theme"]) for i in issues)
+    issues = [i for i in issues if not status or i["status"] in status]
     # Why: like a medal table, the issue with the most CRITIQUE findings comes first, GRAVE breaks ties, and so on.
     issues.sort(key=lambda issue: ([-issue["counts"].get(severity, 0) for severity in SEVERITIES], issue["id"]))
-    return page(request, user_email, {"view": "issues", "issues": issues, "opened": issue})
+    by_theme = {}
+    for i in issues:
+        by_theme.setdefault(i["theme"], []).append(i)
+    themes = [
+        {
+            "name": name,
+            "issues": members,
+            "counts": {severity: sum(i["counts"].get(severity, 0) for i in members) for severity in SEVERITIES},
+            "open": any(i["code"] == issue for i in members),
+        }
+        for name, members in by_theme.items()
+    ]
+    themes.sort(key=lambda theme: ([-theme["counts"][severity] for severity in SEVERITIES], theme["name"]))
+    return page(
+        request,
+        user_email,
+        {
+            "view": "issues",
+            "issues": issues,
+            "themes": themes,
+            "theme_names": sorted({name for _, _, _, name in problems if name}),
+            "opened": issue,
+            "facets": [facet],
+            "problems": [(code, title) for _, code, title, _ in problems],
+            "filtered": request.url.path + "?" + request.url.query != DEFAULT_ISSUES,
+        },
+    )
+
+
+@router.post("/api/audit/issues/{code}/status", dependencies=[Depends(same_origin)])
+def decide_issue(
+    code: str,
+    status: Literal["to_triage", "watched", "ignored"] = Body(embed=True),
+    user_email: str = Depends(get_current_user),
+):
+    admin_only(user_email)
+    audit_triage.decide(code, status, user_email)
+    return {"code": code, "status": status}
+
+
+@router.post("/api/audit/issues/{code}/title", dependencies=[Depends(same_origin)])
+def rename_issue(
+    code: str,
+    title: str = Body(embed=True, min_length=1, max_length=200),
+    user_email: str = Depends(get_current_user),
+):
+    admin_only(user_email)
+    audit_triage.rename(code, title)
+    return {"code": code, "title": title}
+
+
+@router.post("/api/audit/issues/{code}/theme", dependencies=[Depends(same_origin)])
+def file_issue(code: str, theme: str = Body(embed=True, max_length=80), user_email: str = Depends(get_current_user)):
+    admin_only(user_email)
+    audit_triage.file_under(code, theme)
+    return {"code": code, "theme": theme}
+
+
+@router.post("/api/audit/issues/{code}/merge", dependencies=[Depends(same_origin)])
+def merge_issue(code: str, into: str = Body(embed=True), user_email: str = Depends(get_current_user)):
+    admin_only(user_email)
+    audit_triage.merge(code, into, user_email)
+    return {"code": into}
+
+
+@router.post("/api/audit/findings/{finding_id}/issue", dependencies=[Depends(same_origin)])
+def regroup_finding(
+    finding_id: int,
+    issue: str = Body(""),
+    title: str = Body("", max_length=200),
+    user_email: str = Depends(get_current_user),
+):
+    admin_only(user_email)
+    return {"id": finding_id, "issue": audit_triage.regroup(finding_id, user_email, issue, title)}
 
 
 @router.get("/audit/runs")

@@ -55,10 +55,10 @@ def make_finding(description: str, severity="GRAVE", days_ago=1, issue_id=None, 
         )
 
 
-def make_issue(code="S1") -> int:
+def make_issue(code="S1", status="watched", theme="") -> int:
     with get_db() as session:
         issue = AuditIssue(
-            code=code, title="Totaux recopiés à la main", action="Plan.", signature="s", status="watched"
+            code=code, title="Totaux recopiés à la main", action="Plan.", signature="s", status=status, theme=theme
         )
         session.add(issue)
         session.flush()
@@ -239,3 +239,99 @@ def test_a_finding_leads_to_its_issue_which_arrives_opened(get):
     html = get("/audit?issue=S1").text
     assert '<details class="audit-item" id="issue-S1" open' in html
     assert '<details class="audit-item" id="issue-S2" open' not in html
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("/audit", ["S1", "S2"]),
+        ("/audit?status=", ["S1", "S2", "S3"]),
+        ("/audit?status=ignored", ["S3"]),
+        ("/audit?status=to_triage&status=ignored", ["S2", "S3"]),
+        ("/audit?issue=S3", ["S1", "S2", "S3"]),
+    ],
+)
+def test_issues_are_filtered_by_status_and_ignored_ones_are_hidden_at_first(get, url, expected):
+    for code, status in {"S1": "watched", "S2": "to_triage", "S3": "ignored"}.items():
+        make_issue(code, status)
+
+    html = get(url).text
+
+    assert [code for code in ("S1", "S2", "S3") if f'id="issue-{code}"' in html] == expected
+    assert [count_of(html, "status", status) for status in ("to_triage", "watched", "accepted", "ignored")] == [
+        1,
+        1,
+        0,
+        1,
+    ]
+
+
+def test_an_issue_offers_the_decisions_it_has_not_taken_yet(get):
+    make_issue("S1", "watched")
+    make_issue("S2", "to_triage")
+
+    html = get("/audit").text
+    actions = html[html.index('data-issue="S1"') : html.index('data-issue="S2"')]
+
+    assert [label in actions for label in ("Suivre", "Écarter", "Remettre à trier", "Renommer")] == [
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert '<option value="S2">S2 — Totaux recopiés à la main</option>' in actions
+    assert '<option value="S1">' not in actions
+
+
+def test_a_finding_offers_every_issue_and_a_new_one(get):
+    make_run()
+    make_finding("Total récent faux", issue_id=make_issue("S1"))
+    make_issue("S2")
+
+    html = get("/audit/findings?days=0").text
+
+    assert '<option value="S1" selected>S1 — Totaux recopiés à la main</option>' in html
+    assert '<option value="S2" >S2 — Totaux recopiés à la main</option>' in html
+    assert '<option value="+">+ nouveau problème…</option>' in html
+
+
+def test_issues_are_gathered_under_themes_ranked_like_a_medal_table(get):
+    make_run()
+    make_finding("Total faux", severity="GRAVE", issue_id=make_issue("S1", theme="Documentation"))
+    make_finding("Total faux", severity="MINEUR", issue_id=make_issue("S2", theme="Documentation"))
+    make_finding("Total faux", severity="CRITIQUE", issue_id=make_issue("S3", theme="Chiffres"))
+    make_issue("S4")
+
+    html = get("/audit").text
+
+    names = re.findall(r'class="audit-theme-name">([^<]+)<', html)
+    assert names == ["Chiffres", "Documentation", "Sans thème"]
+    documentation = html[html.index('name">Documentation<') : html.index('name">Sans thème<')]
+    assert "2 problèmes" in documentation
+    assert (">1 grave</span>" in documentation, ">1 mineur</span>" in documentation) == (True, True)
+    assert ('id="issue-S1"' in documentation, 'id="issue-S3"' in documentation) == (True, False)
+    assert "4</strong> problèmes sous 3 thèmes" in html
+
+
+def test_the_theme_of_the_issue_asked_for_arrives_unfolded(get):
+    make_issue("S1", theme="Documentation")
+    make_issue("S2", theme="Chiffres")
+
+    html = get("/audit?issue=S1").text
+
+    unfolded = re.findall(
+        r'<details class="audit-theme" (open)?>\s*<summary>\s*<span class="audit-theme-name">(\w+)', html
+    )
+    assert unfolded == [("", "Chiffres"), ("open", "Documentation")]
+
+
+def test_an_issue_offers_the_existing_themes_and_a_new_one(get):
+    make_issue("S1", theme="Documentation")
+    make_issue("S2", theme="Chiffres")
+
+    html = get("/audit").text
+    actions = html[html.index('data-issue="S1"') :]
+
+    assert '<option value="Documentation" selected>Thème : Documentation</option>' in actions
+    assert '<option value="Chiffres" >Thème : Chiffres</option>' in actions
+    assert '<option value="+">+ nouveau thème…</option>' in actions
