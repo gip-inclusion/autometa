@@ -74,8 +74,9 @@
   #section-audit .audit-theme-size { color: #565e66; font-size: 0.8125rem; }
   #section-audit .audit-theme .audit-item { padding-left: 2.5rem; }
   #section-audit .audit-told { margin: 0.75rem 0 0; padding-left: 0.75rem; color: #14532d; font-size: 0.875rem; }
-  #section-audit .audit-notice textarea { width: 100%; min-height: 11rem; font-size: 0.875rem; }
-  #section-audit .audit-notice p { width: 100%; margin: 0; color: #565e66; font-size: 0.8125rem; }
+  #section-audit .audit-form textarea { width: 100%; min-height: 11rem; font-size: 0.875rem; }
+  #section-audit .audit-form input[type="text"] { width: 100%; font-size: 0.875rem; }
+  #section-audit .audit-form p { width: 100%; margin: 0; color: #565e66; font-size: 0.8125rem; }
   #section-audit .audit-counts { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
   @media (max-width: 991.98px) {
     #section-audit { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
@@ -237,7 +238,7 @@
               Auteur {{ {"dm": "prévenu par message Slack", "thread": "prévenu dans le fil Slack", "stamp": "non joint dans Slack : correction marquée dans la conversation"}[f.told.kind] }}
               par {{ f.told.sent_by.split("@")[0] }}, {{ format_relative_date(f.told.created_at) }}.</p>
             {% elif f.correctable %}
-            <div class="audit-actions audit-notice" data-conversation="{{ f.conversation_id }}">
+            <div class="audit-actions audit-form" data-conversation="{{ f.conversation_id }}">
               <button class="btn btn-sm btn-primary" type="button" onclick="auditNotice(this)">Prévenir l'auteur…</button>
             </div>
             {% endif %}
@@ -278,7 +279,7 @@
                 {{ severity_counts(i.counts) }}
                 {% if i.counts %}<a href="/audit/findings?issue={{ i.code }}" {{ boost }}>voir les {{ i.counts.values() | sum }} incidents <i class="ri-arrow-right-line"></i></a>{% endif %}
                 {% if i.first_seen %}<span>vu du {{ i.first_seen.strftime("%d/%m/%Y") }} au {{ i.last_seen.strftime("%d/%m/%Y") }}</span>{% endif %}
-                <span>{{ "ticket Notion" if i.notion_page_id else "sans ticket" }}</span>
+                {% if i.notion_page_id %}<a href="https://www.notion.so/{{ i.notion_page_id | replace('-', '') }}" target="_blank" rel="noopener"><i class="ri-external-link-line"></i> ticket Notion</a>{% else %}<span>sans ticket</span>{% endif %}
               </div>
             </summary>
             <dl>
@@ -291,6 +292,9 @@
               {% for value, label in [("watched", "Suivre"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
               <button class="btn btn-sm btn-outline-primary" type="button" onclick="auditDecide(this, '{{ value }}')">{{ label }}</button>
               {% endfor %}
+              {% if i.status != "accepted" %}
+              <button class="btn btn-sm btn-primary" type="button" onclick="auditTicket(this)">Accepter : créer un ticket…</button>
+              {% endif %}
               <button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditRename(this)">Renommer</button>
               <select class="form-select form-select-sm" aria-label="Thème du problème" data-current="{{ i.theme }}" onchange="auditTheme(this)">
                 <option value="" {% if not i.theme %}selected{% endif %}>Sans thème</option>
@@ -437,6 +441,26 @@ async function auditNotice(button) {
   send.onclick = () => { send.disabled = true; auditAct(url, { text: text.value }); };
   cancel.onclick = () => auditLoad(new URL(window.location.href));
   box.append(note, text, send, cancel);
+}
+
+// Why: l'admin lit et peut réécrire le ticket avant sa création ; un ticket par problème, jamais par incident.
+async function auditTicket(button) {
+  const box = button.parentElement;
+  const url = `/api/audit/issues/${box.dataset.issue}/ticket`;
+  const draft = await fetch(url).then(response => response.json());
+  if (!draft.title) return alert('Refusé : ' + (draft.detail || 'aucun ticket à créer'));
+  box.replaceChildren();
+  box.classList.add('audit-form');
+  const note = Object.assign(document.createElement('p'), { textContent: 'Ticket du Backlog unifié, équipe Autometa, au bac à sable. Rien n\'est créé avant « Créer le ticket ».' });
+  const title = Object.assign(document.createElement('input'), { className: 'form-control', type: 'text', value: draft.title });
+  const body = Object.assign(document.createElement('textarea'), { className: 'form-control', value: draft.body });
+  const kind = Object.assign(document.createElement('select'), { className: 'form-select form-select-sm' });
+  draft.types.forEach(name => kind.append(Object.assign(document.createElement('option'), { value: name, textContent: name })));
+  const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Créer le ticket' });
+  const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
+  send.onclick = () => { send.disabled = true; auditAct(url, { title: title.value, body: body.value, kind: kind.value }); };
+  cancel.onclick = () => auditLoad(new URL(window.location.href));
+  box.append(note, title, body, kind, send, cancel);
 }
 
 function auditSearch() {

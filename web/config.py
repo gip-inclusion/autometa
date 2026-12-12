@@ -182,6 +182,9 @@ AUDIT_AUDITOR_MODEL = os.getenv("AUDIT_AUDITOR_MODEL", "fable")
 AUDIT_VERIFIER_MODEL = os.getenv("AUDIT_VERIFIER_MODEL", "opus")
 # Où l'auteur d'une conversation peut discuter d'une erreur que l'audit lui a signalée.
 AUDIT_DISCUSSION_CHANNEL = os.getenv("AUDIT_DISCUSSION_CHANNEL", "#équipe-autometa")
+# Le ticket qu'un problème accepté devient dans le Backlog unifié : son équipe et son statut de départ.
+AUDIT_TICKET_TEAM = os.getenv("AUDIT_TICKET_TEAM", "Autometa")
+AUDIT_TICKET_STATUS = os.getenv("AUDIT_TICKET_STATUS", "Bac à sable 🏝️")
 
 # Skip CLI auth check (local dev convenience)
 SKIP_CLI_AUTH_CHECK = os.getenv("SKIP_CLI_AUTH_CHECK", "false").lower() == "true"

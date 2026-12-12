@@ -8,7 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import Text, case, cast, func, select
 
-from web import audit_notify, audit_triage
+from web import audit_notify, audit_ticket, audit_triage
 from web.config import ADMIN_USERS
 from web.db import get_db
 from web.deps import get_current_user, templates
@@ -285,6 +285,24 @@ def runs_page(request: Request, user_email: str = Depends(get_current_user)):
             for r in session.scalars(select(AuditRun).order_by(AuditRun.id.desc()))
         ]
     return page(request, user_email, {"view": "runs", "runs": runs})
+
+
+@router.get("/api/audit/issues/{code}/ticket")
+def draft_ticket(code: str, user_email: str = Depends(get_current_user)):
+    admin_only(user_email)
+    return audit_ticket.draft(code)
+
+
+@router.post("/api/audit/issues/{code}/ticket", dependencies=[Depends(same_origin)])
+def create_ticket(
+    code: str,
+    title: str = Body(min_length=1, max_length=200),
+    body: str = Body(min_length=1, max_length=20000),
+    kind: Literal["Bug", "Sécurité", "Technique"] = Body(),
+    user_email: str = Depends(get_current_user),
+):
+    admin_only(user_email)
+    return audit_ticket.accept(code, title, body, kind, user_email)
 
 
 @router.get("/api/audit/conversations/{conversation_id}/notice")
