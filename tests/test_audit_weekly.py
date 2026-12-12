@@ -1,0 +1,486 @@
+import random
+import subprocess
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from web import audit_run, audit_weekly
+from web.audit_run import Policy
+from web.db import get_db
+from web.helpers import utcnow
+from web.models import (
+    AuditCriterion,
+    AuditFinding,
+    AuditIssue,
+    AuditObservation,
+    AuditRun,
+    Conversation,
+    Message,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("client")]
+
+
+def make_issue(code: str, status="to_triage", theme="Chiffres") -> int:
+    with get_db() as session:
+        issue = AuditIssue(
+            code=code, title=f"Problème {code}", theme=theme, action="Plan.", signature="s", status=status
+        )
+        session.add(issue)
+        session.flush()
+        return issue.id
+
+
+def make_finding(severity="MINEUR", issue_id=None, grouped_by=None) -> int:
+    with get_db() as session:
+        if session.get(AuditRun, 1) is None:
+            session.add(AuditRun(id=1, kind="daily", status="closed", after_message_id=0, last_message_id=999))
+            session.flush()
+        finding = AuditFinding(
+            run_id=1,
+            conversation_id="abc12345",
+            message_id=120,
+            criterion="A2",
+            cause="K-modele",
+            severity=severity,
+            verification="unverified",
+            description="Total faux.",
+            evidence="La sortie donne 98.",
+            action="Calculer par le code.",
+            origin="audit",
+            status="to_triage",
+            issue_id=issue_id,
+            grouped_by=grouped_by,
+        )
+        session.add(finding)
+        session.flush()
+        return finding.id
+
+
+def answering(mocker, grouping: dict):
+    """Stands for the grouping model: answers `grouping`, and keeps what it was shown."""
+    shown = {}
+
+    def ask(prompt, model, answer, work, minutes):
+        shown["model"] = model
+        shown["files"] = {path.name: path.read_text() for path in work.iterdir()}
+        return answer.model_validate(grouping)
+
+    mocker.patch("web.audit_weekly.audit_run.ask", ask)
+    return shown
+
+
+def placed() -> dict[int, tuple]:
+    """For each finding: the code of its issue and its status."""
+    with get_db() as session:
+        rows = session.execute(
+            select(AuditFinding.id, AuditIssue.code, AuditFinding.status).outerjoin(
+                AuditIssue, AuditIssue.id == AuditFinding.issue_id
+            )
+        )
+        return {finding: (code, status) for finding, code, status in rows}
+
+
+def new(title="Totaux recopiés à la main", **changes) -> dict:
+    return {
+        "id": "N1",
+        "title": title,
+        "theme": "Chiffres",
+        "criteria": ["A2"],
+        "signature": "s",
+        "action": "Plan.",
+        **changes,
+    }
+
+
+def test_findings_left_alone_join_a_known_issue_or_a_new_one_under_its_theme(mocker):
+    make_issue("S3", status="watched")
+    first, second, third, lonely = (make_finding() for _ in range(4))
+    shown = answering(
+        mocker,
+        {
+            "new_problems": [new()],
+            "assignments": [
+                {"finding": first, "problem": "S3"},
+                {"finding": second, "problem": "N1"},
+                {"finding": third, "problem": "N1"},
+                {"finding": lonely, "problem": None},
+            ],
+        },
+    )
+
+    counts = audit_weekly.group()
+
+    assert counts == {"alone": 4, "new_issues": 1, "grouped": 3}
+    assert placed() == {
+        first: ("S3", "watched"),
+        second: ("S4", "to_triage"),
+        third: ("S4", "to_triage"),
+        lonely: (None, "to_triage"),
+    }
+    with get_db() as session:
+        created = session.scalar(select(AuditIssue).where(AuditIssue.code == "S4"))
+        assert (created.title, created.theme, created.status) == ("Totaux recopiés à la main", "Chiffres", "to_triage")
+    assert shown["model"] == Policy().grouper_model
+    assert set(shown["files"]) == {"incidents.json", "problemes.json", "themes.json"}
+    assert '"Chiffres"' in shown["files"]["themes.json"]
+
+
+@pytest.mark.parametrize(("severity", "created"), [("MINEUR", False), ("GRAVE", True)])
+def test_a_new_issue_needs_two_findings_or_a_serious_one(mocker, severity, created):
+    only = make_finding(severity=severity)
+    answering(mocker, {"new_problems": [new()], "assignments": [{"finding": only, "problem": "N1"}]})
+
+    audit_weekly.group()
+
+    assert placed() == {only: ("S1" if created else None, "to_triage")}
+
+
+def test_a_finding_an_admin_placed_or_took_out_is_left_where_it_is(mocker):
+    issue = make_issue("S3")
+    in_issue, taken_out, free = (
+        make_finding(issue_id=issue),
+        make_finding(grouped_by="admin@example.org"),
+        make_finding(),
+    )
+    make_issue("S5")
+    shown = answering(
+        mocker,
+        {
+            "assignments": [
+                {"finding": in_issue, "problem": "S5"},
+                {"finding": taken_out, "problem": "S5"},
+                {"finding": free, "problem": "S5"},
+            ]
+        },
+    )
+
+    audit_weekly.group()
+
+    assert placed() == {in_issue: ("S3", "to_triage"), taken_out: (None, "to_triage"), free: ("S5", "to_triage")}
+    assert f'"finding": {free}' in shown["files"]["incidents.json"]
+    assert f'"finding": {taken_out}' not in shown["files"]["incidents.json"]
+
+
+@pytest.mark.parametrize(("severity", "status"), [("MINEUR", "ignored"), ("GRAVE", "to_triage")])
+def test_a_finding_grouped_into_an_ignored_issue_is_silenced_unless_it_is_serious(mocker, severity, status):
+    make_issue("S3", status="ignored")
+    finding = make_finding(severity=severity)
+    answering(mocker, {"assignments": [{"finding": finding, "problem": "S3"}]})
+
+    audit_weekly.group()
+
+    assert placed() == {finding: ("S3", status)}
+
+
+def test_a_grouping_that_fails_leaves_the_findings_alone(mocker):
+    finding = make_finding()
+    mocker.patch("web.audit_weekly.audit_run.ask", side_effect=subprocess.TimeoutExpired("claude", 1))
+
+    assert audit_weekly.group() == {"alone": 1, "failed_groupings": 1}
+    assert placed() == {finding: (None, "to_triage")}
+
+
+def test_a_title_the_model_wrote_is_masked_before_it_is_kept(mocker):
+    first, second = make_finding(), make_finding()
+    answering(
+        mocker,
+        {
+            "new_problems": [new(title="Écrire à prenom.nom@example.org pour les totaux")],
+            "assignments": [{"finding": first, "problem": "N1"}, {"finding": second, "problem": "N1"}],
+        },
+    )
+
+    audit_weekly.group()
+
+    with get_db() as session:
+        assert "example.org" not in session.scalar(select(AuditIssue.title))
+
+
+def make_week(conversations: dict[str, list[str]]) -> dict[str, list[int]]:
+    """A nightly run closed yesterday over these conversations, each given as the types of its messages."""
+    then = utcnow() - timedelta(days=1)
+    ids = {}
+    with get_db() as session:
+        session.add(
+            AuditCriterion(
+                code="A2", family="A", definition="Donnée mal reportée", detection="lecture", status="active"
+            )
+        )
+        for name, kinds in conversations.items():
+            session.add(
+                Conversation(id=name, user_id=f"{name}@example.org", title=name, created_at=then, updated_at=then)
+            )
+            session.flush()
+            messages = [
+                Message(
+                    conversation_id=name, type=kind.split(":")[0], role=kind.split(":")[0], content=kind, timestamp=then
+                )
+                for kind in kinds
+            ]
+            session.add_all(messages)
+            session.flush()
+            ids[name] = [m.id for m in messages]
+        last = max(i for mine in ids.values() for i in mine)
+        session.add(AuditRun(kind="daily", status="closed", after_message_id=0, last_message_id=last, finished_at=then))
+    return ids
+
+
+WORK = ["user", "tool_use", "tool_use", "tool_use", "assistant"]
+
+
+def test_the_second_look_only_draws_from_substantial_conversations_without_a_serious_finding():
+    ids = make_week({
+        "quiet": WORK,
+        "short": ["user", "assistant"],
+        "flagged": WORK,
+        "published": [*WORK, "tool_use:publish_dashboard"],
+    })
+    with get_db() as session:
+        run = session.scalar(select(AuditRun))
+        session.add(
+            AuditFinding(
+                run_id=run.id,
+                conversation_id="flagged",
+                message_id=ids["flagged"][-1],
+                criterion="A2",
+                cause="K-modele",
+                severity="GRAVE",
+                verification="confirmed",
+                description="d",
+                evidence="e",
+                action="a",
+                origin="audit",
+                status="to_triage",
+            )  # fmt: skip
+        )
+        windows = audit_weekly.week(session)
+
+    pool = audit_weekly.candidates(audit_run.database_rows, windows)
+
+    assert {c["id"]: c["aimed"] for c in pool} == {"quiet": False, "published": True}
+
+
+def test_the_sample_is_two_thirds_random_and_one_third_aimed():
+    pool = [{"id": f"c{n}", "aimed": n >= 20} for n in range(30)]
+
+    drawn, aimed = audit_weekly.sample(pool, Policy(second_look_conversations=12), random.Random(1))
+
+    assert (len(drawn), len(aimed)) == (8, 4)
+    assert all(c["aimed"] for c in aimed if c not in drawn)
+    assert not {c["id"] for c in drawn} & {c["id"] for c in aimed}
+
+
+def test_a_small_pool_is_read_again_whole():
+    pool = [{"id": "c1", "aimed": False}, {"id": "c2", "aimed": False}]
+
+    drawn, aimed = audit_weekly.sample(pool, Policy(), random.Random(1))
+
+    assert sorted(c["id"] for c in drawn + aimed) == ["c1", "c2"]
+
+
+def test_the_week_groups_what_is_alone_then_records_what_a_second_reading_adds(mocker):
+    ids = make_week({"aaa": WORK, "bbb": WORK})
+    answer = ids["aaa"][-1]
+    asked = []
+
+    def ask(prompt, model, kind, work, minutes):
+        asked.append((kind.__name__, model))
+        if kind is audit_run.Checks:
+            return kind(
+                checks=[{"key": f"aaa:{answer}:A2", "status": "confirmé", "severity": "GRAVE", "correction": "96."}]
+            )
+        found = {
+            "conversation_id": "aaa", "message_id": answer, "criterion": "A2", "cause": "K-modele", "severity": "GRAVE",
+            "description": "Total faux.", "evidence": "e", "action": "a",
+        }  # fmt: skip
+        return kind(verdicts=[], findings=[found], off_grid=[])
+
+    mocker.patch("web.audit_run.ask", ask)
+    posted = mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+    policy = Policy()
+
+    run = audit_weekly.weekly(policy, seed=1)
+
+    assert asked == [("AuditOutput", policy.verifier_model), ("Checks", policy.auditor_model)]
+    look = run.stats["second_look"]
+    assert sorted(look["random"] + look["aimed"]) == ["aaa", "bbb"]
+    assert (look["recorded"], look["conversations_with_a_serious_miss"]) == (1, ["aaa"])
+    with get_db() as session:
+        stored = session.scalar(select(AuditFinding))
+        assert (stored.origin, stored.severity, stored.verification, stored.run_id) == (
+            "second_look",
+            "GRAVE",
+            "confirmed",
+            run.id,
+        )
+        assert session.get(AuditRun, run.id).status == "closed"
+    assert "Second regard : 2 conversations relues, 1 GRAVE en plus." in posted.call_args.args[0]
+    assert audit_run.watermark() == max(i for mine in ids.values() for i in mine)
+
+
+def test_a_second_look_that_fails_does_not_stop_the_week(mocker):
+    make_week({"aaa": WORK})
+    mocker.patch("web.audit_run.ask", side_effect=subprocess.TimeoutExpired("claude", 1))
+    mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+
+    run = audit_weekly.weekly(Policy(attempts_per_batch=1), seed=1)
+
+    assert (run.status, run.stats["second_look"]) == ("closed", {"failed": True})
+
+
+@pytest.mark.parametrize(
+    ("arguments", "weekday", "ran"),
+    [
+        ([], 0, ["nightly", "weekly"]),
+        ([], 3, ["nightly"]),
+        (["--weekly"], 3, ["nightly", "weekly"]),
+        (["--only-weekly"], 3, ["weekly"]),
+    ],
+)
+def test_the_night_runs_the_nightly_audit_and_on_mondays_the_weekly_pass(mocker, arguments, weekday, ran):
+    done = []
+    mocker.patch("sys.argv", ["audit_weekly", *arguments])
+    mocker.patch("web.audit_weekly.audit_run.nightly", side_effect=lambda policy: done.append("nightly"))
+    mocker.patch("web.audit_weekly.weekly", side_effect=lambda policy: done.append("weekly"))
+    mocker.patch("web.audit_weekly.utcnow", return_value=mocker.Mock(weekday=lambda: weekday))
+
+    audit_weekly.main()
+
+    assert done == ran
+
+
+def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_found(client, mocker):
+    mocker.patch("web.routes.audit.ADMIN_USERS", ["admin@example.org"])
+    stats = {
+        "grouping": {"grouped": 14, "new_issues": 2},
+        "second_look": {"random": ["a", "b"], "aimed": ["c"], "random_with_a_serious_miss": 1},
+    }
+    with get_db() as session:
+        session.add(AuditRun(kind="weekly", status="closed", after_message_id=0, last_message_id=10, stats=stats))
+
+    html = client.get("/audit/runs", headers={"X-Forwarded-Email": "admin@example.org"}).text
+
+    assert "14 incidents regroupés, 2 problèmes nouveaux" in html
+    assert "second regard : 3 conversations relues, 1 sur 2 tirées au hasard avec un incident grave manqué" in html
+
+
+def test_a_finding_grouped_into_a_resolved_issue_reopens_it(mocker):
+    make_issue("S3", status="resolved")
+    finding = make_finding()
+    answering(mocker, {"assignments": [{"finding": finding, "problem": "S3"}]})
+
+    audit_weekly.group()
+
+    assert placed() == {finding: ("S3", "to_triage")}
+    with get_db() as session:
+        assert session.scalar(select(AuditIssue.status)) == "to_triage"
+
+
+def make_observations(conversations: list[str]) -> list[int]:
+    """One off-grid observation per conversation, from a run closed yesterday, next to a grid of one criterion."""
+    with get_db() as session:
+        run = AuditRun(
+            kind="daily",
+            status="closed",
+            after_message_id=0,
+            last_message_id=9,
+            finished_at=utcnow() - timedelta(days=1),
+        )
+        session.add(run)
+        session.add(
+            AuditCriterion(
+                code="G47", family="G. Sécurité", definition="Existant", detection="lecture", status="active"
+            )
+        )
+        session.flush()
+        observations = [
+            AuditObservation(
+                run_id=run.id,
+                conversation_id=c,
+                symptom="Message en anglais",
+                mechanism="m",
+                why_serious="w",
+                detection="lecture",
+            )
+            for c in conversations
+        ]
+        session.add_all(observations)
+        session.flush()
+        return [o.id for o in observations]
+
+
+def criteria_models(mocker, candidates: list[dict], refuted_by=()):
+    """Stands for the proposer and the two refuters; `refuted_by` names the refuters (0, 1) that refute everything."""
+    asked = []
+
+    def ask(prompt, model, answer, work, minutes):
+        asked.append((answer.__name__, model))
+        if answer is audit_weekly.Candidates:
+            return answer(candidates=candidates)
+        refuter = sum(name == "Refutations" for name, _ in asked) - 1
+        return answer(verdicts=[{"candidate": n, "refuted": refuter in refuted_by} for n in range(len(candidates))])
+
+    mocker.patch("web.audit_weekly.audit_run.ask", ask)
+    return asked
+
+
+def proposed() -> list[tuple]:
+    with get_db() as session:
+        rows = session.scalars(select(AuditCriterion).where(AuditCriterion.status == "proposed"))
+        return [(c.code, c.family, c.definition, c.detection, c.pattern) for c in rows]
+
+
+def candidate(observations: list[int], **changes) -> dict:
+    return {
+        "family": "G",
+        "definition": "Message intermédiaire en anglais",
+        "detection": "lecture",
+        "observations": observations,
+        **changes,
+    }
+
+
+def test_a_defect_seen_in_two_conversations_that_survives_both_refuters_is_proposed(mocker):
+    first, second = make_observations(["aaa", "bbb"])
+    policy = Policy()
+    asked = criteria_models(mocker, [candidate([first, second])])
+
+    counts = audit_weekly.propose_criteria(policy)
+
+    assert counts == {"observations": 2, "candidates": 1, "proposed": 1}
+    assert proposed() == [("G48", "G. Sécurité", "Message intermédiaire en anglais", "lecture", None)]
+    assert asked == [
+        ("Candidates", policy.grouper_model),
+        ("Refutations", policy.verifier_model),
+        ("Refutations", policy.auditor_model),
+    ]
+
+
+@pytest.mark.parametrize("refuter", [0, 1])
+def test_a_candidate_either_refuter_refutes_is_dropped(mocker, refuter):
+    first, second = make_observations(["aaa", "bbb"])
+    criteria_models(mocker, [candidate([first, second])], refuted_by={refuter})
+
+    assert audit_weekly.propose_criteria()["proposed"] == 0
+    assert proposed() == []
+
+
+def test_a_defect_seen_in_one_conversation_is_not_a_criterion(mocker):
+    first, second = make_observations(["aaa", "aaa"])
+    asked = criteria_models(mocker, [candidate([first, second])])
+
+    assert audit_weekly.propose_criteria() == {"observations": 2, "candidates": 0, "proposed": 0}
+    assert [name for name, _ in asked] == ["Candidates"]
+
+
+@pytest.mark.parametrize(("pattern", "kept"), [(r"(?i)\bthe\b.*\bis\b", True), ("(unclosed", False)])
+def test_a_pattern_a_model_wrote_is_kept_only_if_it_is_one(mocker, pattern, kept):
+    first, second = make_observations(["aaa", "bbb"])
+    criteria_models(mocker, [candidate([first, second], detection="regex", pattern=pattern)])
+
+    audit_weekly.propose_criteria()
+
+    ((_, _, _, detection, stored),) = proposed()
+    assert (detection, stored) == (("regex", pattern) if kept else ("lecture", None))
