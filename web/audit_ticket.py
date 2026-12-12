@@ -41,9 +41,10 @@ def draft(code: str) -> dict:
             "## Incidents",
             "",
             *(
-                # Why: the description of a personal-data finding tends to quote the data; the ticket names its kind only.
+                # Why: the description of a personal-data finding tends to quote the data; the ticket names its kind only,
+                # by the head of the criterion's definition, which would otherwise be repeated in full on every line.
                 f"- {f.severity} {f.criterion} : "
-                f"{definitions.get(f.criterion, f.criterion) if f.criterion in audit.PERSONAL_DATA_CRITERIA else f.description[:300]}"
+                f"{definitions.get(f.criterion, f.criterion).split(' : ')[0][:120] if f.criterion in audit.PERSONAL_DATA_CRITERIA else f.description[:300]}"
                 f" ({config.PROD_URL}/c/{f.conversation_id})"
                 for f in ranked[:LISTED]
             ),
