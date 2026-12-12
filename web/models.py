@@ -738,6 +738,23 @@ class AuditIssue(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class AuditSend(Base):
+    """What an admin sent about the findings of one conversation: who was told, where, and in which words."""
+
+    __tablename__ = "audit_sends"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    recipient_email: Mapped[str | None] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    slack_channel: Mapped[str | None] = mapped_column(Text)
+    slack_ts: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_by: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class AuditFinding(Base):
     """One error the audit found on one message of a conversation."""
 
@@ -764,6 +781,8 @@ class AuditFinding(Base):
     issue_id: Mapped[int | None] = mapped_column(ForeignKey("audit_issues.id", ondelete="SET NULL"))
     # Why: the admin who put the finding in its issue, or took it out; a run never undoes a grouping made by hand.
     grouped_by: Mapped[str | None] = mapped_column(Text)
+    # Why: the message that told the author; a finding is told once, and shows in its conversation from then on.
+    send_id: Mapped[int | None] = mapped_column(ForeignKey("audit_sends.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
