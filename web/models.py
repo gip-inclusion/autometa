@@ -694,3 +694,87 @@ class SourceInventoryRun(Base):
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
     item_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+
+
+class AuditRun(Base):
+    """A window of messages the conversation audit covered; the last closed daily run is the watermark."""
+
+    __tablename__ = "audit_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: a window can be closed without being audited; its messages are behind the watermark but never read.
+    audited: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    after_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    stats: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    summary: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditIssue(Base):
+    """A mechanism behind several findings: what an admin watches, accepts as one ticket, or ignores."""
+
+    __tablename__ = "audit_issues"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    criteria: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    signature: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    notion_page_id: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AuditFinding(Base):
+    """One error the audit found on one message of a conversation."""
+
+    __tablename__ = "audit_findings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False)
+    # Why: no foreign key, a finding outlives its conversation and is imported where the conversation is absent.
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why: who asked, as known when the finding was recorded; a conversation can change hands or be deleted later.
+    author_email: Mapped[str | None] = mapped_column(Text)
+    criterion: Mapped[str] = mapped_column(Text, nullable=False)
+    cause: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    verification: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    correction: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    origin: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    issue_id: Mapped[int | None] = mapped_column(ForeignKey("audit_issues.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_audit_findings_run", "run_id"),
+        Index("idx_audit_findings_message", "conversation_id", "message_id"),
+        Index("idx_audit_findings_issue", "issue_id"),
+        Index("idx_audit_findings_triage", "status", "severity"),
+    )
+
+
+class AuditCriterion(Base):
+    """One line of the audit grid: what counts as a finding, and how it is detected."""
+
+    __tablename__ = "audit_criteria"
+
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+    family: Mapped[str] = mapped_column(Text, nullable=False)
+    definition: Mapped[str] = mapped_column(Text, nullable=False)
+    detection: Mapped[str] = mapped_column(Text, nullable=False)
+    message_types: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    pattern: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    added_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    added_by: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
