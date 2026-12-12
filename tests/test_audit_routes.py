@@ -351,3 +351,19 @@ def test_a_run_that_is_not_finished_says_so(get, status, label):
         label == "en cours",
         label == "incomplet, repris la nuit prochaine",
     ]
+
+
+def test_an_issue_unseen_for_two_weeks_is_pointed_out_as_possibly_fixed(get):
+    make_run()
+    make_finding("Total ancien faux", days_ago=20, issue_id=make_issue("S1", "watched"))
+    make_finding("Total récent faux", days_ago=1, issue_id=make_issue("S2", "watched"))
+    make_finding("Colonne inventée", days_ago=30, issue_id=make_issue("S3", "ignored"))
+
+    html = get("/audit?status=").text
+    quiet = {
+        code: "absent depuis deux semaines" in html[html.index(f'id="issue-{code}"') :].split("</details>")[0]
+        for code in ("S1", "S2", "S3")
+    }
+
+    assert quiet == {"S1": True, "S2": False, "S3": False}
+    assert "Marquer résolu" in html

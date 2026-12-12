@@ -4,7 +4,7 @@
 
 {% block content %}
 {% set boost = 'hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true"' | safe %}
-{% set views = [("issues", "/audit", "ri-stack-line", "Problèmes"), ("findings", default_view, "ri-error-warning-line", "Incidents"), ("runs", "/audit/runs", "ri-history-line", "Runs")] %}
+{% set views = [("issues", "/audit", "ri-stack-line", "Problèmes"), ("findings", default_view, "ri-error-warning-line", "Incidents"), ("runs", "/audit/runs", "ri-history-line", "Runs"), ("criteria", "/audit/criteria", "ri-list-check-2", "Critères")] %}
 {% set periods = [(7, "7 jours"), (30, "30 jours"), (90, "90 jours"), (0, "Tout")] %}
 
 {% macro severity_counts(counts) %}
@@ -53,7 +53,7 @@
   #section-audit .audit-pill-mineur, #section-audit .audit-pill-ignored { background: #e9ecef; color: #3d444b; }
   #section-audit .audit-pill-to_triage { background: #e3e3fd; color: #000091; }
   #section-audit .audit-pill-watched { background: #d9f0f5; color: #0a4f5c; }
-  #section-audit .audit-pill-accepted { background: #d8f3e0; color: #14532d; }
+  #section-audit .audit-pill-accepted, #section-audit .audit-pill-resolved { background: #d8f3e0; color: #14532d; }
   #section-audit .audit-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; color: #6c757d; font-size: 0.8125rem; }
   #section-audit .audit-item-meta a { color: inherit; }
   #section-audit .audit-item dl { margin: 0.75rem 0 0; padding-left: 0.75rem; border-left: 2px solid #dee2e6; font-size: 0.875rem; }
@@ -278,6 +278,7 @@
                 <span class="audit-pill audit-pill-{{ i.status }}">{{ statuses[i.status] }}</span>
                 {{ severity_counts(i.counts) }}
                 {% if i.counts %}<a href="/audit/findings?issue={{ i.code }}" {{ boost }}>voir les {{ i.counts.values() | sum }} incidents <i class="ri-arrow-right-line"></i></a>{% endif %}
+                {% if i.quiet %}<span class="audit-pill audit-pill-accepted" title="Aucun incident depuis deux semaines : peut-être réglé">absent depuis deux semaines</span>{% endif %}
                 {% if i.first_seen %}<span>vu du {{ i.first_seen.strftime("%d/%m/%Y") }} au {{ i.last_seen.strftime("%d/%m/%Y") }}</span>{% endif %}
                 {% if i.notion_page_id %}<a href="https://www.notion.so/{{ i.notion_page_id | replace('-', '') }}" target="_blank" rel="noopener"><i class="ri-external-link-line"></i> ticket Notion</a>{% else %}<span>sans ticket</span>{% endif %}
               </div>
@@ -289,7 +290,7 @@
               {% if i.decided_by %}<dt>Dernière décision</dt><dd>{{ i.decided_by.split("@")[0] }}, {{ format_relative_date(i.decided_at) }}</dd>{% endif %}
             </dl>
             <div class="audit-actions" data-issue="{{ i.code }}" data-title="{{ i.title }}">
-              {% for value, label in [("watched", "Suivre"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
+              {% for value, label in [("watched", "Suivre"), ("resolved", "Marquer résolu"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
               <button class="btn btn-sm btn-outline-primary" type="button" onclick="auditDecide(this, '{{ value }}')">{{ label }}</button>
               {% endfor %}
               {% if i.status != "accepted" %}
@@ -319,6 +320,29 @@
           <p class="audit-list-note">Aucun problème.</p>
           {% endfor %}
 
+          {% elif view == "criteria" %}
+          <p class="audit-list-note"><strong>{{ criteria | length }}</strong> critères. Un critère proposé par la passe hebdomadaire ne sert à rien tant qu'un admin ne l'a pas activé. <span id="auditSearchCount"></span></p>
+          {% for c in criteria %}
+          <div class="audit-item" data-search="{{ [c.code, c.family, c.definition] | join(' ') | lower }}">
+            <div class="audit-item-head">
+              <strong>{{ c.code }}</strong>
+              <span class="audit-pill audit-pill-{{ {'proposed': 'to_triage', 'active': 'accepted', 'retired': 'ignored'}[c.status] }}">{{ {"proposed": "proposé", "active": "actif", "retired": "retiré"}[c.status] }}</span>
+              <span class="audit-item-what">{{ c.family }}</span>
+              <span class="audit-item-date">{{ c.findings }} incident{{ "s" if c.findings != 1 }}</span>
+            </div>
+            <div class="audit-item-text">{{ c.definition }}</div>
+            <div class="audit-item-meta">
+              <span>détection : {{ c.detection }}</span>
+              {% if c.pattern %}<code>{{ c.pattern | truncate(120) }}</code>{% endif %}
+              {% if c.added_by %}<span>ajouté par {{ c.added_by }}{% if c.added_at %}, le {{ c.added_at }}{% endif %}</span>{% endif %}
+            </div>
+            <div class="audit-actions" data-criterion="{{ c.code }}">
+              {% if c.status != "active" %}<button class="btn btn-sm btn-primary" type="button" onclick="auditCriterion(this, 'active')">Activer</button>{% endif %}
+              {% if c.status != "retired" %}<button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditCriterion(this, 'retired')">{{ "Refuser" if c.status == "proposed" else "Retirer" }}</button>{% endif %}
+            </div>
+          </div>
+          {% endfor %}
+
           {% else %}
           <p class="audit-list-note"><strong>{{ runs | length }}</strong> run{{ "s" if runs | length != 1 }}. <span id="auditSearchCount"></span></p>
           {% for r in runs %}
@@ -335,6 +359,12 @@
             <div class="audit-item-meta mt-1">
               <span>messages {{ r.after_message_id + 1 }} à {{ r.last_message_id }}</span>
               {% if r.conversations is not none %}<span>{{ r.conversations }} conversations</span>{% endif %}
+              {% if r.kind == "weekly" %}
+              {% set grouping = r.stats.get("grouping", {}) %}{% set look = r.stats.get("second_look", {}) %}
+              <span>{{ grouping.get("grouped", 0) }} incidents regroupés, {{ grouping.get("new_issues", 0) }} problèmes nouveaux</span>
+              {% if look.get("failed") %}<span>second regard en échec</span>
+              {% elif look %}<span title="Part tirée au hasard : c'est elle qui mesure le taux d'oubli">second regard : {{ look.random | length + look.aimed | length }} conversations relues, {{ look.random_with_a_serious_miss }} sur {{ look.random | length }} tirées au hasard avec un incident grave manqué</span>{% endif %}
+              {% endif %}
               {{ severity_counts(r.counts) }}
             </div>
           </div>
@@ -386,6 +416,10 @@ async function auditAct(url, body) {
     alert('Refusé : ' + (typeof data.detail === 'string' ? data.detail : 'valeur invalide'));
   }
   auditLoad(new URL(window.location.href));
+}
+
+function auditCriterion(button, status) {
+  auditAct(`/api/audit/criteria/${button.parentElement.dataset.criterion}/status`, { status });
 }
 
 function auditDecide(button, status) {

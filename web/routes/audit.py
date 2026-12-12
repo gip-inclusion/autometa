@@ -18,10 +18,14 @@ from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Audit
 from .agents import same_origin
 from .html import get_sidebar_data
 
-router = APIRouter()
-
 SEVERITIES = ("CRITIQUE", "GRAVE", "MOYEN", "MINEUR")
-STATUSES = {"to_triage": "à trier", "watched": "suivi", "accepted": "accepté", "ignored": "écarté"}
+STATUSES = {
+    "to_triage": "à trier",
+    "watched": "suivi",
+    "accepted": "accepté",
+    "resolved": "résolu",
+    "ignored": "écarté",
+}
 VERIFICATIONS = {"confirmed": "confirmé", "partial": "partiel", "unverified": "non vérifié"}
 # Why: MOYEN and MINEUR findings are noisy one by one and old ones are history; the page opens on what needs a look.
 DEFAULT_VIEW = "/audit/findings?severity=CRITIQUE&severity=GRAVE&days=30"
@@ -42,10 +46,14 @@ FACETS = {
 }
 
 
-def admin_only(user_email: str) -> None:
+def admin_only(user_email: str = Depends(get_current_user)) -> None:
     """Why: 404 and not 403, the page describes colleagues' errors and its existence is not everyone's business."""
     if user_email not in ADMIN_USERS:
         raise HTTPException(status_code=404)
+
+
+# Why: checked before anything else of a request, so a stranger gets the same 404 whatever they send.
+router = APIRouter(dependencies=[Depends(admin_only)])
 
 
 def columns(row) -> dict:
@@ -99,7 +107,6 @@ def severity_counts(rows) -> dict:
 def findings_page(
     request: Request, days: int = 0, correction: bool = False, user_email: str = Depends(get_current_user)
 ):
-    admin_only(user_email)
     if not request.query_params:
         return RedirectResponse(DEFAULT_VIEW)
     chosen = {key: request.query_params.getlist(key) for key in FACETS}
@@ -165,7 +172,6 @@ def issues_page(
     status: list[str] = Query(default=[]),
     user_email: str = Depends(get_current_user),
 ):
-    admin_only(user_email)
     if not request.query_params:
         return RedirectResponse(DEFAULT_ISSUES)
     with get_db() as session:
@@ -187,6 +193,12 @@ def issues_page(
         ]
     # Why: the page sends an empty status when every box is unticked, which means every status.
     status = [value for value in status if value]
+    # Why: an issue nobody has seen for two weeks may be fixed; the page says so and lets an admin close it.
+    latest = max((i["last_seen"] for i in issues if i["last_seen"]), default=None)
+    for i in issues:
+        i["quiet"] = bool(
+            i["last_seen"] and i["status"] in ("watched", "accepted") and i["last_seen"] < latest - timedelta(days=14)
+        )
     by_status = Counter(i["status"] for i in issues)
     facet = {"key": "status", "title": "Statut", "terms": terms("status", by_status, status, {})}
     problems = sorted((i["id"], i["code"], i["title"], i["theme"]) for i in issues)
@@ -225,10 +237,9 @@ def issues_page(
 @router.post("/api/audit/issues/{code}/status", dependencies=[Depends(same_origin)])
 def decide_issue(
     code: str,
-    status: Literal["to_triage", "watched", "ignored"] = Body(embed=True),
+    status: Literal["to_triage", "watched", "resolved", "ignored"] = Body(embed=True),
     user_email: str = Depends(get_current_user),
 ):
-    admin_only(user_email)
     audit_triage.decide(code, status, user_email)
     return {"code": code, "status": status}
 
@@ -239,21 +250,18 @@ def rename_issue(
     title: str = Body(embed=True, min_length=1, max_length=200),
     user_email: str = Depends(get_current_user),
 ):
-    admin_only(user_email)
     audit_triage.rename(code, title)
     return {"code": code, "title": title}
 
 
 @router.post("/api/audit/issues/{code}/theme", dependencies=[Depends(same_origin)])
 def file_issue(code: str, theme: str = Body(embed=True, max_length=80), user_email: str = Depends(get_current_user)):
-    admin_only(user_email)
     audit_triage.file_under(code, theme)
     return {"code": code, "theme": theme}
 
 
 @router.post("/api/audit/issues/{code}/merge", dependencies=[Depends(same_origin)])
 def merge_issue(code: str, into: str = Body(embed=True), user_email: str = Depends(get_current_user)):
-    admin_only(user_email)
     audit_triage.merge(code, into, user_email)
     return {"code": into}
 
@@ -265,13 +273,11 @@ def regroup_finding(
     title: str = Body("", max_length=200),
     user_email: str = Depends(get_current_user),
 ):
-    admin_only(user_email)
     return {"id": finding_id, "issue": audit_triage.regroup(finding_id, user_email, issue, title)}
 
 
 @router.get("/audit/runs")
 def runs_page(request: Request, user_email: str = Depends(get_current_user)):
-    admin_only(user_email)
     with get_db() as session:
         counts = severity_counts(
             session.execute(
@@ -287,9 +293,34 @@ def runs_page(request: Request, user_email: str = Depends(get_current_user)):
     return page(request, user_email, {"view": "runs", "runs": runs})
 
 
+@router.get("/audit/criteria")
+def criteria_page(request: Request, user_email: str = Depends(get_current_user)):
+    with get_db() as session:
+        counts = dict(
+            session.execute(select(AuditFinding.criterion, func.count()).group_by(AuditFinding.criterion)).all()
+        )
+        criteria = [
+            {**columns(c), "findings": counts.get(c.code, 0)}
+            for c in session.scalars(select(AuditCriterion).order_by(AuditCriterion.code))
+        ]
+    # Why: what waits for an admin comes first; the grid in use follows, then what was retired.
+    order = {"proposed": 0, "active": 1, "retired": 2}
+    criteria.sort(key=lambda c: (order[c["status"]], c["code"][0], int(c["code"][1:])))
+    return page(request, user_email, {"view": "criteria", "criteria": criteria})
+
+
+@router.post("/api/audit/criteria/{code}/status", dependencies=[Depends(same_origin)])
+def decide_criterion(
+    code: str,
+    status: Literal["active", "retired"] = Body(embed=True),
+    user_email: str = Depends(get_current_user),
+):
+    audit_triage.set_criterion(code, status)
+    return {"code": code, "status": status}
+
+
 @router.get("/api/audit/issues/{code}/ticket")
 def draft_ticket(code: str, user_email: str = Depends(get_current_user)):
-    admin_only(user_email)
     return audit_ticket.draft(code)
 
 
@@ -301,13 +332,11 @@ def create_ticket(
     kind: Literal["Bug", "Sécurité", "Technique"] = Body(),
     user_email: str = Depends(get_current_user),
 ):
-    admin_only(user_email)
     return audit_ticket.accept(code, title, body, kind, user_email)
 
 
 @router.get("/api/audit/conversations/{conversation_id}/notice")
 def draft_notice(conversation_id: str, user_email: str = Depends(get_current_user)):
-    admin_only(user_email)
     return audit_notify.notice(conversation_id)
 
 
@@ -317,7 +346,6 @@ def send_notice(
     text: str = Body(embed=True, min_length=1, max_length=6000),
     user_email: str = Depends(get_current_user),
 ):
-    admin_only(user_email)
     return audit_notify.send(conversation_id, text, user_email)
 
 
