@@ -8,12 +8,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import Text, case, cast, func, select
 
-from web import audit_triage
+from web import audit_notify, audit_triage
 from web.config import ADMIN_USERS
 from web.db import get_db
 from web.deps import get_current_user, templates
 from web.helpers import utcnow
-from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
+from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, AuditSend, Conversation
 
 from .agents import same_origin
 from .html import get_sidebar_data
@@ -108,8 +108,9 @@ def findings_page(
     with get_db() as session:
         definitions = dict(session.execute(select(AuditCriterion.code, AuditCriterion.definition)).all())
         rows = session.execute(
-            joined(select(AuditFinding, AuditIssue.code, AuditIssue.title, Conversation.title))
+            joined(select(AuditFinding, AuditIssue.code, AuditIssue.title, Conversation.title, AuditSend))
             .outerjoin(Conversation, Conversation.id == AuditFinding.conversation_id)
+            .outerjoin(AuditSend, AuditSend.id == AuditFinding.send_id)
             .where(*conditions)
             .order_by(rank, AuditFinding.message_at.desc(), AuditFinding.id)
             .limit(PAGE)
@@ -140,8 +141,15 @@ def findings_page(
             "filtered": request.url.path + "?" + request.url.query != DEFAULT_VIEW,
             "total": session.scalar(joined(select(func.count(AuditFinding.id))).where(*conditions)),
             "findings": [
-                {**columns(f), "issue": code, "issue_title": issue_title, "title": title}
-                for f, code, issue_title, title in rows
+                {
+                    **columns(f),
+                    "issue": code,
+                    "issue_title": issue_title,
+                    "title": title,
+                    "correctable": audit_notify.correctable(f),
+                    "told": columns(sent) if sent else None,
+                }
+                for f, code, issue_title, title, sent in rows
             ],
             "facets": facets,
             "definitions": definitions,
@@ -277,6 +285,22 @@ def runs_page(request: Request, user_email: str = Depends(get_current_user)):
             for r in session.scalars(select(AuditRun).order_by(AuditRun.id.desc()))
         ]
     return page(request, user_email, {"view": "runs", "runs": runs})
+
+
+@router.get("/api/audit/conversations/{conversation_id}/notice")
+def draft_notice(conversation_id: str, user_email: str = Depends(get_current_user)):
+    admin_only(user_email)
+    return audit_notify.notice(conversation_id)
+
+
+@router.post("/api/audit/conversations/{conversation_id}/notice", dependencies=[Depends(same_origin)])
+def send_notice(
+    conversation_id: str,
+    text: str = Body(embed=True, min_length=1, max_length=6000),
+    user_email: str = Depends(get_current_user),
+):
+    admin_only(user_email)
+    return audit_notify.send(conversation_id, text, user_email)
 
 
 def page(request: Request, user_email: str, context: dict):

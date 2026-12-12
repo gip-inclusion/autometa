@@ -73,6 +73,9 @@
   #section-audit .audit-theme-name { font-weight: 600; }
   #section-audit .audit-theme-size { color: #565e66; font-size: 0.8125rem; }
   #section-audit .audit-theme .audit-item { padding-left: 2.5rem; }
+  #section-audit .audit-told { margin: 0.75rem 0 0; padding-left: 0.75rem; color: #14532d; font-size: 0.875rem; }
+  #section-audit .audit-notice textarea { width: 100%; min-height: 11rem; font-size: 0.875rem; }
+  #section-audit .audit-notice p { width: 100%; margin: 0; color: #565e66; font-size: 0.8125rem; }
   #section-audit .audit-counts { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
   @media (max-width: 991.98px) {
     #section-audit { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
@@ -229,6 +232,15 @@
               {% if f.correction %}<dt>Correction</dt><dd>{{ f.correction }}</dd>{% endif %}
               <dt>Cause</dt><dd>{{ f.cause }}</dd>
             </dl>
+            {% if f.told %}
+            <p class="audit-told"><i class="ri-mail-check-line"></i>
+              Auteur {{ {"dm": "prévenu par message Slack", "thread": "prévenu dans le fil Slack", "stamp": "non joint dans Slack : correction marquée dans la conversation"}[f.told.kind] }}
+              par {{ f.told.sent_by.split("@")[0] }}, {{ format_relative_date(f.told.created_at) }}.</p>
+            {% elif f.correctable %}
+            <div class="audit-actions audit-notice" data-conversation="{{ f.conversation_id }}">
+              <button class="btn btn-sm btn-primary" type="button" onclick="auditNotice(this)">Prévenir l'auteur…</button>
+            </div>
+            {% endif %}
             <div class="audit-actions">
               <label class="small" for="finding-issue-{{ f.id }}">Problème</label>
               <select class="form-select form-select-sm" id="finding-issue-{{ f.id }}" data-finding="{{ f.id }}" data-current="{{ f.issue or '' }}" onchange="auditRegroup(this)">
@@ -404,6 +416,27 @@ function auditRegroup(select) {
   const title = prompt('Titre du nouveau problème');
   if (title && title.trim()) return auditAct(url, { title: title.trim() });
   select.value = select.dataset.current;
+}
+
+// Why: l'admin lit et peut réécrire le message avant qu'il parte ; rien n'est envoyé sans son clic sur « Envoyer ».
+async function auditNotice(button) {
+  const box = button.parentElement;
+  const url = `/api/audit/conversations/${box.dataset.conversation}/notice`;
+  const draft = await fetch(url).then(response => response.json());
+  if (!draft.text) return alert('Refusé : ' + (draft.detail || 'aucun message à envoyer'));
+  const where = {
+    dm: `Message Slack à ${draft.recipient}, et correction marquée dans la conversation.`,
+    thread: 'Réponse dans le fil Slack de la conversation, et correction marquée dans la conversation.',
+    stamp: 'Aucun message Slack ne partira (auteur introuvable, ou hors production) : la correction sera seulement marquée dans la conversation.',
+  }[draft.kind];
+  box.replaceChildren();
+  const note = Object.assign(document.createElement('p'), { textContent: `${draft.findings} incident(s) de cette conversation. ${where}` });
+  const text = Object.assign(document.createElement('textarea'), { className: 'form-control', value: draft.text });
+  const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Envoyer' });
+  const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
+  send.onclick = () => { send.disabled = true; auditAct(url, { text: text.value }); };
+  cancel.onclick = () => auditLoad(new URL(window.location.href));
+  box.append(note, text, send, cancel);
 }
 
 function auditSearch() {
