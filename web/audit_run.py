@@ -11,12 +11,13 @@ import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
 from lib import prompts
 from web import alerts, audit, config, scalingo
@@ -60,6 +61,12 @@ class Policy:
     stuck_turn_hours: int = 2
     # Why: a run that says nothing for this long has died; the next one picks its batches up.
     silent_run_minutes: int = 60
+    grouper_model: str = config.AUDIT_GROUPER_MODEL
+    # Why: a grouping call reads every finding it ranges; past this many it loses track of them.
+    findings_per_grouping: int = 150
+    grouper_minutes: int = 30
+    # Why: one batch a week is enough to see a miss rate build up over two months without doubling the consumption.
+    second_look_conversations: int = 12
     source: str = "database"
 
 
@@ -107,7 +114,9 @@ def upper_bound(read, policy: Policy, after: int) -> int:
 def unfinished_run(policy: Policy) -> AuditRun | None:
     """A run that stopped before its last batch; one still speaking belongs to another process."""
     with get_db() as session:
-        run = session.scalar(select(AuditRun).where(AuditRun.status.in_(("running", "incomplete"))))
+        run = session.scalar(
+            select(AuditRun).where(AuditRun.kind == "daily", AuditRun.status.in_(("running", "incomplete")))
+        )
         if run is None:
             return None
         speaking = run.heartbeat_at and run.heartbeat_at > utcnow() - timedelta(minutes=policy.silent_run_minutes)
@@ -142,7 +151,7 @@ def open_run(read, policy: Policy, after: int | None, last: int | None, audited:
 
 
 def write_material(read, run: AuditRun, work: Path, policy: Policy) -> tuple[list[dict], dict, dict]:
-    """Everything an auditor reads, written under `work`; returns the conversations' index, their authors and message dates."""
+    """Everything an auditor reads about a run's window, written under `work`; returns the index, authors and dates."""
     convs, messages, context = audit.window_material(run.after_message_id, run.last_message_id, read=read)
     with get_db() as session:
         previous = collections.defaultdict(list)
@@ -150,18 +159,28 @@ def write_material(read, run: AuditRun, work: Path, policy: Policy) -> tuple[lis
         for f in earlier:
             key = f"{f.conversation_id}:{f.message_id}:{f.criterion}"
             previous[f.conversation_id].append(Previous(key, f.severity, f.description))
-        criteria = [
-            audit.Criterion(
-                code=c.code,
-                family=c.family,
-                definition=c.definition,
-                detection=c.detection,
-                on=c.message_types,
-                pattern=c.pattern,
-                status="actif",
-            )
-            for c in session.scalars(select(AuditCriterion).where(AuditCriterion.status == "active"))
-        ]
+    return lay_out(work, convs, messages, context, previous)
+
+
+def active_criteria(session) -> list[audit.Criterion]:
+    return [
+        audit.Criterion(
+            code=c.code,
+            family=c.family,
+            definition=c.definition,
+            detection=c.detection,
+            on=c.message_types,
+            pattern=c.pattern,
+            status="actif",
+        )
+        for c in session.scalars(select(AuditCriterion).where(AuditCriterion.status == "active"))
+    ]
+
+
+def lay_out(work: Path, convs: dict, messages: list[dict], context: list[dict], previous: dict) -> tuple:
+    """Writes the transcripts, the full messages, the grid and the known issues; returns the index, authors and dates."""
+    with get_db() as session:
+        criteria = active_criteria(session)
         issues = session.execute(select(AuditIssue.code, AuditIssue.title).order_by(AuditIssue.id)).all()
     index, _ = audit.write_transcripts(work, convs, messages, context, previous, criteria)
     (work / "msg").mkdir()
@@ -271,7 +290,7 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
 
 def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: dict, origin: str = "audit") -> dict:
     """Writes the findings that are new, in the window and on a known criterion; returns how many of each fate."""
-    counts = collections.Counter()
+    counts, attached = collections.Counter(), set()
     with get_db() as session:
         criteria = set(session.scalars(select(AuditCriterion.code)))
         issues = {
@@ -293,8 +312,6 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
                 counts["duplicate" if finding.key in known else "rejected"] += 1
                 continue
             issue_id, issue_status = issues.get(finding.issue, (None, None))
-            # Why: an ignored issue silences its minor recurrences; a serious one always comes back to an admin.
-            quiet = issue_status == "ignored" and finding.severity not in audit.SERIOUS
             session.add(
                 AuditFinding(
                     run_id=run.id,
@@ -311,13 +328,33 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
                     action=finding.action,
                     correction=finding.correction,
                     origin=origin,
-                    status="ignored" if quiet else "to_triage" if issue_status in (None, "ignored") else issue_status,
+                    status=status_in(issue_status, finding.severity),
                     issue_id=issue_id,
                 )
             )
             counts["recorded"] += 1
             counts["attached"] += issue_id is not None
+            attached |= {issue_id} if issue_id else set()
+        reopen(session, attached)
     return dict(counts)
+
+
+def status_in(issue_status: str | None, severity: str) -> str:
+    """The status a finding takes when it joins an issue, or stays alone."""
+    # Why: an ignored issue silences its minor recurrences; a serious one always comes back to an admin.
+    if issue_status == "ignored":
+        return "to_triage" if severity in audit.SERIOUS else "ignored"
+    # Why: a finding that joins a resolved issue says it is not resolved; it comes back to an admin.
+    return "to_triage" if issue_status in (None, "resolved") else issue_status
+
+
+def reopen(session, issue_ids: set[int]) -> None:
+    """A resolved issue that gets a new finding is back to triage: that is a regression."""
+    session.execute(
+        update(AuditIssue)
+        .where(AuditIssue.id.in_(issue_ids), AuditIssue.status == "resolved")
+        .values(status="to_triage")
+    )
 
 
 def settle_batch(run_id: int, batch_id: str, **changes) -> None:
@@ -389,6 +426,18 @@ def announce(run: AuditRun) -> None:
     alerts.notify_alert_channel(" ".join(lines) + f" {config.PROD_URL}/audit/findings?run={run.id}")
 
 
+@contextmanager
+def workspace(name: str):
+    """A folder the models read in, with a home of their own beside it; neither outlives the work."""
+    root = Path(tempfile.mkdtemp(prefix=f"audit-{name}-"))
+    (root / "work").mkdir()
+    try:
+        yield root / "work"
+    finally:
+        # Why: the transcripts hold everyone's conversations; they do not outlive the run.
+        shutil.rmtree(root)
+
+
 def nightly(policy: Policy = Policy(), after: int | None = None, last: int | None = None) -> AuditRun | None:
     """Finishes the run a previous night left, or audits the messages since the watermark."""
     read = reader(policy)
@@ -396,10 +445,7 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
     if run is None:
         logger.info("audit: nothing new since the last run")
         return None
-    root = Path(tempfile.mkdtemp(prefix=f"audit-{run.id}-"))
-    work = root / "work"
-    work.mkdir()
-    try:
+    with workspace(str(run.id)) as work:
         index, authors, dates = write_material(read, run, work, policy)
         if not run.batches:
             batches = plan_batches(index, policy, work)
@@ -412,9 +458,6 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
         pending = [b for b in run.batches if b["status"] != "done"]
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
             list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), pending))
-    finally:
-        # Why: the transcripts hold everyone's conversations; they do not outlive the run.
-        shutil.rmtree(root)
     run = close(run.id)
     announce(run)
     return run
@@ -424,7 +467,7 @@ def launch() -> None:
     """Starts the night's audit in a container of its own, where conversations are audited at all."""
     if config.ENV.audits_conversations:
         # Why: several auditors at once, each a model process, do not fit the default container.
-        scalingo.start_one_off("python -m web.audit_run", size="L")
+        scalingo.start_one_off("python -m web.audit_weekly", size="L")
 
 
 def main() -> None:

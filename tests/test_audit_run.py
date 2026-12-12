@@ -382,7 +382,7 @@ def test_a_model_call_that_fails_or_answers_out_of_shape_is_an_error(mocker, tmp
         audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
 
-@pytest.mark.parametrize(("audits", "started"), [(True, [("python -m web.audit_run", "L")]), (False, [])])
+@pytest.mark.parametrize(("audits", "started"), [(True, [("python -m web.audit_weekly", "L")]), (False, [])])
 def test_the_audit_is_launched_in_its_own_container_only_where_conversations_are_audited(mocker, audits, started):
     mocker.patch("web.audit_run.config.ENV", mocker.Mock(audits_conversations=audits))
     start = mocker.patch("web.audit_run.scalingo.start_one_off")
@@ -390,3 +390,17 @@ def test_the_audit_is_launched_in_its_own_container_only_where_conversations_are
     audit_run.launch()
 
     assert [(call.args[0], call.kwargs["size"]) for call in start.call_args_list] == started
+
+
+def test_a_new_finding_in_a_resolved_issue_reopens_it(mocker):
+    start_after()
+    _, answer = make_conversation("aaa")
+    with get_db() as session:
+        session.add(AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="resolved"))
+    Models(mocker, found=[finding("aaa", answer, severity="MINEUR", issue="S3")])
+
+    audit_run.nightly(POLICY)
+
+    with get_db() as session:
+        assert session.scalar(select(AuditIssue.status)) == "to_triage"
+        assert session.scalar(select(AuditFinding.status)) == "to_triage"

@@ -180,6 +180,7 @@ CLAUDE_CODE_OAUTH_TOKEN = os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
 # Audit des conversations : le modèle qui lit chaque lot, et celui, différent, qui contre-vérifie les incidents graves.
 AUDIT_AUDITOR_MODEL = os.getenv("AUDIT_AUDITOR_MODEL", "fable")
 AUDIT_VERIFIER_MODEL = os.getenv("AUDIT_VERIFIER_MODEL", "opus")
+AUDIT_GROUPER_MODEL = os.getenv("AUDIT_GROUPER_MODEL", "opus")
 # Où l'auteur d'une conversation peut discuter d'une erreur que l'audit lui a signalée.
 AUDIT_DISCUSSION_CHANNEL = os.getenv("AUDIT_DISCUSSION_CHANNEL", "#équipe-autometa")
 # Le ticket qu'un problème accepté devient dans le Backlog unifié : son équipe et son statut de départ.
