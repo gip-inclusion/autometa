@@ -1,0 +1,103 @@
+"""Recherche de passages et relecture dans les messages des conversations."""
+
+from sqlalchemy import func, or_, select, text
+
+from web.db import get_db
+from web.models import Conversation as ConvModel
+from web.models import Message as MsgModel
+
+# Why: sans index plein texte sur `messages`, les vecteurs se calculent à la demande, sur les seuls messages d'une
+# personne. Le classement est BM25 (k1 = 1,2 ; b = 0,75) sur ses messages ; l'âge retire ensuite jusqu'à la moitié du
+# score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace.
+RANKED_PASSAGES = text("""
+    with docs as materialized (
+        select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french', m.content) as tsv
+        from messages m join conversations c on c.id = m.conversation_id
+        where c.user_id = :user_id and (c.conv_type = 'exploration' or c.conv_type is null)
+          and c.id is distinct from :exclude_id and m.type = any(:types)
+    ),
+    terms as (
+        select distinct lexeme
+        from unnest(:words) w, unnest(tsvector_to_array(to_tsvector('french', w))) lexeme
+    ),
+    hits as (
+        select d.id, entry.lexeme, cardinality(entry.positions) as tf, length(d.tsv) as size
+        from docs d, unnest(d.tsv) entry
+        where d.tsv @@ (select to_tsquery('simple', string_agg(quote_literal(lexeme), ' | ')) from terms)
+          and entry.lexeme in (select lexeme from terms)
+    ),
+    weights as (
+        select lexeme, ln(1 + ((select count(*) from docs) - count(*) + 0.5) / (count(*) + 0.5)) as weight
+        from hits group by lexeme
+    )
+    select d.id, d.conversation_id, d.title, d.type, d.timestamp,
+           sum(weight * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * size / (select avg(length(tsv)) from docs))))
+           * (0.5 + 0.5 * power(0.5, extract(epoch from now() - d.timestamp) / 86400 / 30)) as score
+    from hits join weights using (lexeme) join docs d using (id)
+    group by d.id, d.conversation_id, d.title, d.type, d.timestamp
+    order by score desc, d.id desc
+    limit :limit
+""")
+
+PASSAGE_DETAILS = text("""
+    select m.id,
+           (select count(*) from messages p where p.conversation_id = m.conversation_id and p.id <= m.id) as position,
+           ts_headline('french', m.content, to_tsquery('french', :query),
+                       'StartSel=«, StopSel=», MaxWords=48, MinWords=24') as snippet,
+           (select left(r.content, 600) from messages r
+            where r.conversation_id = m.conversation_id and r.id > m.id and r.type = 'tool_result'
+            order by r.id limit 1) as output
+    from messages m where m.id = any(:ids)
+""")
+
+
+class HistoryMixin:
+    def search_passages(
+        self, words: list[str], user_id: str, types: tuple[str, ...], exclude_id: str | None = None, limit: int = 400
+    ) -> list:
+        """Messages de la personne contenant au moins un des mots, les mieux classés d'abord."""
+        with get_db() as session:
+            return session.execute(
+                RANKED_PASSAGES,
+                {"words": words, "user_id": user_id, "types": list(types), "exclude_id": exclude_id, "limit": limit},
+            ).all()
+
+    def passage_details(self, message_ids: list[int], words: list[str]) -> dict:
+        """Par message : sa position dans la conversation, un extrait autour des mots, le début de la sortie qui le suit."""
+        with get_db() as session:
+            rows = session.execute(PASSAGE_DETAILS, {"ids": message_ids, "query": " | ".join(words)}).all()
+        return {row.id: row for row in rows}
+
+    def read_messages(self, conv_id: str, types: tuple[str, ...], first: int = 1, last: int | None = None) -> list:
+        """Messages de ces types entre deux positions, la position comptant tous les messages de la conversation."""
+        numbered = (
+            select(
+                MsgModel.type,
+                MsgModel.timestamp,
+                MsgModel.content,
+                func.row_number().over(order_by=MsgModel.id).label("position"),
+            )
+            .where(MsgModel.conversation_id == conv_id)
+            .subquery()
+        )
+        stmt = select(numbered).where(numbered.c.position >= first, numbered.c.type.in_(types))
+        if last is not None:
+            stmt = stmt.where(numbered.c.position <= last)
+        with get_db() as session:
+            return session.execute(stmt.order_by(numbered.c.position)).all()
+
+    def list_titles_before(self, user_id: str, conv_id: str, limit: int) -> list:
+        """Dernières conversations de la personne ouvertes avant celle-ci : date, identifiant, titre."""
+        opened = select(ConvModel.created_at).where(ConvModel.id == conv_id).scalar_subquery()
+        stmt = (
+            select(ConvModel.created_at, ConvModel.id, ConvModel.title)
+            .where(
+                ConvModel.user_id == user_id,
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+                ConvModel.created_at < opened,
+            )
+            .order_by(ConvModel.created_at.desc())
+            .limit(limit)
+        )
+        with get_db() as session:
+            return session.execute(stmt).all()

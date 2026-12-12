@@ -1,13 +1,14 @@
 """Le script d'historique : il ne cherche que dans les conversations de l'utilisateur courant."""
 
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from skills import conversation_history as history
 from web.database import store
 from web.db import get_db
-from web.models import Conversation
+from web.models import Conversation, Message
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("app")]
 
@@ -31,6 +32,22 @@ def conversation(user_id, content, title="Sujet", conv_id=None):
     return store.get_conversation(conv_id, include_messages=False)
 
 
+def message(conv_id, kind, content, days_ago=0):
+    """Un message daté, de n'importe quel type ; un appel d'outil s'écrit comme le fait l'application."""
+    if kind == "tool_use":
+        content = json.dumps({"tool": "Bash", "input": {"command": content}})
+    with get_db() as session:
+        session.add(
+            Message(
+                conversation_id=conv_id,
+                type=kind,
+                role="user" if kind == "user" else "assistant",
+                content=content,
+                timestamp=datetime.now(timezone.utc) - timedelta(days=days_ago),
+            )
+        )
+
+
 def run(monkeypatch, *argv, user=ALICE, current=None):
     if user:
         monkeypatch.setenv("AUTOMETA_USER_EMAIL", user)
@@ -42,29 +59,174 @@ def run(monkeypatch, *argv, user=ALICE, current=None):
     history.main()
 
 
-def test_search_never_returns_another_users_conversation(monkeypatch, capsys):
-    mine = conversation(ALICE, "Candidatures par département")
-    theirs = conversation(BOB, "Candidatures par département")
+@pytest.mark.parametrize(("flag", "kind"), [("--search", "assistant"), ("--queries", "tool_use")])
+def test_search_never_returns_another_users_conversation(monkeypatch, capsys, flag, kind):
+    mine = conversation(ALICE, "Bonjour")
+    theirs = conversation(BOB, "Bonjour")
+    for conv in (mine, theirs):
+        message(conv.id, kind, "Candidatures par département")
 
-    run(monkeypatch, "--search", "candidatures département")
+    run(monkeypatch, flag, "candidatures département")
 
     out = capsys.readouterr().out
-    assert f"  /c/{mine.id}  " in out
+    assert f"\n/c/{mine.id}  Sujet  (1 passages, " in out
     assert theirs.id not in out
 
 
-def test_search_leaves_out_the_current_conversation(monkeypatch, capsys):
+def test_search_shows_each_passage_with_its_position_its_date_and_the_matched_words(monkeypatch, capsys):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "assistant", "Le taux de réponse du support compte une ligne par ticket.", days_ago=40)
+    day = datetime.now(timezone.utc) - timedelta(days=40)
+
+    run(monkeypatch, "--search", "support ticket")
+
+    out = capsys.readouterr().out
+    assert f"(1 passages, du {day:%Y-%m-%d} au {day:%Y-%m-%d})" in out
+    assert f"  #2 {day:%Y-%m-%d} assistant : " in out
+    assert "du «support» compte une ligne par «ticket»." in out
+
+
+def test_search_ranks_the_recent_statement_of_a_rule_before_the_one_it_replaces(monkeypatch, capsys):
+    old = conversation(ALICE, "Bonjour")
+    message(old.id, "assistant", "Règle de départage : la candidature au plus petit identifiant.", days_ago=120)
+    recent = conversation(ALICE, "Bonjour")
+    message(recent.id, "assistant", "Règle de départage : la candidature la plus ancienne.", days_ago=2)
+
+    run(monkeypatch, "--search", "règle départage candidature")
+
+    out = capsys.readouterr().out
+    assert out.index(recent.id) < out.index(old.id)
+
+
+def test_search_ranks_a_passage_with_the_rare_word_before_a_more_recent_one_without_it(monkeypatch, capsys):
+    precise = conversation(ALICE, "Bonjour")
+    message(precise.id, "assistant", "Le contrat se rattache par la table les_emplois_contrats.", days_ago=200)
+    vague = conversation(ALICE, "Bonjour")
+    for _ in range(5):
+        message(vague.id, "assistant", "Un contrat de plus dans la liste.")
+
+    run(monkeypatch, "--search", "contrat les_emplois_contrats")
+
+    out = capsys.readouterr().out
+    assert out.index(precise.id) < out.index(vague.id)
+
+
+def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, capsys):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "assistant", "Les orientations se comptent par structure.")
+    message(conv.id, "tool_use", "select count(*) from orientations")
+
+    run(monkeypatch, "--search", "orientations")
+    exchanges = capsys.readouterr().out
+    run(monkeypatch, "--queries", "orientations")
+    calls = capsys.readouterr().out
+
+    assert "#2 " in exchanges
+    assert "#3 " not in exchanges
+    assert "#3 " in calls
+    assert "#2 " not in calls
+
+
+@pytest.mark.parametrize(
+    ("output", "status"),
+    [("12 lignes", "[ok]"), ('relation "orientation" does not exist', "[échec]")],
+    ids=["abouti", "en-échec"],
+)
+def test_queries_says_whether_a_past_tool_call_succeeded(monkeypatch, capsys, output, status):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "tool_use", "select count(*) from orientations")
+    message(conv.id, "tool_result", json.dumps({"tool": "toolu_01", "output": output}))
+
+    run(monkeypatch, "--queries", "orientations")
+
+    assert f" tool_use {status} : " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--search", "--queries"])
+def test_an_empty_search_says_it_does_not_prove_the_history_holds_nothing(monkeypatch, capsys, flag):
+    conversation(ALICE, "Candidatures par département")
+
+    run(monkeypatch, flag, "orientations")
+
+    assert "Cela ne prouve pas que l'historique ne contient rien" in capsys.readouterr().out
+
+
+def test_read_prints_the_messages_around_a_position_with_the_tool_calls(monkeypatch, capsys):
+    conv = conversation(ALICE, "Question 1")
+    message(conv.id, "tool_use", "select 2")
+    message(conv.id, "tool_result", json.dumps({"tool": "toolu_01", "output": "sortie 3"}))
+    message(conv.id, "assistant", "Réponse 4")
+    message(conv.id, "user", "Question 5")
+
+    run(monkeypatch, "--read", f"{SITE}/c/{conv.id}", "--at", "3", "--span", "1")
+
+    out = capsys.readouterr().out
+    assert "messages #2 à #4" in out
+    assert "--- #2 tool_use" in out
+    assert '{"command": "select 2"}' in out
+    assert "sortie 3" in out
+    assert "--- #4 assistant" in out
+    assert "Question 1" not in out
+    assert "Question 5" not in out
+
+
+def test_read_leaves_out_the_tool_calls_of_another_users_conversation(monkeypatch, capsys):
+    theirs = conversation(BOB, "Question 1")
+    message(theirs.id, "tool_use", "select 2")
+    message(theirs.id, "assistant", "Réponse 3")
+
+    run(monkeypatch, "--read", theirs.id, "--at", "2")
+
+    out = capsys.readouterr().out
+    assert "--- #1 user" in out
+    assert "--- #3 assistant" in out
+    assert "select 2" not in out
+
+
+def test_show_numbers_the_exchanges_by_their_position_among_all_messages(monkeypatch, capsys):
+    conv = conversation(ALICE, "Question 1")
+    message(conv.id, "tool_use", "select 2")
+    message(conv.id, "assistant", "Réponse 3")
+
+    run(monkeypatch, "--show", conv.id)
+
+    out = capsys.readouterr().out
+    assert "--- #1 user" in out
+    assert "--- #3 assistant" in out
+
+
+def test_the_titles_are_those_of_the_users_latest_conversations_opened_before_this_one():
+    first = conversation(ALICE, "Bonjour", title="Première")
+    second = conversation(ALICE, "Bonjour", title="Deuxième")
+    conversation(BOB, "Bonjour", title="D'une autre")
+    current = conversation(ALICE, "Bonjour", title="En cours")
+    conversation(ALICE, "Bonjour", title="Ouverte ensuite")
+
+    titles = store.list_titles_before(ALICE, current.id, limit=15)
+
+    assert [(cid, title) for _, cid, title in titles] == [(second.id, "Deuxième"), (first.id, "Première")]
+    assert len(store.list_titles_before(ALICE, current.id, limit=1)) == 1
+
+
+@pytest.mark.parametrize("flag", ["--search", "--queries"])
+def test_search_leaves_out_the_current_conversation(monkeypatch, capsys, flag):
     earlier = conversation(ALICE, "Trafic de Dora")
     current = conversation(ALICE, "Trafic de Dora, suite")
+    for conv in (earlier, current):
+        message(conv.id, "tool_use", "trafic dora")
 
-    run(monkeypatch, "--search", "trafic dora", current=current.id)
+    run(monkeypatch, flag, "trafic dora", current=current.id)
 
     out = capsys.readouterr().out
     assert earlier.id in out
     assert current.id not in out
 
 
-@pytest.mark.parametrize("argv", [("--search", "candidatures"), ("--show", "x")], ids=["search", "show"])
+@pytest.mark.parametrize(
+    "argv",
+    [("--search", "candidatures"), ("--queries", "candidatures"), ("--read", "x"), ("--show", "x")],
+    ids=["search", "queries", "read", "show"],
+)
 def test_without_a_current_user_nothing_is_read(monkeypatch, capsys, argv):
     conversation(BOB, "Candidatures")
 
@@ -185,10 +347,11 @@ def test_show_refuses_an_id_prefix(monkeypatch, capsys, conv_id, prefix, cited):
     assert "Taux d'orientation" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("query", ["", "  "], ids=["empty", "blank"])
-def test_search_refuses_a_query_without_words(monkeypatch, capsys, query):
+@pytest.mark.parametrize("flag", ["--search", "--queries"])
+@pytest.mark.parametrize("query", ["", "  ", "?!"], ids=["empty", "blank", "punctuation"])
+def test_search_refuses_a_query_without_words(monkeypatch, capsys, flag, query):
     with pytest.raises(SystemExit) as exc:
-        run(monkeypatch, "--search", query)
+        run(monkeypatch, flag, query)
 
     assert exc.value.code == 2
-    assert "--search needs at least one word" in capsys.readouterr().err
+    assert "need at least one word" in capsys.readouterr().err

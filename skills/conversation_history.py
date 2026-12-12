@@ -1,6 +1,7 @@
-"""Historique de l'utilisateur courant : chercher dans ses conversations, relire une conversation citée par son lien."""
+"""Historique de l'utilisateur courant : chercher dans ses échanges et ses appels d'outils passés, relire un passage."""
 
 import argparse
+import json
 import re
 import sys
 
@@ -8,45 +9,108 @@ from web import config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
 
+EXCHANGES = ("user", "assistant", "report")
+
+
+def cited_conversation(cited: str):
+    """La conversation que désigne un identifiant complet ou une adresse ; sort en erreur si aucune."""
+    cited = cited.strip()
+    # Why: comme les routes de partage, une conversation ne s'ouvre que par son identifiant complet, jamais par un
+    # préfixe ; 8 caractères ne la désignent que dans une de ses adresses, pas comme un mot (`datasets`) ; et une
+    # adresse, sur n'importe quel site, ne compte que si elle désigne une conversation.
+    ids = (
+        [cited]
+        if validate_conv_id(cited)
+        else re.findall(rf"/(?:c/|explorations/|explorations\?conv=)({CONV_ID.pattern})(?![\w-])", cited)
+    )
+    conversation = next(filter(None, (store.get_conversation(i, include_messages=False) for i in ids)), None)
+    if not conversation:
+        print(f"Error: conversation not found: {cited}", file=sys.stderr)
+        sys.exit(1)
+    return conversation
+
+
+def print_messages(messages) -> None:
+    for message in messages:
+        content = message.content
+        if message.type == "tool_use":
+            try:
+                content = json.dumps(json.loads(content).get("input"), ensure_ascii=False)
+            except ValueError:
+                content = content[:6000]
+        elif message.type == "tool_result":
+            content = content[:1500]
+        print(f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}\n{content}")
+
+
+def search(text: str, types: tuple[str, ...], user_email: str) -> None:
+    words = list(dict.fromkeys(re.findall(r"\w+", text)))
+    hits = store.search_passages(words, user_email, types, exclude_id=config.agent_conversation_id())
+    if not hits:
+        print(
+            "Aucun passage pour ces mots. Cela ne prouve pas que l'historique ne contient rien sur le sujet : "
+            "réessayer avec d'autres mots (synonymes, noms de tables ou de colonnes), avec --search ou --queries."
+        )
+        return
+    by_conversation: dict[str, list] = {}
+    for hit in hits:
+        by_conversation.setdefault(hit.conversation_id, []).append(hit)
+    shown = {cid: found[:3] for cid, found in list(by_conversation.items())[:8]}
+    details = store.passage_details([hit.id for found in shown.values() for hit in found], words)
+    print("Passages les plus proches, les plus récents favorisés. Chaque passage porte sa date.")
+    for cid, found in shown.items():
+        dates = [hit.timestamp for hit in by_conversation[cid]]
+        print(
+            f"\n/c/{cid}  {found[0].title or 'Sans titre'}  "
+            f"({len(dates)} passages, du {min(dates):%Y-%m-%d} au {max(dates):%Y-%m-%d})"
+        )
+        for hit in found:
+            detail = details[hit.id]
+            status = ""
+            if hit.type == "tool_use":
+                failed = re.search(
+                    r"Traceback|Error|ERROR|Exit code [1-9]|does not exist|n'existe pas", detail.output or ""
+                )
+                status = " [échec]" if failed else " [ok]"
+            print(
+                f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status} : {' '.join(detail.snippet.split())}"
+            )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--search", metavar="TEXT", help="Current user's conversations containing every word")
-    action.add_argument("--show", metavar="LINK", help="Print a conversation from its link or its id")
+    action.add_argument("--search", metavar="TEXT", help="Passages of the user's past exchanges, best matches first")
+    action.add_argument("--queries", metavar="TEXT", help="Past tool calls (SQL, API calls, files read), with outcome")
+    action.add_argument("--read", metavar="LINK", help="Read the messages around a position (with --at)")
+    action.add_argument("--show", metavar="LINK", help="Print the exchanges of a whole conversation")
+    parser.add_argument("--at", type=int, default=1, help="Message position given by --search or --queries")
+    parser.add_argument("--span", type=int, default=4, help="Messages read before and after --at")
     args = parser.parse_args()
-    if args.search is not None and not args.search.split():
-        parser.error("--search needs at least one word")
+    text = args.search if args.search is not None else args.queries
+    if text is not None and not re.search(r"\w", text):
+        parser.error("--search and --queries need at least one word")
 
     user_email = config.agent_user_email()
     if not user_email:
         print("Error: missing env var AUTOMETA_USER_EMAIL", file=sys.stderr)
         sys.exit(2)
 
-    if args.show:
-        cited = args.show.strip()
-        # Why: comme les routes de partage, une conversation ne s'ouvre que par son identifiant complet, jamais par un
-        # préfixe ; 8 caractères ne la désignent que dans une de ses adresses, pas comme un mot (`datasets`) ; et une
-        # adresse, sur n'importe quel site, ne compte que si elle désigne une conversation.
-        ids = (
-            [cited]
-            if validate_conv_id(cited)
-            else re.findall(rf"/(?:c/|explorations/|explorations\?conv=)({CONV_ID.pattern})(?![\w-])", cited)
-        )
-        conversation = next(filter(None, (store.get_conversation(i, include_messages=True) for i in ids)), None)
-        if not conversation:
-            print(f"Error: conversation not found: {args.show}", file=sys.stderr)
-            sys.exit(1)
+    if text is not None:
+        search(text, EXCHANGES if args.search is not None else ("tool_use",), user_email)
+    elif args.read:
+        conversation = cited_conversation(args.read)
+        first, last = max(args.at - args.span, 1), args.at + args.span
+        # Why: les appels d'outils et leurs sorties ne se relisent que dans ses propres conversations ; d'une
+        # conversation citée par son lien, seuls les échanges se lisent, comme avec --show.
+        types = (*EXCHANGES, "tool_use", "tool_result") if conversation.user_id == user_email else EXCHANGES
+        print(f"# {conversation.title or 'Sans titre'} — messages #{first} à #{last}")
+        print_messages(store.read_messages(conversation.id, types, first, last))
+    else:
+        conversation = cited_conversation(args.show)
         print(f"# {conversation.title or 'Sans titre'} ({conversation.user_id})")
         # Why: les appels d'outils et leurs sorties noieraient les échanges, que l'agent tronque au-delà d'une taille.
-        for message in (m for m in conversation.messages if m.type in ("user", "assistant", "report")):
-            print(f"\n--- {message.type} {message.created_at:%Y-%m-%d %H:%M}\n{message.content}")
-        return
-
-    ids = store.search_conversation_ids_by_keyword(args.search, user_id=user_email, limit=20)
-    for conversation, _ in store.list_ranked_conversations_with_tags(ids, user_id=user_email):
-        if conversation.id != config.agent_conversation_id():
-            print(f"{conversation.updated_at:%Y-%m-%d}  /c/{conversation.id}  {conversation.title or ''}")
+        print_messages(store.read_messages(conversation.id, EXCHANGES))
 
 
 if __name__ == "__main__":
