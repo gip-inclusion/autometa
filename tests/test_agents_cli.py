@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -359,6 +360,7 @@ def collect_messages(backend, **kwargs):
 @pytest.fixture
 def stub_config(mocker, tmp_path):
     mocker.patch("web.agents.cli.build_system_prompt", return_value="")
+    mocker.patch("web.agents.cli.store.list_titles_before", return_value=[])
     mocker.patch("web.agents.cli.config.ADDITIONAL_DIRS", [])
     mocker.patch("web.agents.cli.config.BASE_DIR", tmp_path)
     (tmp_path / "tmp").mkdir()
@@ -660,6 +662,26 @@ def test_the_agent_is_told_its_folder_and_who_writes_to_it(
     argv = (tmp_path / "argv.txt").read_bytes().decode().split("\0")[:-1]
     flags = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--append-system-prompt"]
     assert flags == ([appended.format(workdir=tmp_path / "tmp" / conversation_id)] if appended else [])
+
+
+def test_the_agent_is_given_the_titles_of_the_conversations_opened_before_this_one(stub_config, mocker, tmp_path):
+    titles = mocker.patch(
+        "web.agents.cli.store.list_titles_before",
+        return_value=[
+            (datetime(2026, 12, 2, tzinfo=timezone.utc), SHORT_A, "Taux de réponse du support"),
+            (datetime(2026, 11, 20, tzinfo=timezone.utc), UUID_A, None),
+        ],
+    )
+    stub_config('printf \'%s\\0\' "$@" > "$(dirname "$0")/argv.txt"\necho \'{"type": "result", "subtype": "success"}\'')
+
+    collect_messages(make_backend(), conversation_id="c1", user_email="alice@example.org")
+
+    argv = (tmp_path / "argv.txt").read_bytes().decode().split("\0")[:-1]
+    assert argv[argv.index("--append-system-prompt") + 1] == (
+        f"{EMAIL_LINE}\n\nConversations récentes de l'utilisateur (date, lien, titre) :\n"
+        f"- 2026-12-02  /c/{SHORT_A}  Taux de réponse du support\n- 2026-11-20  /c/{UUID_A}  Sans titre"
+    )
+    titles.assert_called_once_with("alice@example.org", "c1", limit=15)
 
 
 @pytest.mark.parametrize(("env", "kept"), [(Environment.DEV, True), (Environment.PROD, False)])
