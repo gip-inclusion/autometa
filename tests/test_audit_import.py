@@ -93,10 +93,10 @@ def test_import_writes_runs_findings_issues_and_criteria(tmp_path):
         assert (stored_run.status, stored_run.audited, stored_run.last_message_id) == ("closed", True, 199)
         assert session.get(AuditCriterion, "A2").status == "active"
         stored_issue = session.scalar(select(AuditIssue))
-        assert (stored_issue.code, stored_issue.status) == ("S1", "watched")
+        assert (stored_issue.code, stored_issue.status) == ("S1", "to_triage")
         rows = session.scalars(select(AuditFinding).order_by(AuditFinding.message_id)).all()
         assert [(f.verification, f.status, f.issue_id) for f in rows] == [
-            ("confirmed", "watched", stored_issue.id),
+            ("confirmed", "to_triage", stored_issue.id),
             ("unverified", "to_triage", None),
         ]
         assert rows[0].message_at.isoformat() == "2026-12-08T09:00:00+00:00"
@@ -179,3 +179,16 @@ def test_a_finding_takes_its_author_from_the_run_or_else_from_the_conversation(t
     with get_db() as session:
         authors = dict(session.execute(select(AuditFinding.conversation_id, AuditFinding.author_email)).all())
     assert authors == {"abc12345": "listed@example.org", "def67890": "owner@example.org", "gone0000": None}
+
+
+def test_issues_take_their_theme_from_the_themes_file_when_there_is_one(tmp_path):
+    folder = write_folder(tmp_path, {1: (run(1), [])}, issues=[issue("S1"), issue("S2")])
+    (folder / "themes.json").write_text(json.dumps({"S1": "Chiffres mal reportés"}))
+
+    import_folder(folder)
+
+    with get_db() as session:
+        assert dict(session.execute(select(AuditIssue.code, AuditIssue.theme)).all()) == {
+            "S1": "Chiffres mal reportés",
+            "S2": "",
+        }

@@ -43,15 +43,17 @@ def import_criteria(session, folder: Path) -> int:
 
 def import_issues(session, folder: Path) -> int:
     known = set(session.scalars(select(AuditIssue.code)))
+    themes = read_json(folder / "themes.json", {})
     issues = [i for i in map(Issue.model_validate, read_json(folder / "issues.json", [])) if i.code not in known]
     session.add_all(
         AuditIssue(
             code=issue.code,
             title=issue.title,
+            theme=themes.get(issue.code, ""),
             action=issue.action,
             criteria=issue.criteria,
             signature=issue.signature,
-            status="watched",
+            status="to_triage",
             notion_page_id=issue.notion_page_id,
             created_at=moment(issue.created_at) or func.now(),
         )
@@ -107,7 +109,7 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
                         action=finding.action,
                         correction=finding.correction,
                         origin=finding.origin,
-                        status="watched" if finding.issue else "to_triage",
+                        status="to_triage",
                         issue_id=issue_ids.get(finding.issue),
                     )
                 )
