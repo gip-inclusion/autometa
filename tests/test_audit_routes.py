@@ -335,3 +335,19 @@ def test_an_issue_offers_the_existing_themes_and_a_new_one(get):
     assert '<option value="Documentation" selected>Thème : Documentation</option>' in actions
     assert '<option value="Chiffres" >Thème : Chiffres</option>' in actions
     assert '<option value="+">+ nouveau thème…</option>' in actions
+
+
+@pytest.mark.parametrize(
+    ("status", "label"),
+    [("closed", None), ("running", "en cours"), ("incomplete", "incomplet, repris la nuit prochaine")],
+)
+def test_a_run_that_is_not_finished_says_so(get, status, label):
+    with get_db() as session:
+        session.add(AuditRun(id=1, kind="daily", status=status, after_message_id=100, last_message_id=199))
+
+    html = get("/audit/runs").text
+
+    assert [text in html for text in ("en cours", "incomplet, repris la nuit prochaine")] == [
+        label == "en cours",
+        label == "incomplet, repris la nuit prochaine",
+    ]

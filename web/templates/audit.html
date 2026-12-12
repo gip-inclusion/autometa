@@ -311,6 +311,8 @@
               <strong><a href="/audit/findings?run={{ r.id }}" {{ boost }}>Run {{ r.id }}</a></strong>
               <span class="audit-item-what">{{ {"daily": "quotidien", "weekly": "hebdomadaire"}[r.kind] }}</span>
               {% if not r.audited %}<span class="audit-pill audit-pill-ignored">non audité</span>{% endif %}
+              {% if r.status == "running" %}<span class="audit-pill audit-pill-watched">en cours</span>{% endif %}
+              {% if r.status == "incomplete" %}<span class="audit-pill audit-pill-grave" title="{{ r.error or '' }}">incomplet, repris la nuit prochaine</span>{% endif %}
               <span class="audit-item-date">{{ format_relative_date(r.started_at) }}</span>
             </div>
             {% if r.summary %}<div class="audit-item-text">{{ r.summary }}</div>{% endif %}
