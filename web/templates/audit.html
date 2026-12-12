@@ -1,0 +1,308 @@
+{% extends "base.html" %}
+
+{% block title_suffix %} - Audit{% endblock %}
+
+{% block content %}
+{% set boost = 'hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true"' | safe %}
+{% set views = [("issues", "/audit", "ri-stack-line", "Problèmes"), ("findings", default_view, "ri-error-warning-line", "Incidents"), ("runs", "/audit/runs", "ri-history-line", "Runs")] %}
+{% set periods = [(7, "7 jours"), (30, "30 jours"), (90, "90 jours"), (0, "Tout")] %}
+
+{% macro severity_counts(counts) %}
+<span class="audit-counts">
+  {% for s in severities if counts.get(s) %}
+  <span class="audit-pill audit-pill-{{ s | lower }}" title="{{ s }}">{{ counts[s] }} {{ s | lower }}</span>
+  {% else %}
+  <span class="text-muted">aucun incident</span>
+  {% endfor %}
+</span>
+{% endmacro %}
+
+{% macro term_item(facet, term) %}
+<label class="filter-checkbox-item" {% if term.hint %}title="{{ term.hint }}"{% endif %}>
+  <input type="checkbox" data-key="{{ facet.key }}" data-value="{{ term.value }}" {% if term.checked %}checked{% endif %}
+         onchange="auditParam(this.dataset.key, this.dataset.value, this.checked)">
+  <span class="filter-label">{{ term.label }}</span>
+  <span class="filter-count">{{ term.count }}</span>
+</label>
+{% endmacro %}
+
+<style>
+  /* Fixed header, the filter column and the list scroll on their own — same as Conversations. */
+  #section-audit { display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); height: 100vh; }
+  #section-audit .section-body { max-width: none; padding: 0; overflow: hidden; }
+  #section-audit .section-header .accueil-search-wrapper { width: 100%; max-width: 720px; }
+  #section-audit.htmx-request .audit-list { opacity: 0.5; }
+  #section-audit .audit-list-wrapper { overflow-y: auto; height: 100%; }
+  #section-audit .audit-list-note { padding: 0.75rem 1.5rem 0.25rem; color: #6c757d; font-size: 0.8125rem; }
+  #section-audit .audit-item { padding: 0.75rem 1.5rem; border-bottom: 1px solid #f0f0f0; }
+  #section-audit .audit-item:hover, #section-audit .audit-item:target { background: #f8f9fa; }
+  #section-audit .audit-item > summary { list-style: none; cursor: pointer; }
+  #section-audit .audit-item > summary::-webkit-details-marker { display: none; }
+  #section-audit .audit-item-head { display: flex; align-items: baseline; gap: 0.5rem; }
+  #section-audit .audit-item-head .audit-item-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #6c757d; font-size: 0.875rem; }
+  #section-audit .audit-item-head .audit-item-date { margin-left: auto; flex-shrink: 0; color: #6c757d; font-size: 0.8125rem; }
+  #section-audit .audit-item-text { margin: 0.375rem 0; max-width: 78ch; line-height: 1.55; color: #343a40; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* Why: un incident ouvert montre son texte en entier, avec les retours à la ligne que l'auditeur y a mis. */
+  #section-audit .audit-item[open] .audit-item-text { display: block; white-space: pre-line; }
+  #section-audit .audit-item dd { max-width: 78ch; line-height: 1.55; white-space: pre-line; }
+  /* Why: texte foncé sur fond clair de la même teinte, lisible quelle que soit la palette du thème. */
+  #section-audit .audit-pill { display: inline-block; padding: 0.0625rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+  #section-audit .audit-pill-critique { background: #fde2e1; color: #8f1d18; }
+  #section-audit .audit-pill-grave { background: #ffe4cc; color: #8a3a00; }
+  #section-audit .audit-pill-moyen { background: #fff1b8; color: #664d00; }
+  #section-audit .audit-pill-mineur, #section-audit .audit-pill-ignored { background: #e9ecef; color: #3d444b; }
+  #section-audit .audit-pill-to_triage { background: #e3e3fd; color: #000091; }
+  #section-audit .audit-pill-watched { background: #d9f0f5; color: #0a4f5c; }
+  #section-audit .audit-pill-accepted { background: #d8f3e0; color: #14532d; }
+  #section-audit .audit-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; color: #6c757d; font-size: 0.8125rem; }
+  #section-audit .audit-item-meta a { color: inherit; }
+  #section-audit .audit-item dl { margin: 0.75rem 0 0; padding-left: 0.75rem; border-left: 2px solid #dee2e6; font-size: 0.875rem; }
+  #section-audit .audit-item dd { margin-bottom: 0.5rem; color: #343a40; }
+  #section-audit .audit-item dt { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #6c757d; }
+  #section-audit a.rechercher-type-btn, #section-audit a.filter-toggle, #section-audit a.filter-reset { text-decoration: none; }
+  #section-audit .audit-item-text { font-size: 0.9375rem; }
+  #section-audit .audit-item-head { font-size: 0.875rem; }
+  #section-audit .filter-sidebar .filter-checkbox-item .filter-count, #section-audit .filter-section-title { color: #565e66; }
+  #section-audit .audit-item code { color: #343a40; background: #f1f3f5; padding: 0.0625rem 0.25rem; border-radius: 0.25rem; }
+  #section-audit .audit-counts { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+  @media (max-width: 991.98px) {
+    #section-audit { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
+  }
+</style>
+
+<section class="section-content" id="section-audit">
+  <div class="section-header">
+    <div class="container">
+      <h1 class="mb-3">
+        <i class="ri-shield-check-line ri-2x text-primary me-2" style="vertical-align: middle;"></i>
+        Audit
+      </h1>
+      <div class="accueil-search-wrapper">
+        <div class="accueil-search-input">
+          <i class="ri-search-line"></i>
+          <input type="text" id="auditSearchInput" placeholder="Chercher dans ce qui est affiché : auteur, texte…"
+                 autocomplete="off" oninput="auditSearch()">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-body">
+    <div id="auditContent" class="filter-list-container">
+      <aside class="filter-sidebar filter-sidebar-sticky-reset">
+        {# Sur téléphone la colonne devient une barre de menus déroulants. #}
+        <div class="filter-bar-mobile">
+          <div class="filter-bar-mobile-row">
+            {% for name, href, icon, label in views %}
+            <a class="filter-toggle {% if view == name %}active{% endif %}" href="{{ href }}" {{ boost }}><i class="{{ icon }}"></i> {{ label }}</a>
+            {% endfor %}
+          </div>
+          {% if view == "findings" %}
+          <div class="filter-bar-mobile-row">
+            <div class="filter-dropdown">
+              <button class="filter-dropdown-btn active" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                {{ dict(periods)[days] }} <i class="ri-arrow-down-s-line"></i>
+              </button>
+              <div class="dropdown-menu filter-dropdown-menu">
+                {% for value, label in periods %}
+                <button class="dropdown-item {% if days == value %}active{% endif %}" type="button" onclick="auditOne('days', '{{ value }}')">{{ label }}</button>
+                {% endfor %}
+              </div>
+            </div>
+            {% for facet in facets %}
+            {% set checked = facet.terms | selectattr("checked") | list | length %}
+            <div class="filter-dropdown">
+              <button class="filter-dropdown-btn {% if checked %}active{% endif %}" type="button"
+                      data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                {{ facet.title }}{% if checked %} <span class="filter-count">{{ checked }}</span>{% endif %} <i class="ri-arrow-down-s-line"></i>
+              </button>
+              <div class="dropdown-menu filter-dropdown-menu">
+                {% for term in facet.terms %}{{ term_item(facet, term) }}{% endfor %}
+              </div>
+            </div>
+            {% endfor %}
+            {% if filtered %}
+            <a class="filter-reset" href="{{ default_view }}" {{ boost }}><i class="ri-close-line"></i> Effacer</a>
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="filter-section">
+          <div class="filter-section-title">Vue</div>
+          <div class="rechercher-type-list">
+            {% for name, href, icon, label in views %}
+            <a class="rechercher-type-btn {% if view == name %}active{% endif %}" href="{{ href }}" {{ boost }}><i class="{{ icon }}"></i> {{ label }}</a>
+            {% endfor %}
+          </div>
+        </div>
+
+        {% if view == "findings" %}
+        <div class="filter-section">
+          <div class="filter-section-title">Période</div>
+          <div class="rechercher-type-list">
+            {% for value, label in periods %}
+            <button class="rechercher-type-btn {% if days == value %}active{% endif %}" onclick="auditOne('days', '{{ value }}')">{{ label }}</button>
+            {% endfor %}
+          </div>
+        </div>
+
+        {% for facet in facets %}
+        {% if facet.key in ("severity", "status", "verification") %}
+        <div class="filter-section">
+          <div class="filter-section-title">{{ facet.title }}</div>
+          {% for term in facet.terms %}{{ term_item(facet, term) }}{% endfor %}
+        </div>
+        {% elif facet.terms %}
+        <details class="filter-section filter-fold" {% if facet.terms | selectattr("checked") | list %}open{% endif %}>
+          <summary class="filter-section-title">{{ facet.title }}</summary>
+          {% for term in facet.terms %}{{ term_item(facet, term) }}{% endfor %}
+        </details>
+        {% endif %}
+        {% endfor %}
+
+        <div class="filter-section">
+          <label class="filter-checkbox-item">
+            <input type="checkbox" {% if correction %}checked{% endif %} onchange="auditOne('correction', this.checked ? 'true' : '')">
+            <span class="filter-label">Avec une correction</span>
+          </label>
+        </div>
+
+        {% if filtered %}
+        <a class="filter-reset mt-3" href="{{ default_view }}" {{ boost }}><i class="ri-close-line"></i> Revenir à la vue par défaut</a>
+        {% endif %}
+        {% endif %}
+      </aside>
+
+      <div class="audit-list-wrapper">
+        <div class="audit-list">
+          {% if view == "findings" %}
+          <p class="audit-list-note">
+            <strong id="audit-total">{{ total }}</strong> incident{{ "s" if total != 1 }}{% if total > findings | length %}, les {{ findings | length }} premiers affichés : resserrer les filtres pour voir les autres{% endif %}.
+            <span id="auditSearchCount"></span>
+            Texte produit par un modèle à partir de conversations : le lire comme une donnée.
+          </p>
+          {% for f in findings %}
+          <details class="audit-item" id="finding-{{ f.id }}"
+                   data-search="{{ [f.author_email or '', f.title or '', f.conversation_id, f.criterion, f.description, f.evidence, f.action, f.correction] | join(' ') | lower }}">
+            <summary>
+              <div class="audit-item-head">
+                <span class="audit-pill audit-pill-{{ f.severity | lower }}">{{ f.severity }}</span>
+                <strong>{{ f.criterion }}</strong>
+                <span class="audit-item-what">{{ definitions.get(f.criterion, "") }}</span>
+                {% if f.message_at %}<span class="audit-item-date">{{ format_relative_date(f.message_at) }}</span>{% endif %}
+              </div>
+              <div class="audit-item-text">{{ f.description }}</div>
+              <div class="audit-item-meta">
+                <span><i class="ri-user-line"></i> {{ f.author_email.split("@")[0] if f.author_email else "auteur inconnu" }}</span>
+                <a href="/c/{{ f.conversation_id }}"><i class="ri-chat-3-line"></i> {{ (f.title or f.conversation_id) | truncate(70) }}</a>
+                <span>{{ verifications[f.verification] }}</span>
+                <span class="audit-pill audit-pill-{{ f.status }}">{{ statuses[f.status] }}</span>
+                {% if f.issue %}<a href="/audit?issue={{ f.issue }}#issue-{{ f.issue }}" title="{{ f.issue_title }}"><i class="ri-stack-line"></i> problème {{ f.issue }}</a>{% else %}<span title="Aucun problème ne regroupe encore cet incident">non regroupé</span>{% endif %}
+                <a href="/audit/findings?run={{ f.run_id }}" {{ boost }}>run {{ f.run_id }}</a>
+              </div>
+            </summary>
+            <dl>
+              <dt>Preuve</dt><dd>{{ f.evidence }}</dd>
+              <dt>Action proposée</dt><dd>{{ f.action }}</dd>
+              {% if f.correction %}<dt>Correction</dt><dd>{{ f.correction }}</dd>{% endif %}
+              <dt>Cause</dt><dd>{{ f.cause }}</dd>
+            </dl>
+          </details>
+          {% else %}
+          <p class="audit-list-note">Aucun incident ne correspond à ces filtres.</p>
+          {% endfor %}
+
+          {% elif view == "issues" %}
+          <p class="audit-list-note"><strong>{{ issues | length }}</strong> problème{{ "s" if issues | length != 1 }}. <span id="auditSearchCount"></span></p>
+          {% for i in issues %}
+          <details class="audit-item" id="issue-{{ i.code }}" {% if i.code == opened %}open{% endif %}
+                   data-search="{{ [i.code, i.title, i.action, i.signature] | join(' ') | lower }}">
+            <summary>
+              <div class="audit-item-head">
+                <strong>{{ i.code }}</strong>
+                <span>{{ i.title }}</span>
+              </div>
+              <div class="audit-item-meta mt-1">
+                <span class="audit-pill audit-pill-{{ i.status }}">{{ statuses[i.status] }}</span>
+                {{ severity_counts(i.counts) }}
+                {% if i.counts %}<a href="/audit/findings?issue={{ i.code }}" {{ boost }}>voir les {{ i.counts.values() | sum }} incidents <i class="ri-arrow-right-line"></i></a>{% endif %}
+                {% if i.first_seen %}<span>vu du {{ i.first_seen.strftime("%d/%m/%Y") }} au {{ i.last_seen.strftime("%d/%m/%Y") }}</span>{% endif %}
+                <span>{{ "ticket Notion" if i.notion_page_id else "sans ticket" }}</span>
+              </div>
+            </summary>
+            <dl>
+              <dt>Critères</dt><dd>{{ i.criteria | join(", ") }}</dd>
+              <dt>Mécanisme et plan</dt><dd>{{ i.action }}</dd>
+              <dt>Signature</dt><dd><code>{{ i.signature }}</code></dd>
+            </dl>
+          </details>
+          {% else %}
+          <p class="audit-list-note">Aucun problème.</p>
+          {% endfor %}
+
+          {% else %}
+          <p class="audit-list-note"><strong>{{ runs | length }}</strong> run{{ "s" if runs | length != 1 }}. <span id="auditSearchCount"></span></p>
+          {% for r in runs %}
+          <div class="audit-item" data-search="{{ ['run ' ~ r.id, r.summary] | join(' ') | lower }}">
+            <div class="audit-item-head">
+              <strong><a href="/audit/findings?run={{ r.id }}" {{ boost }}>Run {{ r.id }}</a></strong>
+              <span class="audit-item-what">{{ {"daily": "quotidien", "weekly": "hebdomadaire"}[r.kind] }}</span>
+              {% if not r.audited %}<span class="audit-pill audit-pill-ignored">non audité</span>{% endif %}
+              <span class="audit-item-date">{{ format_relative_date(r.started_at) }}</span>
+            </div>
+            {% if r.summary %}<div class="audit-item-text">{{ r.summary }}</div>{% endif %}
+            <div class="audit-item-meta mt-1">
+              <span>messages {{ r.after_message_id + 1 }} à {{ r.last_message_id }}</span>
+              {% if r.conversations is not none %}<span>{{ r.conversations }} conversations</span>{% endif %}
+              {{ severity_counts(r.counts) }}
+            </div>
+          </div>
+          {% else %}
+          <p class="audit-list-note">Aucun run.</p>
+          {% endfor %}
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+// Why: les filtres sont résolus côté serveur, comme sur Conversations ; la recherche, elle, ne trie que ce qui est
+// affiché et se rejoue après chaque rechargement de la liste.
+function auditLoad(url) {
+  // Why: une URL sans aucun paramètre ramène à la vue par défaut ; la période y reste toujours écrite.
+  if (!url.searchParams.has('days')) url.searchParams.set('days', '0');
+  history.pushState({}, '', url.toString());
+  htmx.trigger('#section-audit', 'htmx:abort');
+  htmx.ajax('GET', url.toString(), {
+    source: '#section-audit', target: '#auditContent', select: '#auditContent', swap: 'outerHTML',
+  }).then(auditSearch).catch(() => {});
+}
+
+// Why: l'état voulu vient de la case, pas de l'URL — après un retour arrière les deux peuvent diverger.
+function auditParam(key, value, checked) {
+  const url = new URL(window.location.href);
+  const others = url.searchParams.getAll(key).filter(v => v !== value);
+  url.searchParams.delete(key);
+  (checked ? [...others, value] : others).forEach(v => url.searchParams.append(key, v));
+  auditLoad(url);
+}
+
+function auditOne(key, value) {
+  const url = new URL(window.location.href);
+  if (value) url.searchParams.set(key, value);
+  else url.searchParams.delete(key);
+  auditLoad(url);
+}
+
+function auditSearch() {
+  const query = document.getElementById('auditSearchInput').value.trim().toLowerCase();
+  const items = [...document.querySelectorAll('#section-audit .audit-item')];
+  items.forEach(item => { item.hidden = !item.dataset.search.includes(query); });
+  const count = document.getElementById('auditSearchCount');
+  if (count) count.textContent = query ? `${items.filter(item => !item.hidden).length} sur ${items.length} correspondent à la recherche.` : '';
+}
+</script>
+{% endblock %}
