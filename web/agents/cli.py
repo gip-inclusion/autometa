@@ -18,6 +18,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
 from web import config, memory_introspect, session_sync
+from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
 
 from .base import AgentBackend, AgentMessage, build_system_prompt
@@ -303,6 +304,12 @@ class CLIBackend(AgentBackend):
         if user_email:
             # Why: sans elle, l'agent prend l'auteur des messages pour un tiers et refuse de toucher à ses propres objets.
             context.append(f"Utilisateur courant, auteur des messages : {user_email}")
+            # Why: seules les conversations ouvertes avant celle-ci — la liste ne change pas d'un tour à l'autre, et
+            # le cache du prompt tient.
+            titles = store.list_titles_before(user_email, conversation_id, limit=15)
+            if titles:
+                context.append("\nConversations récentes de l'utilisateur (date, lien, titre) :")
+                context += [f"- {opened:%Y-%m-%d}  /c/{cid}  {title or 'Sans titre'}" for opened, cid, title in titles]
         if context:
             cmd.extend(["--append-system-prompt", "\n".join(context)])
 
