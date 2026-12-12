@@ -722,11 +722,15 @@ class AuditIssue(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     title: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: the level above, where to act; many narrow issues read as a few themes.
+    theme: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     action: Mapped[str] = mapped_column(Text, nullable=False)
     criteria: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     signature: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     notion_page_id: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
@@ -754,6 +758,8 @@ class AuditFinding(Base):
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     issue_id: Mapped[int | None] = mapped_column(ForeignKey("audit_issues.id", ondelete="SET NULL"))
+    # Why: the admin who put the finding in its issue, or took it out; a run never undoes a grouping made by hand.
+    grouped_by: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
