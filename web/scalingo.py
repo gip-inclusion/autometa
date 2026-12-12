@@ -19,8 +19,8 @@ def is_configured() -> bool:
     return bool(config.SCALINGO_API_TOKEN and config.SCALINGO_APP_NAME)
 
 
-def start_one_off(command: str) -> str:
-    """Lance `command` dans un conteneur éphémère et renvoie son identifiant."""
+def start_one_off(command: str, size: str = "M") -> str:
+    """Lance `command` dans un conteneur éphémère de la taille donnée et renvoie son identifiant."""
     try:
         exchange = httpx.post(TOKEN_EXCHANGE_URL, auth=("", config.SCALINGO_API_TOKEN), timeout=10)
         exchange.raise_for_status()
@@ -30,7 +30,7 @@ def start_one_off(command: str) -> str:
         run = httpx.post(
             f"{config.SCALINGO_API_URL}/v1/apps/{config.SCALINGO_APP_NAME}/run",
             headers={"Authorization": f"Bearer {token}"},
-            json={"command": command, "detached": True},
+            json={"command": command, "detached": True, "size": size},
             timeout=20,
         )
         run.raise_for_status()
