@@ -372,6 +372,8 @@ def second_look(read, run: AuditRun, policy: Policy, rng: random.Random) -> dict
         "random": random_ids,
         "aimed": [c["id"] for c in aimed],
         "recorded": counts.get("recorded", 0),
+        # Why: a known finding the second reading judged more serious, once checked; the night had under-rated it.
+        "raised": counts.get("raised", 0),
         "conversations_with_a_serious_miss": sorted(missed),
         # Why: only the random part says how often the nights miss; the aimed part is chosen to find misses.
         "random_with_a_serious_miss": len(missed & set(random_ids)),

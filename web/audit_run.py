@@ -289,7 +289,7 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
 
 
 def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: dict, origin: str = "audit") -> dict:
-    """Writes the findings that are new, in the window and on a known criterion; returns how many of each fate."""
+    """Writes the findings that are new, in the window and on a known criterion; one already known may only be raised."""
     counts, attached = collections.Counter(), set()
     with get_db() as session:
         criteria = set(session.scalars(select(AuditCriterion.code)))
@@ -298,9 +298,9 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
             for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
         }
         known = {
-            f"{conv}:{message}:{criterion}"
-            for conv, message, criterion in session.execute(
-                select(AuditFinding.conversation_id, AuditFinding.message_id, AuditFinding.criterion).where(
+            f"{f.conversation_id}:{f.message_id}:{f.criterion}": f
+            for f in session.scalars(
+                select(AuditFinding).where(
                     AuditFinding.conversation_id.in_({f.conversation_id for f in findings}),
                     AuditFinding.run_id != run.id,
                 )
@@ -308,8 +308,11 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
         }
         for finding in map(audit.masked, findings):
             in_window = run.after_message_id < finding.message_id <= run.last_message_id
-            if finding.key in known or not in_window or finding.criterion not in criteria:
-                counts["duplicate" if finding.key in known else "rejected"] += 1
+            if finding.key in known:
+                counts["raised" if raised(known[finding.key], finding) else "duplicate"] += 1
+                continue
+            if not in_window or finding.criterion not in criteria:
+                counts["rejected"] += 1
                 continue
             issue_id, issue_status = issues.get(finding.issue, (None, None))
             session.add(
@@ -337,6 +340,21 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
             attached |= {issue_id} if issue_id else set()
         reopen(session, attached)
     return dict(counts)
+
+
+def raised(stored: AuditFinding, again: audit.Finding) -> bool:
+    """A second reading that judges a known finding more serious, once checked, raises it; it never lowers one."""
+    # Why: severity is noisy from one reading to the next; only a checked reading may move it, and only upward,
+    # so that a serious finding nobody rated as such still reaches an admin.
+    checked = VERIFICATION[again.verification] != "unverified"
+    graver = audit.SEVERITIES.index(again.severity) < audit.SEVERITIES.index(stored.severity)
+    if not (checked and (graver or stored.verification == "unverified")):
+        return False
+    if graver:
+        stored.severity = again.severity
+    stored.verification = VERIFICATION[again.verification]
+    stored.correction = again.correction or stored.correction
+    return True
 
 
 def status_in(issue_status: str | None, severity: str) -> str:

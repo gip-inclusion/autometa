@@ -404,3 +404,37 @@ def test_a_new_finding_in_a_resolved_issue_reopens_it(mocker):
     with get_db() as session:
         assert session.scalar(select(AuditIssue.status)) == "to_triage"
         assert session.scalar(select(AuditFinding.status)) == "to_triage"
+
+
+@pytest.mark.parametrize(
+    ("second", "expected", "fate"),
+    [
+        (
+            {"severity": "GRAVE", "verification": "confirmé", "correction": "96."},
+            ("GRAVE", "confirmed", "96."),
+            "raised",
+        ),
+        ({"severity": "MOYEN", "verification": "partiel"}, ("MOYEN", "partial", ""), "raised"),
+        ({"severity": "GRAVE", "verification": "non vérifié"}, ("MOYEN", "unverified", ""), "duplicate"),
+        ({"severity": "MINEUR", "verification": "confirmé"}, ("MOYEN", "confirmed", ""), "raised"),
+        ({"severity": "MOYEN", "verification": "non vérifié"}, ("MOYEN", "unverified", ""), "duplicate"),
+    ],
+)
+def test_a_checked_second_reading_raises_a_known_finding_and_never_lowers_its_severity(mocker, second, expected, fate):
+    start_after()
+    _, answer = make_conversation("aaa")
+    Models(mocker, found=[finding("aaa", answer, severity="MOYEN", correction="")])
+    first = audit_run.nightly(POLICY)
+    with get_db() as session:
+        later = AuditRun(kind="weekly", status="running", after_message_id=0, last_message_id=answer)
+        session.add(later)
+        session.flush()
+        session.expunge(later)
+    again = audit_run.audit.Finding(**finding("aaa", answer, **{"correction": "", **second}))
+
+    counts = audit_run.record(later, [again], {}, {}, origin="second_look")
+
+    assert counts == {fate: 1}
+    with get_db() as session:
+        stored = session.scalar(select(AuditFinding))
+        assert (stored.severity, stored.verification, stored.correction, stored.run_id) == (*expected, first.id)

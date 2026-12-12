@@ -363,7 +363,7 @@
               {% set grouping = r.stats.get("grouping", {}) %}{% set look = r.stats.get("second_look", {}) %}
               <span>{{ grouping.get("grouped", 0) }} incidents regroupés, {{ grouping.get("new_issues", 0) }} problèmes nouveaux</span>
               {% if look.get("failed") %}<span>second regard en échec</span>
-              {% elif look %}<span title="Part tirée au hasard : c'est elle qui mesure le taux d'oubli">second regard : {{ look.random | length + look.aimed | length }} conversations relues, {{ look.random_with_a_serious_miss }} sur {{ look.random | length }} tirées au hasard avec un incident grave manqué</span>{% endif %}
+              {% elif look %}<span title="Part tirée au hasard : c'est elle qui mesure le taux d'oubli">second regard : {{ look.random | length + look.aimed | length }} conversations relues, {{ look.random_with_a_serious_miss }} sur {{ look.random | length }} tirées au hasard avec un incident grave manqué{% if look.raised %}, {{ look.raised }} incident{{ "s" if look.raised != 1 }} connu{{ "s" if look.raised != 1 }} relevé{{ "s" if look.raised != 1 }}{% endif %}</span>{% endif %}
               {% endif %}
               {{ severity_counts(r.counts) }}
             </div>
