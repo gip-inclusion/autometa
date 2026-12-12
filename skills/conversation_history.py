@@ -5,7 +5,7 @@ import json
 import re
 import sys
 
-from web import config
+from web import audit_marks, config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
 
@@ -30,7 +30,18 @@ def cited_conversation(cited: str):
     return conversation
 
 
+def audit_note(mark: audit_marks.Mark, indent: str = "") -> tuple[str, str]:
+    """Pour un message dont l'audit a corrigé un point : une étiquette, et les corrections, une par ligne."""
+    # Why: mesuré au rejeu, dire de chaque passage s'il a été audité, ou qu'un doute non vérifié pèse sur lui, fait
+    # écarter à l'agent des acquis justes ; seule une erreur vérifiée se dit, et elle ne vise qu'un point du message.
+    if mark.level != "invalidated":
+        return "", ""
+    lines = [f"\n{indent}Correction de l'audit : " + re.sub(r"\s+", " ", c) for c in mark.corrections]
+    return " [un point corrigé par l'audit]", "".join(lines)
+
+
 def print_messages(messages) -> None:
+    marks = audit_marks.marks(message.id for message in messages)
     for message in messages:
         content = message.content
         if message.type == "tool_use":
@@ -40,7 +51,10 @@ def print_messages(messages) -> None:
                 content = content[:6000]
         elif message.type == "tool_result":
             content = content[:1500]
-        print(f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}\n{content}")
+        label, corrections = audit_note(marks[message.id])
+        print(
+            f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}{label}{corrections}\n{content}"
+        )
 
 
 def search(text: str, types: tuple[str, ...], user_email: str) -> None:
@@ -57,6 +71,7 @@ def search(text: str, types: tuple[str, ...], user_email: str) -> None:
         by_conversation.setdefault(hit.conversation_id, []).append(hit)
     shown = {cid: found[:3] for cid, found in list(by_conversation.items())[:8]}
     details = store.passage_details([hit.id for found in shown.values() for hit in found], words)
+    marks = audit_marks.marks(details)
     print("Passages les plus proches, les plus récents favorisés. Chaque passage porte sa date.")
     for cid, found in shown.items():
         dates = [hit.timestamp for hit in by_conversation[cid]]
@@ -72,9 +87,9 @@ def search(text: str, types: tuple[str, ...], user_email: str) -> None:
                     r"Traceback|Error|ERROR|Exit code [1-9]|does not exist|n'existe pas", detail.output or ""
                 )
                 status = " [échec]" if failed else " [ok]"
-            print(
-                f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status} : {' '.join(detail.snippet.split())}"
-            )
+            label, corrections = audit_note(marks[hit.id], indent="    ")
+            snippet = " ".join(detail.snippet.split())
+            print(f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status}{label} : {snippet}{corrections}")
 
 
 def main() -> None:

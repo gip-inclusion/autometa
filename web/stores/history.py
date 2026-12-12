@@ -72,6 +72,7 @@ class HistoryMixin:
         """Messages de ces types entre deux positions, la position comptant tous les messages de la conversation."""
         numbered = (
             select(
+                MsgModel.id,
                 MsgModel.type,
                 MsgModel.timestamp,
                 MsgModel.content,
