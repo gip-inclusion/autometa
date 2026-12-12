@@ -2004,6 +2004,11 @@ body.has-sidebar {
   flex: 1;
 }
 
+/* Why: sur téléphone les menus déroulants vivent dans la colonne ; sans marge, leurs cases touchent le bord du menu. */
+.filter-sidebar .filter-dropdown-menu .filter-checkbox-item {
+  padding: 0.375rem 1rem;
+}
+
 .filter-sidebar .filter-checkbox-item .filter-count {
   font-size: 0.8125rem;
   color: #adb5bd;
