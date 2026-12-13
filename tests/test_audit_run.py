@@ -411,6 +411,10 @@ def test_a_model_only_reads_and_inherits_no_secret_but_its_own_token(mocker, tmp
     command, options = run.call_args.args[0], run.call_args.kwargs
     assert command[command.index("--tools") + 1] == "Read,Grep,Glob"
     assert "--strict-mcp-config" in command
+    assert (command[command.index("--setting-sources") + 1], command[command.index("--permission-mode") + 1]) == (
+        "",
+        "dontAsk",
+    )
     assert set(options["env"]) == {"PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN"}
     assert (options["cwd"], options["env"]["HOME"], options["timeout"]) == (work, str(tmp_path / "home"), 300)
 

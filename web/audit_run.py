@@ -219,6 +219,11 @@ def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: i
             "--tools",
             "Read,Grep,Glob",
             "--strict-mcp-config",
+            # Why: reads outside `work` must stay refused whatever settings file or CLI default comes along.
+            "--setting-sources",
+            "",
+            "--permission-mode",
+            "dontAsk",
             "--output-format",
             "json",
             "--json-schema",
