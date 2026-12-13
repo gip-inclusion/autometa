@@ -723,7 +723,17 @@ async def stream_conversation(
             ended = await runner.is_done(conv_id, question_id) or not conv.needs_response
             due = queue_due = True
             looked_at = pace = 0.0
+            judged_at, rejudge = time.monotonic(), False
             while True:
+                # Why: le droit de lire peut cesser pendant le tour (la conversation devient privée, la personne est
+                # retirée). Il est rejugé à chaque signal qui n'est pas une ligne de réponse, et toutes les cinq
+                # secondes ; le flux s'arrête alors sans rien rendre de plus.
+                if rejudge or time.monotonic() - judged_at >= fallback_interval:
+                    judged_at, rejudge = time.monotonic(), False
+                    held = await asyncio.to_thread(store.get_conversation, conv_id, False)
+                    if not held or not access.can_read(held, user_email):
+                        yield _sse_event("refused", {})
+                        return
                 # Why: une réponse qui s'écrit signale chaque ajout ; la rendre à chacun occuperait le serveur à ne
                 # faire que cela. Un regard attend donc son tour, sauf le dernier : la fin du tour se rend aussitôt.
                 # Lire les lignes après avoir appris la fin du tour — le runner les écrit avant de la signaler.
@@ -754,6 +764,7 @@ async def stream_conversation(
                     # Why: les mises à jour de réponse arrivent par dizaines par tour ; seuls les autres signaux et le
                     # sondage de secours relisent la file.
                     queue_due = queue_due or msg["data"] != "update"
+                    rejudge = rejudge or msg["data"] != "update"
                     ended = ended or (
                         msg["data"].startswith("done:") and int(msg["data"].removeprefix("done:")) >= question_id
                     )
