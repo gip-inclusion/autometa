@@ -193,7 +193,7 @@ def flag_conversation(
 
 def flag_words(conv, reason: str) -> tuple[str | None, str]:
     """Le titre et la raison qu'un signalement donne au canal d'alerte : rien d'une conversation privée."""
-    return ("Conversation privée", "") if conv.access == access.RESTRICTED else (conv.title, reason)
+    return (access.PRIVATE_TITLE, "") if conv.access == access.RESTRICTED else (conv.title, reason)
 
 
 def _format_flag_notification(conv_id: str, title: str | None, user_email: str, reason: str) -> str:
@@ -358,7 +358,7 @@ def conversation_sharing(conv_id: str, request: Request, user_email: str = Depen
 
 @router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
 async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    """Sa propriétaire règle qui écrit dans la conversation : ses membres (« shared ») ou tout le monde (« open »)."""
+    """Sa propriétaire règle qui lit et qui écrit dans la conversation : l'un des trois réglages."""
     from_panel = request.headers.get("HX-Request") == "true"
     level = (await request.form() if from_panel else await request.json()).get("access")
     if level not in sharing.LEVELS:

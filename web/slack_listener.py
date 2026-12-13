@@ -113,7 +113,7 @@ def cards(urls: list[str], replacing: bool = False) -> dict[str, dict]:
             # Why: ceux qui voient un lien dans Slack ne sont pas les membres d'une conversation privée : son lien
             # reste nu. Une carte posée avant qu'elle le devienne est vidée quand quelqu'un l'actualise.
             if replacing:
-                private = {"type": "mrkdwn", "verbatim": True, "text": bold("Conversation privée")}
+                private = {"type": "mrkdwn", "verbatim": True, "text": bold(access.PRIVATE_TITLE)}
                 found[url] = {"blocks": [{"type": "section", "text": private}], "entity": None}
             continue
         try:

@@ -110,7 +110,8 @@ Une conversation `restricted` (« Privé ») n'est lue que par ses membres. Rien
   seulement ; la propriétaire ajoute la personne par le panneau.
 - **Pendant un tour** : le flux s'arrête pour qui perd la lecture (la conversation devient privée, ou la personne
   en est retirée). Sa page reste telle quelle ; son geste suivant la recharge sur le refus.
-- **Hors du site** : un lien collé dans Slack reste nu, sans carte ni volet ; un signalement va au canal d'alerte
+- **Hors du site** : un lien collé dans Slack reste nu, sans carte ni volet (une carte posée avant qu'elle
+  devienne privée y reste jusqu'à ce que quelqu'un l'actualise, comme les réponses déjà postées dans un fil) ; un signalement va au canal d'alerte
   sans titre ni raison ; le suivi des échecs et les propositions de tags, que toute personne connectée lit par
   `/api/query`, n'en gardent ni titre ni extrait ; l'outil d'historique de l'agent ne la relit pas pour qui n'en est
   pas membre.
@@ -120,7 +121,8 @@ Ses pièces jointes suivent le réglage.
 
 Un admin lit toute conversation par son lien, sans y écrire (« Lecture en tant qu'admin. »). Les listes ne lui
 montrent les conversations privées des autres que s'il coche « Toutes les conversations » dans la vue des
-conversations ; ailleurs (recherche, similaires, outil d'historique), il voit ce qu'il verrait sans être admin.
+conversations, recherche comprise ; ailleurs (conversations similaires, outil d'historique), il voit ce qu'il
+verrait sans être admin.
 
 Dans Slack, une conversation demandée dans un canal privé naît privée, et ceux qui voient le canal à cet instant
 en deviennent membres ; qui rejoint le canal ensuite est ajouté à la main. Dans un message direct ou une

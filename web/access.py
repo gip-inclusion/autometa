@@ -8,6 +8,8 @@ from web import config
 from web.models import Conversation, ConversationMember
 
 RESTRICTED, SHARED, OPEN = "restricted", "shared", "open"
+# Ce qui tient lieu de titre d'une conversation privée là où d'autres que ses membres lisent.
+PRIVATE_TITLE = "Conversation privée"
 
 
 class Refused(Exception):

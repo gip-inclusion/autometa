@@ -11,7 +11,7 @@ from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, delete, 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from lib.prompts import prompt
-from web import config, llm
+from web import access, config, llm
 from web.alerts import notify_alert_channel
 from web.db import get_db, get_engine
 from web.llm_errors import LLMError
@@ -70,7 +70,7 @@ def dashboard_subjects(session, limit: int | None = None, exclude_ids: frozenset
 def conversation_subjects(session, limit: int | None = None, exclude_ids: frozenset = frozenset()) -> list[Subject]:
     # Why: ce qui est proposé ici se lit par /api/query (titre) et part vers un job (début de la demande) : une
     # conversation privée n'y entre pas, et garde les tags reçus à sa création.
-    stmt = select(Conversation).where(Conversation.access != "restricted")
+    stmt = select(Conversation).where(Conversation.access != access.RESTRICTED)
     if exclude_ids:
         stmt = stmt.where(Conversation.id.not_in(exclude_ids))
     stmt = stmt.order_by(Conversation.updated_at.desc())

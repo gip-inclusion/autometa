@@ -620,7 +620,7 @@ def knowledge_page(
     categories = list_knowledge_files()
     if section_filter:
         categories = {k: v for k, v in categories.items() if k == section_filter or k.startswith(section_filter + "/")}
-    active_conversations = store.list_active_knowledge_conversations(access.readable_by(user_email))
+    active_conversations = store.list_active_knowledge_conversations(access.readable_by(user_email, as_admin=False))
     active_files = {c.file_path: c for c in active_conversations if c.file_path}
 
     return templates.TemplateResponse(

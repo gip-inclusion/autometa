@@ -11,7 +11,7 @@ from tests.identity import signed_in
 from web import access, config, sharing
 from web.database import store
 from web.db import get_db, get_engine
-from web.helpers import new_conv_id, utcnow
+from web.helpers import list_knowledge_files, new_conv_id, utcnow
 from web.models import Conversation, ConversationMessageEmbedding, Tag
 from web.stores.conversations import join
 
@@ -314,7 +314,7 @@ def test_a_private_conversation_is_favorited_only_by_whoever_can_read_it(client,
 # 8. Les fiches en cours d'édition
 
 
-@pytest.mark.parametrize("email, shown", [(OWNER, True), (MEMBER, True), (OTHER, False), (ADMIN, True)])
+@pytest.mark.parametrize("email, shown", [(OWNER, True), (MEMBER, True), (OTHER, False), (ADMIN, False)])
 def test_the_knowledge_page_marks_a_file_as_being_edited_only_for_who_reads_the_private_edit(client, email, shown):
     file_path = store_knowledge_file()
     conversation(conv_type="knowledge", file_path=file_path)
@@ -324,7 +324,7 @@ def test_the_knowledge_page_marks_a_file_as_being_edited_only_for_who_reads_the_
 
 def store_knowledge_file() -> str:
     """Le chemin d'une fiche que la page des connaissances liste."""
-    return next(f["path"] for files in __import__("web.helpers").helpers.list_knowledge_files().values() for f in files)
+    return next(f["path"] for files in list_knowledge_files().values() for f in files)
 
 
 @pytest.mark.parametrize("email", PEOPLE)
@@ -368,12 +368,12 @@ def tracking():
         conn.execute(tag_suggestions.tag_suggestions.delete())
 
 
-def failure(conv_id: str) -> tuple[str, str]:
+def failure(conv_id: str) -> tuple[str, str, str | None]:
+    """Ce que le suivi des échecs garde d'une conversation : son titre, l'extrait, sa propriétaire."""
     table = failure_detection.conversation_failures
+    kept = select(table.c.title, table.c.snippet, table.c.user_id).where(table.c.conversation_id == conv_id)
     with get_engine().begin() as conn:
-        return tuple(
-            conn.execute(select(table.c.title, table.c.snippet).where(table.c.conversation_id == conv_id)).one()
-        )
+        return tuple(conn.execute(kept).one())
 
 
 def record_failure(conv_id: str) -> None:
@@ -405,12 +405,12 @@ def suggest(conv_id: str) -> None:
 @pytest.mark.parametrize(
     "level, stored",
     [
-        (access.RESTRICTED, (failure_detection.PRIVATE_TITLE, "")),
-        (access.SHARED, (TITLE, "désolé pour les pangolins")),
-        (access.OPEN, (TITLE, "désolé pour les pangolins")),
+        (access.RESTRICTED, (access.PRIVATE_TITLE, "", None)),
+        (access.SHARED, (TITLE, "désolé pour les pangolins", OWNER)),
+        (access.OPEN, (TITLE, "désolé pour les pangolins", OWNER)),
     ],
 )
-def test_a_failure_is_recorded_without_title_or_excerpt_of_a_private_conversation(level, stored):
+def test_a_failure_is_recorded_without_title_excerpt_or_owner_of_a_private_conversation(level, stored):
     conv_id = conversation(level)
 
     record_failure(conv_id)
@@ -426,8 +426,8 @@ def test_hiding_blanks_the_failures_already_recorded_of_one_conversation_only():
 
     failure_detection.hide(hidden)
 
-    assert failure(hidden) == (failure_detection.PRIVATE_TITLE, "")
-    assert failure(kept) == (TITLE, "désolé pour les pangolins")
+    assert failure(hidden) == (access.PRIVATE_TITLE, "", None)
+    assert failure(kept) == (TITLE, "désolé pour les pangolins", OWNER)
 
 
 @pytest.mark.usefixtures("tracking")
@@ -440,9 +440,9 @@ def test_making_a_conversation_private_forgets_what_tracking_tables_kept_of_it(l
 
     assert sharing.set_access(conv_id, OWNER, level)
 
-    assert (failure(conv_id) == (failure_detection.PRIVATE_TITLE, "")) is forgotten
+    assert (failure(conv_id) == (access.PRIVATE_TITLE, "", None)) is forgotten
     assert (suggestions(conv_id) == []) is forgotten
-    assert failure(other) == (TITLE, "désolé pour les pangolins")
+    assert failure(other) == (TITLE, "désolé pour les pangolins", OWNER)
     assert len(suggestions(other)) == 1
 
 
@@ -629,6 +629,14 @@ def test_a_page_refused_to_a_reader_does_not_offer_to_ask_for_access(client):
 
 
 # 15. Un admin dans la conversation privée d'une autre personne
+
+
+def test_an_admin_offered_to_relaunch_the_stuck_private_conversation_of_another_is_told_in_what_capacity(client):
+    text = page(client, f"/c/{conversation()}", ADMIN)
+
+    assert 'id="relaunchBtn"' in text
+    assert "Lecture en tant qu'admin." in text
+    assert 'id="chatInput"' not in text
 
 
 def test_an_admin_reads_the_private_conversation_of_another_and_is_told_in_what_capacity(client):

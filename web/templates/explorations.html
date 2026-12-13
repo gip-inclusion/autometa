@@ -271,7 +271,7 @@
         <button type="button" class="btn btn-primary btn-sm" id="relaunchBtn">
           <i class="ri-restart-line"></i> Relancer
         </button>
-        <span class="text-muted">La dernière réponse n'a pas abouti</span>
+        <span class="text-muted">La dernière réponse n'a pas abouti{% if current_conv.access == "restricted" %} · Lecture en tant qu'admin.{% endif %}</span>
         {% include "_flag_button.html" %}
       </div>
       {% else %}
