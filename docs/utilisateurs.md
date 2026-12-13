@@ -59,10 +59,12 @@ ne le propose pas : les listes ne la suivent pas encore.
 
 On devient membre de trois façons :
 
-- la propriétaire ajoute une personne connue de `users`, par le champ du panneau ;
+- la propriétaire ajoute une personne connue de `users`, par le champ du panneau (la route refuse un formulaire venu d'un
+  autre site) ;
 - la propriétaire écrit `@` suivi du prénom d'une personne dans un message : la personne devient membre à l'envoi, et
   une ligne propose d'annuler. Le prénom désigne une personne quand elle est seule à le porter ; sinon c'est la
-  partie locale de son adresse. La mention d'une autre personne que la propriétaire n'ajoute personne ;
+  partie locale de son adresse ; si ce mot-là est pris aussi, la personne s'ajoute par le champ. La mention d'une
+  autre personne que la propriétaire n'ajoute personne ;
 - on écrit dans la conversation, ce qui suppose qu'elle soit ouverte, depuis le site ou depuis son fil Slack.
 
 Un membre écrit quel que soit le réglage : refermer une conversation ouverte ne retire l'écriture à aucune personne
