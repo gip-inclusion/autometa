@@ -1,6 +1,6 @@
 """Recherche de passages et relecture dans les messages des conversations."""
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, select, text
 
 from web.db import get_db
 from web.models import Conversation as ConvModel
@@ -8,12 +8,13 @@ from web.models import Message as MsgModel
 
 # Why: sans index plein texte sur `messages`, les vecteurs se calculent à la demande, sur les seuls messages d'une
 # personne. Le classement est BM25 (k1 = 1,2 ; b = 0,75) sur ses messages ; l'âge retire ensuite jusqu'à la moitié du
-# score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace.
+# score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace. La taille
+# d'un message y est son nombre de lexèmes distincts (`length(tsvector)`), pas son nombre de mots.
 RANKED_PASSAGES = text("""
     with docs as materialized (
         select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french', m.content) as tsv
         from messages m join conversations c on c.id = m.conversation_id
-        where c.user_id = :user_id and (c.conv_type = 'exploration' or c.conv_type is null)
+        where c.user_id = :user_id and c.conv_type = 'exploration'
           and c.id is distinct from :exclude_id and m.type = any(:types)
     ),
     terms as (
@@ -113,7 +114,7 @@ class HistoryMixin:
             select(ConvModel.created_at, ConvModel.id, ConvModel.title)
             .where(
                 ConvModel.user_id == user_id,
-                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+                ConvModel.conv_type == "exploration",
                 ConvModel.created_at < opened,
             )
             .order_by(ConvModel.created_at.desc())

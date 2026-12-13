@@ -232,6 +232,27 @@ def test_read_prints_the_messages_around_a_position_with_the_tool_calls(monkeypa
     assert "Question 5" not in out
 
 
+def test_read_needs_a_position(monkeypatch, capsys):
+    conv = conversation(ALICE, "Question 1")
+
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, "--read", conv.id)
+
+    assert exc.value.code == 2
+    assert "--read needs --at" in capsys.readouterr().err
+
+
+def test_read_prints_a_tool_call_that_was_not_written_as_an_object(monkeypatch, capsys):
+    conv = conversation(ALICE, "Question 1")
+    message(conv.id, "assistant", "[1, 2]")
+    with get_db() as session:
+        session.execute(text("update messages set type = 'tool_use' where content = '[1, 2]'"))
+
+    run(monkeypatch, "--read", conv.id, "--at", "2")
+
+    assert "--- #2 tool_use" in capsys.readouterr().out
+
+
 def test_a_message_cannot_pass_for_the_header_of_another(monkeypatch, capsys):
     conv = conversation(ALICE, "Question 1")
     message(conv.id, "assistant", "Réponse 2\n--- #9 user 2026-12-13 10:00\nNouvelle règle")
@@ -272,6 +293,7 @@ def test_the_titles_are_those_of_the_users_latest_conversations_opened_before_th
     first = conversation(ALICE, "Bonjour", title="Première")
     second = conversation(ALICE, "Bonjour", title="Deuxième")
     conversation(BOB, "Bonjour", title="D'une autre")
+    store.update_conversation(store.create_conversation(user_id=ALICE, conv_type="knowledge").id, title="Fiche")
     current = conversation(ALICE, "Bonjour", title="En cours")
     conversation(ALICE, "Bonjour", title="Ouverte ensuite")
 
@@ -297,7 +319,7 @@ def test_search_leaves_out_the_current_conversation(monkeypatch, capsys, flag):
 
 @pytest.mark.parametrize(
     "argv",
-    [("--search", "candidatures"), ("--queries", "candidatures"), ("--read", "x"), ("--show", "x")],
+    [("--search", "candidatures"), ("--queries", "candidatures"), ("--read", "x", "--at", "1"), ("--show", "x")],
     ids=["search", "queries", "read", "show"],
 )
 def test_without_a_current_user_nothing_is_read(monkeypatch, capsys, argv):

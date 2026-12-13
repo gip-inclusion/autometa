@@ -38,7 +38,7 @@ def print_messages(messages) -> None:
         if message.type == "tool_use":
             try:
                 content = json.dumps(json.loads(content).get("input"), ensure_ascii=False)
-            except ValueError:
+            except ValueError, AttributeError:
                 content = content[:6000]
         elif message.type == "tool_result":
             content = content[:1500]
@@ -96,7 +96,7 @@ def main() -> None:
     action.add_argument("--queries", metavar="TEXT", help="Past tool calls (SQL, API calls, files read), with outcome")
     action.add_argument("--read", metavar="LINK", help="Read the messages around a position (with --at)")
     action.add_argument("--show", metavar="LINK", help="Print the exchanges of a whole conversation")
-    parser.add_argument("--at", type=int, default=1, help="Message position given by --search or --queries")
+    parser.add_argument("--at", type=int, help="Message position given by --search or --queries")
     parser.add_argument("--span", type=int, default=4, help="Messages read before and after --at")
     args = parser.parse_args()
     text = args.search if args.search is not None else args.queries
@@ -121,6 +121,8 @@ def main() -> None:
             )
             sys.exit(1)
     elif args.read:
+        if args.at is None:
+            parser.error("--read needs --at, the position given by --search or --queries")
         conversation = cited_conversation(args.read)
         first, last = max(args.at - args.span, 1), args.at + args.span
         # Why: les appels d'outils et leurs sorties ne se relisent que dans ses propres conversations ; d'une
