@@ -29,7 +29,7 @@ def flagged(session, entries: list[dict], flag: str) -> set[str]:
 def import_criteria(session, folder: Path) -> int:
     """The shared grid, then the local criteria that amend it."""
     entries = [c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])]
-    personal = flagged(session, entries, "personal_data")
+    personal, about = flagged(session, entries, "personal_data"), flagged(session, entries, "about_content")
     criteria = {c["code"]: c for c in entries}
     for criterion in map(Criterion.model_validate, criteria.values()):
         session.merge(
@@ -42,7 +42,7 @@ def import_criteria(session, folder: Path) -> int:
                 pattern=criterion.pattern,
                 status=CRITERION_STATUS[criterion.status],
                 personal_data=criterion.code in personal,
-                about_content=criterion.about_content,
+                about_content=criterion.code in about,
                 added_at=criterion.added_at,
                 added_by=criterion.added_by,
             )

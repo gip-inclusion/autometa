@@ -118,21 +118,20 @@ def test_a_criterion_comes_in_with_its_flags(tmp_path, flag):
         assert {c.code: getattr(c, flag) for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
 
 
-def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path):
+@pytest.mark.parametrize("flag", ["personal_data", "about_content"])
+def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, flag):
     folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35"), criterion("G37")])
-    (folder / "grille.json").write_text(json.dumps([criterion("G35", personal_data=True)]))
+    (folder / "grille.json").write_text(json.dumps([criterion("G35", **{flag: True})]))
     with get_db() as session:
         session.add(
-            AuditCriterion(
-                code="G37", family="G", definition="d", detection="lecture", status="active", personal_data=True
-            )
+            AuditCriterion(code="G37", family="G", definition="d", detection="lecture", status="active", **{flag: True})
         )
 
     for _ in range(2):
         import_folder(folder)
 
     with get_db() as session:
-        assert {c.code: c.personal_data for c in session.scalars(select(AuditCriterion))} == {
+        assert {c.code: getattr(c, flag) for c in session.scalars(select(AuditCriterion))} == {
             "A2": False,
             "G35": True,
             "G37": True,
