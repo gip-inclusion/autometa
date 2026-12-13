@@ -53,7 +53,9 @@ class Policy:
     auditors_at_once: int = 2
     attempts_per_batch: int = 2
     # Why: a conversation that always defeats the auditor must not stop the audit; it is named as unaudited instead.
-    nights_per_batch: int = 3
+    nights_per_batch: int = 2
+    # Why: a run killed from outside writes nothing about its batches; it is given up after as many nights.
+    nights_per_run: int = 2
     auditor_minutes: int = 40
     verifier_minutes: int = 20
     # Why: inserts commit out of order; a few minutes let the ones in progress land below the watermark.
@@ -388,6 +390,25 @@ def close(run_id: int) -> AuditRun:
         return run
 
 
+def resume(run: AuditRun, policy: Policy) -> AuditRun:
+    """Says in the channel that a run is taken up again; past the nights allowed, its batches left are given up."""
+    alerts.notify_alert_channel(
+        f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run.id}, il est repris."
+    )
+    with get_db() as session:
+        stored = session.get(AuditRun, run.id, with_for_update=True)
+        stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
+        if stored.stats["resumes"] < policy.nights_per_run:
+            session.flush()
+            session.expunge(stored)
+            return stored
+        given_up = left(stored)
+        stored.batches = [{**b, "status": "abandoned"} if b in given_up else b for b in stored.batches]
+    run = close(run.id)
+    announce(run, policy)
+    return run
+
+
 def announce(run: AuditRun, policy: Policy) -> None:
     """One message of counts in the alert channel, with the link to the page; no finding content."""
     stats = run.stats
@@ -419,7 +440,9 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
     read = reader(policy)
     resumed = unfinished_run(policy)
     if resumed is not None:
-        resumed = audit_window(read, resumed, policy)
+        resumed = resume(resumed, policy)
+        if resumed.status != "closed":
+            resumed = audit_window(read, resumed, policy)
         if resumed.status != "closed":
             return resumed
     run = open_run(read, policy, after, last)
@@ -443,6 +466,7 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
                 stored = session.get(AuditRun, run.id)
                 stored.batches, stored.status = batches, "running"
                 stored.stats = {
+                    **stored.stats,
                     "conversations": len(index),
                     "messages": len(dates),
                     "policy": asdict(policy),
