@@ -41,10 +41,7 @@ def draft(code: str) -> dict:
             "## Incidents",
             "",
             *(
-                # Why: the description of a personal-data finding tends to quote the data; the ticket names its kind only.
-                f"- {f.severity} {f.criterion} : "
-                f"{definitions.get(f.criterion, f.criterion) if f.criterion in audit.PERSONAL_DATA_CRITERIA else f.description[:300]}"
-                f" ({config.PROD_URL}/c/{f.conversation_id})"
+                f"- {f.severity} {f.criterion} : {audit.shareable(f, definitions)[:300]} ({config.PROD_URL}/c/{f.conversation_id})"
                 for f in ranked[:LISTED]
             ),
         ]
