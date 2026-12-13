@@ -45,7 +45,7 @@ def directory(session) -> list[dict]:
     return people
 
 
-def search(query: str, asker: str, limit: int = 20) -> list[dict]:
+def search(query: str, asker: str) -> list[dict]:
     """Les personnes connues dont le nom ou l'adresse porte chaque mot de `query` en début de mot ; jamais qui cherche."""
     wanted = key(query).split()
     if not wanted:
@@ -58,7 +58,7 @@ def search(query: str, asker: str, limit: int = 20) -> list[dict]:
         if p["email"] != asker.lower()
         and all(any(word.startswith(w) for word in [*key(p["name"]).split(), key(p["email"])]) for w in wanted)
     ]
-    return found[:limit]
+    return found[:20]
 
 
 def judged(session, conv_id: str, action: str, actor: str | None) -> Conversation | None:
