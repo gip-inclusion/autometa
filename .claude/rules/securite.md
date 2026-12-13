@@ -27,7 +27,9 @@ committé.
 donc dans le job Security de chaque PR — il n'existe pas de job nightly `Dependencies`. Le
 vendoring manuel demande une justification écrite.
 
-**Moindre privilège sur les routes** : une route FastAPI naît sans protection, l'autorisation s'écrit
-route par route. `scripts/check_route_auth.py` refuse toute route neuve absente de la baseline gelée
+**Moindre privilège sur les routes** : en mode `AUTH_MODE=app`, une route naît fermée à qui n'a pas de
+session et ne s'ouvre que marquée `@identity.public`, ce que `tests/test_login.py` inventorie
+(`docs/authentification.md`). Derrière oauth2-proxy, une route FastAPI naît sans protection, l'autorisation
+s'écrit route par route. `scripts/check_route_auth.py` refuse toute route neuve absente de la baseline gelée
 dans `gates.toml`, et refuse aussi une entrée devenue inutile — la baseline se résorbe, elle ne
 s'étend pas.
