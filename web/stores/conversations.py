@@ -355,6 +355,8 @@ class ConversationsMixin:
                 file_path=source.file_path,
                 status="active",
                 forked_from=source_conv_id,
+                # Why: la table d'accès refuse de dupliquer une conversation privée ; si elle le permet un jour, ou si
+                # l'on passe à côté d'elle, la copie ne devient pas lisible de tous pour autant.
                 access=access.RESTRICTED if source.access == access.RESTRICTED else access.SHARED,
                 created_at=now,
                 updated_at=now,

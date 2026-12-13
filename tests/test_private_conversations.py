@@ -562,14 +562,19 @@ def test_the_agent_does_not_reread_a_private_conversation_where_others_would_rea
 
 
 def test_the_periodic_tagger_writes_nothing_of_a_conversation_gone_private_while_it_worked(mocker):
-    conv_id = conversation(access.SHARED)
-    mocker.patch.object(
-        tag_suggestions, "suggest_for", side_effect=lambda *_: sharing.set_access(conv_id, OWNER, "restricted") and []
-    )
+    conv_id, other = conversation(access.SHARED), tagged(conversation(access.SHARED), "zibeline")
+
+    def suggested_while_it_goes_private(subject, *_):
+        if subject.object_id == conv_id:
+            sharing.set_access(conv_id, OWNER, access.RESTRICTED)
+        return ["zibeline"]
+
+    mocker.patch.object(tag_suggestions, "suggest_for", side_effect=suggested_while_it_goes_private)
 
     tag_suggestions.run("conversation", apply=False)
 
     assert suggestions(conv_id) == []
+    assert len(suggestions(other)) == 1
 
 
 def test_a_job_output_writes_nothing_back_of_a_conversation_gone_private_since_its_export():

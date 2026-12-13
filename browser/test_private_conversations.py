@@ -70,6 +70,22 @@ def test_going_private_while_someone_watches_replaces_their_page_with_the_refusa
     expect(member.locator("#chatInput")).to_be_visible()
 
 
+def test_a_page_at_rest_gives_way_to_the_refusal_when_its_conversation_goes_private(
+    conversation: str, page: Page, page_as: Callable[[str], Page], known_person: Callable[..., Person]
+):
+    watcher = page_as(known_person().email)
+    open_conversation(watcher, conversation)
+    expect(watcher.locator(".event-final-answer")).to_contain_text("Réponse factice : Première question")
+    open_conversation(page, conversation)
+    open_panel(page)
+
+    make_private(page)
+
+    # Why: une page au repos demande toutes les cinq secondes si un tour a commencé ; refusée, elle se recharge.
+    expect(watcher.locator("main")).to_contain_text(REFUSED, timeout=15000)
+    expect(watcher.locator("body")).not_to_contain_text("Réponse factice")
+
+
 def test_a_link_followed_to_a_conversation_gone_private_lands_on_the_refusal(
     conversation: str, page: Page, page_as: Callable[[str], Page], known_person: Callable[..., Person]
 ):
