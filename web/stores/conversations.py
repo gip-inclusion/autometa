@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 # Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
+# Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
+FROM_CHANNEL = "slack-channel"
 
 
 def insert_conversation(session, model: ConvModel) -> str:
@@ -540,15 +542,18 @@ class ConversationsMixin:
             return self.slack_conversation(channel, thread_ts), False
 
     def invite_at_creation(self, conv_id: str, emails: list[str], added_by: str) -> None:
-        """Fait membres d'une conversation qui vient de naître ceux qui y assistent déjà, sans une ligne du fil chacun."""
+        """Fait membres d'une conversation qui vient de naître ceux qui y assistent déjà, sous une seule ligne du fil."""
         with get_db() as session:
             conv = lock_conversation(session, conv_id)
-            for email in dict.fromkeys(e.lower() for e in emails):
-                if not access.is_member(conv, email):
-                    # Why: ajoutés à l'instant de la création, c'est à cela que le panneau de partage les reconnaît.
-                    conv.memberships.append(
-                        MemberModel(email=email, added_by=added_by.lower(), added_at=conv.created_at)
-                    )
+            invited = [e for e in dict.fromkeys(e.lower() for e in emails) if not access.is_member(conv, e)]
+            # Why: ajoutés à l'instant de la création, c'est à cela que le panneau de partage les reconnaît.
+            conv.memberships += [
+                MemberModel(email=email, added_by=added_by.lower(), added_at=conv.created_at) for email in invited
+            ]
+            if invited:
+                # Why: une seule ligne du fil pour tous, au lieu d'une par personne avant la première question.
+                line = {"type": "member_joined", "role": "member_joined", "content": FROM_CHANNEL}
+                session.add(MsgModel(conversation_id=conv.id, timestamp=conv.created_at, **line))
 
     def clear_slack_message(self, conv_id: str, message_ts: str) -> bool:
         """Oublie le message du bot à compléter si c'est encore celui-ci ; faux si un autre l'a remplacé."""

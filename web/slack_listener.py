@@ -98,7 +98,7 @@ def card(conv: Conversation, excerpt: list[dict] = ()) -> dict:
     }
 
 
-def cards(urls: list[str], replacing: bool = False) -> dict[str, dict]:
+def cards(urls: list[str]) -> dict[str, dict]:
     """La carte et l'objet éventuel de chaque adresse qui mène à une conversation ou un tableau de bord connus."""
     found = {}
     for url in urls:
@@ -110,11 +110,10 @@ def cards(urls: list[str], replacing: bool = False) -> dict[str, dict]:
         if not conv:
             continue
         if conv.access == access.RESTRICTED:
-            # Why: ceux qui voient un lien dans Slack ne sont pas les membres d'une conversation privée : son lien
-            # reste nu. Une carte posée avant qu'elle le devienne est vidée quand quelqu'un l'actualise.
-            if replacing:
-                private = {"type": "mrkdwn", "verbatim": True, "text": bold(access.PRIVATE_TITLE)}
-                found[url] = {"blocks": [{"type": "section", "text": private}], "entity": None}
+            # Why: ceux qui voient un lien dans Slack ne sont pas les membres d'une conversation privée : sa carte
+            # dit seulement qu'elle l'est. Celle posée avant qu'elle le devienne se réduit à cela quand on l'actualise.
+            private = {"type": "mrkdwn", "verbatim": True, "text": f":lock: *{access.PRIVATE_TITLE}*"}
+            found[url] = {"blocks": [{"type": "section", "text": private}], "entity": None}
             continue
         try:
             excerpt = slack_excerpts.excerpt(conv, message_id, anchor)
@@ -397,7 +396,7 @@ def handle(client: SocketModeClient, request: SocketModeRequest) -> None:
             present(client.web_client, event)
             return
         urls, target = found
-        unfurls = cards(urls, replacing=request.type == "interactive")
+        unfurls = cards(urls)
         if unfurls:
             post(client.web_client, target, unfurls)
     except SlackApiError as error:

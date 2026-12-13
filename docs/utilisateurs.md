@@ -79,7 +79,8 @@ Le réglage et les membres se changent aussi hors d'une requête, par les foncti
 (`set_access`, `add_member`, `remove_member`, `leave`, `members`) : chacune prend la conversation et l'adresse de qui
 agit, et juge elle-même sa ligne de la table.
 
-La copie d'une conversation `restricted` est `restricted` elle aussi ; toute autre copie prend le réglage par défaut.
+Une conversation `restricted` ne se duplique pas, par personne, pour l'instant ; toute autre copie prend le réglage
+par défaut.
 
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
 conversation d'un autre, n'en change ni le réglage ni les membres. Sa relance rejoue la dernière question au nom
@@ -110,8 +111,9 @@ Une conversation `restricted` (« Privé ») n'est lue que par ses membres. Rien
   seulement ; la propriétaire ajoute la personne par le panneau.
 - **Pendant un tour** : le flux s'arrête pour qui perd la lecture (la conversation devient privée, ou la personne
   en est retirée). Sa page reste telle quelle ; son geste suivant la recharge sur le refus.
-- **Hors du site** : un lien collé dans Slack reste nu, sans carte ni volet (une carte posée avant qu'elle
-  devienne privée y reste jusqu'à ce que quelqu'un l'actualise, comme les réponses déjà postées dans un fil) ; un signalement va au canal d'alerte
+- **Hors du site** : un lien collé dans Slack reçoit une carte d'une ligne, un cadenas et « Conversation privée »,
+  sans titre ni volet (une carte posée avant qu'elle devienne privée garde son extrait jusqu'à ce que quelqu'un
+  l'actualise, comme les réponses déjà postées dans un fil) ; un signalement va au canal d'alerte
   sans titre ni raison ; le suivi des échecs et les propositions de tags, que toute personne connectée lit par
   `/api/query`, n'en gardent ni titre ni extrait ; l'outil d'historique de l'agent ne la relit pas pour qui n'en est
   pas membre.
@@ -125,7 +127,8 @@ conversations, recherche comprise ; ailleurs (conversations similaires, outil d'
 verrait sans être admin.
 
 Dans Slack, une conversation demandée dans un canal privé naît privée, et ceux qui voient le canal à cet instant
-en deviennent membres ; qui rejoint le canal ensuite est ajouté à la main. Dans un message direct ou une
+en deviennent membres, sous une seule ligne du fil (« Les membres du canal Slack ont rejoint la conversation. ») ;
+qui rejoint le canal ensuite est ajouté à la main. Dans un message direct ou une
 conversation de groupe, elle naît privée pour la seule personne qui demande. Le fil d'un canal privé n'est jamais
 lu. Si la propriétaire rend privée une conversation née dans un canal public, ses réponses suivantes ne vont plus
 dans le fil : le message y renvoie à Autometa.

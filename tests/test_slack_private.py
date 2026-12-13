@@ -16,6 +16,7 @@ from web import access, config, sharing, slack_ask, slack_dashboards, slack_list
 from web.database import store
 from web.db import get_db
 from web.models import Conversation, ConversationMember, User
+from web.stores.conversations import FROM_CHANNEL as FROM_CHANNEL_LINE
 from web.stores.conversations import MEMBER_LINES
 
 LOUIS, NOA, ADMIN = "louis@ailleurs.example", "noa@inclusion.gouv.fr", "admin@inclusion.gouv.fr"
@@ -235,26 +236,20 @@ def shown_in_slack(mocker, level):
 
 @pytest.mark.parametrize("path", [f"/c/{SHORT}", f"/c/{SHORT}/412"], ids=["conversation", "permalink"])
 @pytest.mark.parametrize("work_objects", [False, True])
-def test_a_link_to_a_private_conversation_stays_bare_in_slack(mocker, path, work_objects):
+def test_a_link_to_a_private_conversation_gets_a_card_that_only_says_it_is_private(mocker, path, work_objects):
     shown_in_slack(mocker, access.RESTRICTED)
     mocker.patch.object(config, "SLACK_WORK_OBJECTS", work_objects)
+    url = BASE + path
 
-    assert slack_listener.cards([BASE + path]) == {}
-
-
-def test_refreshing_a_card_posted_before_the_conversation_became_private_empties_it(mocker):
-    shown_in_slack(mocker, access.RESTRICTED)
-    url = f"{BASE}/c/{SHORT}"
-
-    found = slack_listener.cards([url], replacing=True)
+    found = slack_listener.cards([url])
 
     said = json.dumps(found[url]["blocks"], ensure_ascii=False)
     assert found[url]["entity"] is None
-    assert len(found[url]["blocks"]) == 1 and "Conversation privée" in said
-    assert not [word for word in ("Candidatures", "amille", "2026", "nov.") if word in said]
+    assert len(found[url]["blocks"]) == 1 and ":lock: *Conversation privée*" in said
+    assert not [word for word in ("Candidatures", "amille", "2026", "nov.", "Actualiser") if word in said]
 
 
-def test_slack_is_given_nothing_for_a_private_link_and_an_emptied_card_when_one_is_refreshed(mocker, monkeypatch):
+def test_slack_is_given_the_same_private_card_for_a_pasted_link_and_for_a_refreshed_one(mocker, monkeypatch):
     shown_in_slack(mocker, access.RESTRICTED)
     monkeypatch.setattr(slack_listener, "allowed", lambda web, request: True)
     monkeypatch.setattr(slack_listener, "refreshed", {})
@@ -262,21 +257,19 @@ def test_slack_is_given_nothing_for_a_private_link_and_an_emptied_card_when_one_
     client = mocker.MagicMock()
 
     slack_listener.handle(client, link_shared([url]))
-
-    client.web_client.chat_unfurl.assert_not_called()
-
     slack_listener.handle(client, refresh_click(url))
 
-    said = json.dumps(client.web_client.chat_unfurl.call_args.kwargs["unfurls"][url], ensure_ascii=False)
-    assert "Conversation privée" in said and "Candidatures" not in said
+    pasted, refreshed = (call.kwargs["unfurls"][url] for call in client.web_client.chat_unfurl.call_args_list)
+    assert pasted == refreshed
+    assert "Conversation privée" in json.dumps(pasted, ensure_ascii=False)
+    assert "Candidatures" not in json.dumps(pasted, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("replacing", [False, True])
-def test_a_link_to_a_shared_conversation_keeps_its_card(mocker, replacing):
+def test_a_link_to_a_shared_conversation_keeps_its_card(mocker):
     shown_in_slack(mocker, access.SHARED)
     url = f"{BASE}/c/{SHORT}"
 
-    assert "Candidatures par région" in json.dumps(slack_listener.cards([url], replacing)[url], ensure_ascii=False)
+    assert "Candidatures par région" in json.dumps(slack_listener.cards([url])[url], ensure_ascii=False)
 
 
 @pytest.mark.parametrize(("level", "panes"), [(access.RESTRICTED, 0), (access.SHARED, 2)])
@@ -309,7 +302,7 @@ def real_store(mocker, app):
 
 
 @pytest.mark.integration
-def test_members_taken_from_the_channel_are_there_from_the_creation_without_a_line_in_the_thread(
+def test_members_taken_from_the_channel_are_there_from_the_creation_under_one_line_of_the_thread(
     mocker, real_store, client
 ):
     web = slack(mocker, info=PRIVATE)
@@ -340,7 +333,8 @@ def test_members_taken_from_the_channel_are_there_from_the_creation_without_a_li
     ]
     assert known == {OWNER: "U1", LOUIS: "U2", NOA: "U5", ADMIN: "U6", "zoe@example.org": None}
     assert came == {OWNER, "zoe@example.org"}
-    assert [m.type for m in conv.messages if m.type in MEMBER_LINES] == ["member_joined"]
+    lines = [m.content for m in conv.messages if m.type in MEMBER_LINES]
+    assert lines == [FROM_CHANNEL_LINE, "zoe@example.org"]
     assert {person["email"]: person["from_channel"] for person in sharing.members(conv_id, OWNER)} == {
         OWNER: False,
         ADMIN: True,
@@ -348,6 +342,17 @@ def test_members_taken_from_the_channel_are_there_from_the_creation_without_a_li
         NOA: True,
         "zoe@example.org": False,
     }
+
+
+@pytest.mark.integration
+def test_the_thread_says_in_one_line_that_the_members_of_the_channel_joined(real_store, client):
+    conv_id, _ = real_store.slack_thread_conversation("G0PRIVATE", "1700000000.000100", OWNER, private=True)
+    real_store.invite_at_creation(conv_id, [NOA, LOUIS], OWNER)
+
+    page = client.get(f"/c/{conv_id}", headers=signed_in(OWNER)["headers"] | {"Accept": "text/html"})
+
+    assert page.text.count("Les membres du canal Slack ont rejoint la conversation.") == 1
+    assert "a rejoint la conversation." not in page.text
 
 
 @pytest.mark.integration
