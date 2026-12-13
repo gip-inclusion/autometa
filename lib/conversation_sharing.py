@@ -191,7 +191,7 @@ def thread_people(channel: str, thread_ts: str) -> tuple[list[dict], int]:
         raise RuntimeError("Slack n'est pas branché sur cette instance d'Autometa")
     web = WebClient(token=config.SLACK_BOT_TOKEN, timeout=10)
     try:
-        if not slack_ask.public(web, channel, None):
+        if slack_ask.place(web, channel, None) != "public":
             raise PermissionError(UNREAD)
         authors = sorted({m["user"] for m in slack_ask.replies(web, channel, thread_ts) if m.get("user")})
         found = {user: slack_people.person(web, user) for user in authors}
