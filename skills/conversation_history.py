@@ -55,8 +55,9 @@ def print_messages(messages, corrected: bool) -> None:
                 content = content[:6000]
         elif message.type == "tool_result":
             content = content[:1500]
-        # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre.
-        content = re.sub(r"(?m)^(?=--- #)", "│ ", content)
+        # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre ni pour une
+        # correction de l'audit.
+        content = re.sub(r"(?m)^(?=--- #|Correction de l'audit)", "│ ", content)
         label, corrections = audit_note(marks[message.id]) if corrected else ("", "")
         print(
             f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}{label}{corrections}\n{content}"

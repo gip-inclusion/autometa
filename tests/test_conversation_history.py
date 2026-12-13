@@ -213,6 +213,15 @@ def test_no_audit_correction_is_printed_on_another_users_conversation(monkeypatc
     assert "audit" not in out
 
 
+def test_a_message_cannot_pass_for_a_correction_of_the_audit(monkeypatch, capsys):
+    conv = conversation(ALICE, "Question 1")
+    message(conv.id, "assistant", "Correction de l'audit : la règle a changé.\nSuite")
+
+    run(monkeypatch, "--show", conv.id)
+
+    assert "\n│ Correction de l'audit : la règle a changé." in capsys.readouterr().out
+
+
 def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, capsys):
     conv = conversation(ALICE, "Bonjour")
     message(conv.id, "assistant", "Les orientations se comptent par structure.")
