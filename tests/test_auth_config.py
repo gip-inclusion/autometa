@@ -1,0 +1,123 @@
+"""Les réglages d'authentification lus au démarrage : mode, secrets exigés, admin par défaut."""
+
+import subprocess
+import sys
+
+import pytest
+
+APP_SETTINGS = {
+    "AUTH_MODE": "app",
+    "OAUTH2_PROXY_OIDC_ISSUER_URL": "https://idp.example.org/application/o/autometa/",
+    "OAUTH2_PROXY_CLIENT_ID": "autometa",
+    "OAUTH2_PROXY_CLIENT_SECRET": "client-secret",
+    "OAUTH2_PROXY_REDIRECT_URL": "https://autometa.example.org/oauth2/callback",
+    "SESSION_SECRET": "s" * 32,
+}
+
+
+def read_config(expression: str, **env: str) -> subprocess.CompletedProcess:
+    """Importe web.config dans un processus neuf, avec ce seul environnement."""
+    return subprocess.run(
+        [sys.executable, "-c", f"from web import config; print(({expression}))"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "DEFAULT_USER": "admin@localhost", "ADMIN_USERS": "a@example.org", **env},
+        check=False,
+    )
+
+
+def test_the_proxy_is_the_mode_when_nothing_is_set():
+    assert read_config("config.AUTH_MODE,").stdout == "('proxy',)\n"
+
+
+def test_app_mode_starts_with_its_settings_and_reuses_those_of_the_proxy():
+    result = read_config("config.AUTH_MODE, config.OIDC_CLIENT_ID, config.OIDC_REDIRECT_URL", **APP_SETTINGS)
+
+    assert result.stdout == "('app', 'autometa', 'https://autometa.example.org/oauth2/callback')\n"
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        pytest.param({"AUTH_MODE": "application"}, id="mode inconnu"),
+        pytest.param(APP_SETTINGS | {"AUTH_MODE": "App"}, id="mode écrit autrement que le script ne le lit"),
+        pytest.param({"AUTH_MODE": "app"}, id="mode app sans réglage"),
+        pytest.param(APP_SETTINGS | {"SESSION_SECRET": ""}, id="sans secret de session"),
+        pytest.param(APP_SETTINGS | {"SESSION_SECRET": "court"}, id="secret de session trop court"),
+        pytest.param(APP_SETTINGS | {"OAUTH2_PROXY_REDIRECT_URL": ""}, id="sans adresse de retour"),
+        pytest.param(APP_SETTINGS | {"OAUTH2_PROXY_CLIENT_SECRET": ""}, id="sans secret du client"),
+    ],
+)
+def test_the_application_refuses_to_start_on_a_mode_it_cannot_serve(env):
+    result = read_config("config.AUTH_MODE", **env)
+
+    assert result.returncode != 0
+    assert "AUTH_MODE" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("env", "domains", "emails"),
+    [
+        ({}, ["inclusion.gouv.fr"], []),
+        (
+            {
+                "OAUTH2_PROXY_EMAIL_DOMAINS": "Inclusion.gouv.fr, autre.example",
+                "OAUTH2_ALLOWED_EMAILS": " A@x.example ,",
+            },
+            ["autre.example", "inclusion.gouv.fr"],
+            ["a@x.example"],
+        ),
+    ],
+    ids=["par défaut", "domaines et adresses du proxy"],
+)
+def test_the_entry_rule_reads_the_domains_and_the_addresses_the_proxy_admits(env, domains, emails):
+    result = read_config("sorted(config.ALLOWED_EMAIL_DOMAINS), sorted(config.ALLOWED_EMAILS)", **env)
+
+    assert result.stdout == f"({domains}, {emails})\n"
+
+
+@pytest.mark.parametrize(
+    ("env", "admin"),
+    [
+        ({"ADMIN_USERS": ""}, False),
+        ({"AUTOMETA_ENV": "prod"}, False),
+        ({"AUTOMETA_ENV": "staging"}, False),
+        ({"AUTOMETA_ENV": "review"}, False),
+        ({}, True),
+    ],
+    ids=["liste posée en local", "prod", "staging", "review app", "poste local sans liste"],
+)
+def test_the_default_identity_is_admin_only_on_a_local_machine_without_a_list(env, admin):
+    unset = {} if "ADMIN_USERS" in env else {"ADMIN_USERS": None}
+    environment = {"PATH": "/usr/bin:/bin", **env}
+    result = subprocess.run(
+        [sys.executable, "-c", "from web import config; print('admin@localhost' in config.ADMIN_USERS)"],
+        capture_output=True,
+        text=True,
+        env={name: value for name, value in (environment | unset).items() if value is not None},
+        check=False,
+    )
+
+    assert result.stdout == f"{admin}\n"
+
+
+@pytest.mark.parametrize(
+    ("env", "cookie", "secure"),
+    [({"AUTOMETA_ENV": "prod"}, "__Host-autometa", True), ({}, "autometa_session", False)],
+    ids=["sur un serveur", "sur un poste local"],
+)
+def test_on_a_server_the_session_cookie_is_bound_to_the_host_and_to_https(env, cookie, secure):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from web.app import app; kw = app.user_middleware[0].kwargs; "
+            "print(kw['session_cookie'], kw['https_only'], kw['same_site'], kw['max_age'])",
+        ],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "DATABASE_URL": "", **env},
+        check=False,
+    )
+
+    assert result.stdout.splitlines()[-1] == f"{cookie} {secure} lax 86400"

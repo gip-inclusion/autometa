@@ -9,18 +9,20 @@ from pathlib import PurePosixPath
 from threading import Event
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.middleware.sessions import SessionMiddleware
 
 from lib import failure_detection
 from lib.variants import KEY_RE, list_variants
 
-from . import config, csp, memory_introspect, slack_listener, sync_to_s3
+from . import config, csp, identity, memory_introspect, slack_listener, sync_to_s3
 from . import s3 as s3_module
 from .conversation_embeddings.query_embedding import prepare_embedding_model
-from .deps import templates
+from .deps import get_current_user, templates
 from .helpers import sanitize_for_log
 from .log import setup_logging
 from .otel import init_otel, instrument_app
@@ -105,8 +107,17 @@ async def lifespan(app: FastAPI):
 
 
 # Create FastAPI app
-app = FastAPI(lifespan=lifespan)
+# Why: FastAPI pose ses pages de documentation hors des dépendances de l'application ; elles sont
+# redéclarées plus bas comme des routes ordinaires, donc derrière la porte.
+app = FastAPI(
+    lifespan=lifespan,
+    dependencies=[Depends(identity.require_user)],
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 instrument_app(app)
+app.add_exception_handler(identity.LoginRequired, identity.refuse)
 
 app.middleware("http")(request_id_middleware)
 app.middleware("http")(csp.csp_middleware)
@@ -115,15 +126,40 @@ app.middleware("http")(csp.csp_middleware)
 @app.middleware("http")
 async def sentry_user_middleware(request: Request, call_next):
     """Attach the authenticated user to every Sentry event/transaction."""
-    email = request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER
-    set_user_context(email)
+    set_user_context(identity.email(request))
     return await call_next(request)
 
 
-app.mount("/static", StaticFiles(directory="web/static"), name="static")
+# Why: ajouté en dernier, donc le plus à l'extérieur : la session est lue avant tout ce qui en dépend.
+# Le préfixe __Host- interdit à un autre site du même domaine de poser ce cookie ; il exige https.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=config.SESSION_SECRET,
+    session_cookie="__Host-autometa" if config.ENV.is_server else "autometa_session",
+    max_age=config.SESSION_SECONDS,
+    same_site="lax",
+    https_only=config.ENV.is_server,
+)
+
+app.mount("/static", identity.SessionOnly(StaticFiles(directory="web/static")), name="static")
 
 if config.COMMON_DIR.exists():
-    app.mount("/common", StaticFiles(directory=str(config.COMMON_DIR)), name="common")
+    app.mount("/common", identity.SessionOnly(StaticFiles(directory=str(config.COMMON_DIR))), name="common")
+
+
+@app.get("/openapi.json", include_in_schema=False)
+def openapi_schema(user_email: str = Depends(get_current_user)):
+    return app.openapi()
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_ui(user_email: str = Depends(get_current_user)):
+    return get_swagger_ui_html(openapi_url="/openapi.json", title=app.title)
+
+
+@app.get("/redoc", include_in_schema=False)
+def redoc(user_email: str = Depends(get_current_user)):
+    return get_redoc_html(openapi_url="/openapi.json", title=app.title)
 
 
 _STATIC_ASSET_EXTS = frozenset({
@@ -215,6 +251,7 @@ from .routes import (  # noqa: E402
     html,
     jobs,
     knowledge,
+    login,
     query,
     reports,
     sources,
@@ -227,6 +264,7 @@ app.include_router(benchmark_router)
 app.include_router(query.router)
 app.include_router(csp.router)
 app.include_router(auth.router)
+app.include_router(login.router)
 app.include_router(knowledge.router)
 app.include_router(reports.api_router)
 app.include_router(conversations.router)

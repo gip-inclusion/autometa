@@ -1,6 +1,7 @@
 """Configuration for the Autometa web application."""
 
 import os
+import secrets
 from pathlib import Path
 
 import sentry_sdk
@@ -94,9 +95,55 @@ DEFAULT_USER = os.getenv("DEFAULT_USER", "admin@localhost")
 # Admin users who can see all conversations (comma-separated emails)
 ADMIN_USERS = [
     email.strip()
-    for email in os.getenv("ADMIN_USERS", "louisjean.teitelbaum@inclusion.gouv.fr,admin@localhost").split(",")
+    for email in os.getenv("ADMIN_USERS", "louisjean.teitelbaum@inclusion.gouv.fr").split(",")
     if email.strip()
 ]
+
+# Qui établit l'identité d'une requête : "proxy" (oauth2-proxy devant l'application, en-tête X-Forwarded-Email)
+# ou "app" (connexion OIDC par l'application, session). bin/with_review_app_auth.sh lit la même variable.
+# Why: lue telle quelle, comme par le script de démarrage : une casse ou un espace de trop arrête le démarrage.
+AUTH_MODE = os.getenv("AUTH_MODE") or "proxy"
+if AUTH_MODE not in ("proxy", "app"):
+    raise ValueError(f"AUTH_MODE vaut « {AUTH_MODE} » : seuls « proxy » et « app » sont admis.")
+
+# Why: les réglages de connexion sont ceux d'oauth2-proxy, sous leurs noms : passer d'un mode à l'autre
+# ne demande ni de les recopier ni de les tenir en double.
+OIDC_ISSUER_URL = os.getenv("OAUTH2_PROXY_OIDC_ISSUER_URL", "")
+OIDC_CLIENT_ID = os.getenv("OAUTH2_PROXY_CLIENT_ID", "")
+OIDC_CLIENT_SECRET = os.getenv("OAUTH2_PROXY_CLIENT_SECRET", "")
+# Why: derrière le routeur l'application se voit en http ; l'adresse de retour ne se déduit pas de la requête.
+OIDC_REDIRECT_URL = os.getenv("OAUTH2_PROXY_REDIRECT_URL", "")
+
+# La règle d'entrée : un domaine admis (égalité stricte, comme oauth2-proxy) ou une adresse de la liste.
+ALLOWED_EMAIL_DOMAINS = {
+    domain.strip().lower()
+    for domain in os.getenv("OAUTH2_PROXY_EMAIL_DOMAINS", "inclusion.gouv.fr").split(",")
+    if domain.strip()
+}
+ALLOWED_EMAILS = {email.strip().lower() for email in os.getenv("OAUTH2_ALLOWED_EMAILS", "").split(",") if email.strip()}
+
+# Signe le cookie de session. Why: propre à l'application, jamais le secret du cookie du proxy.
+SESSION_SECRET = os.getenv("SESSION_SECRET", "")
+# Why: un jour, sans prolongation : une personne retirée du fournisseur d'identité n'entre plus le lendemain
+# au plus tard. Chaque jour de plus repasse par lui.
+SESSION_SECONDS = int(os.getenv("SESSION_SECONDS") or 24 * 3600)
+if AUTH_MODE == "app":
+    absent = [
+        name
+        for name, value in {
+            "OAUTH2_PROXY_OIDC_ISSUER_URL": OIDC_ISSUER_URL,
+            "OAUTH2_PROXY_CLIENT_ID": OIDC_CLIENT_ID,
+            "OAUTH2_PROXY_CLIENT_SECRET": OIDC_CLIENT_SECRET,
+            "OAUTH2_PROXY_REDIRECT_URL": OIDC_REDIRECT_URL,
+        }.items()
+        if not value
+    ]
+    if absent or len(SESSION_SECRET) < 32:
+        raise ValueError(
+            f"AUTH_MODE=app demande {', '.join(absent) or 'ses réglages'} et un SESSION_SECRET d'au moins 32 caractères."
+        )
+# Why: hors du mode app personne n'ouvre de session ; un secret tiré au démarrage suffit à monter le middleware.
+SESSION_SECRET = SESSION_SECRET or secrets.token_urlsafe(32)
 
 # CORS allowed origins for /api/query (comma-separated URLs)
 CORS_ALLOWED_ORIGINS = {
@@ -174,6 +221,10 @@ if ENV.seeds_fixtures:
     # Why: la conversation d'administrateur du jeu de démonstration (lib/review_fixtures.py) appartient
     # à une adresse fictive, pour n'entrer dans l'historique d'aucun administrateur réel.
     ADMIN_USERS.append("admin.demo@example.org")
+
+if not ENV.is_server and "ADMIN_USERS" not in os.environ:
+    # Why: l'identité par défaut d'un poste local y est admin ; sur un serveur elle ne l'est jamais.
+    ADMIN_USERS.append("admin@localhost")
 
 # Claude Code OAuth token (injected by oauth-proxy or set manually)
 CLAUDE_CODE_OAUTH_TOKEN = os.getenv("CLAUDE_CODE_OAUTH_TOKEN")

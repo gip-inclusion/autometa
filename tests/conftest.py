@@ -147,6 +147,62 @@ def client(app):
     return TestClient(app)
 
 
+IDP_CLIENT_ID, IDP_CLIENT_SECRET = "autometa-test", "test-client-secret"
+IDP_REDIRECT = "http://testserver/oauth2/callback"
+IDP_PASSWORD = "mot-de-passe-de-test"
+# Dans l'ordre : du domaine, de la liste des adresses admises, hors des deux, d'un domaine qui ressemble.
+IDP_ACCOUNTS = {
+    "alice@inclusion.gouv.fr": (IDP_PASSWORD, "Alice Martin"),
+    "invitee@example.org": (IDP_PASSWORD, "Inès Vité"),
+    "mallory@example.org": (IDP_PASSWORD, "Mallory"),
+    "eve@inclusion.gouv.fr.example.org": (IDP_PASSWORD, "Eve"),
+}
+
+
+@pytest.fixture(scope="session")
+def idp():
+    """Le fournisseur local, servi en HTTP réel sur un port libre le temps de la session de tests."""
+    import threading
+    import time
+
+    import uvicorn
+
+    from tests.oidc_provider import provider_app
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    issuer = f"http://127.0.0.1:{port}"
+    provider = provider_app(issuer, IDP_CLIENT_ID, IDP_CLIENT_SECRET, IDP_REDIRECT, IDP_ACCOUNTS)
+    server = uvicorn.Server(uvicorn.Config(provider, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    yield provider, issuer
+    server.should_exit = True
+    thread.join()
+
+
+@pytest.fixture
+def app_mode(mocker, idp):
+    from web import config
+    from web.routes import login
+
+    provider, issuer = idp
+    provider.state.faults = {}
+    mocker.patch.object(config, "AUTH_MODE", "app")
+    mocker.patch.object(config, "OIDC_ISSUER_URL", issuer)
+    mocker.patch.object(config, "OIDC_CLIENT_ID", IDP_CLIENT_ID)
+    mocker.patch.object(config, "OIDC_CLIENT_SECRET", IDP_CLIENT_SECRET)
+    mocker.patch.object(config, "OIDC_REDIRECT_URL", IDP_REDIRECT)
+    mocker.patch.object(config, "ALLOWED_EMAIL_DOMAINS", {"inclusion.gouv.fr"})
+    mocker.patch.object(config, "ALLOWED_EMAILS", {"invitee@example.org"})
+    login.provider.cache_clear()
+    yield provider
+    login.provider.cache_clear()
+
+
 @pytest.fixture
 def silent_redis(mocker):
     """Redis qui accepte la connexion sans jamais répondre."""
