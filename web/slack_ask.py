@@ -34,6 +34,7 @@ from web.helpers import to_local
 from web.redis_conn import get_redis
 from web.routes.conversations import generate_conversation_tags, generate_conversation_title
 from web.runner import runner
+from web.stores.conversations import MEMBER_LINES
 from web.stores.records import Conversation
 
 logger = logging.getLogger(__name__)
@@ -203,8 +204,10 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     """La réponse finale du tour ouvert par cette question, en blocs que Slack ne lit pas ; ou qu'il n'a pas abouti."""
     turn = store.get_thread_messages(conv_id, question_id)
     later = [message_id for message_id, kind, _ in turn if kind == "user" and message_id > question_id]
-    # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent.
+    # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent ; la ligne
+    # de qui devient membre pendant qu'elle s'écrit non plus, et elle la couperait en deux.
     said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2] != complexity.ALERT_MESSAGE]
+    said = [m for m in said if m[1] not in MEMBER_LINES]
     last = next((m for m in reversed(said) if m[1] in ("assistant", "limit") and m[2].strip()), None)
     # Why: le serveur clôt un tour arrêté, en erreur ou hors budget par une note en italique, message à part ; une
     # limite d'usage par un avis. Le dernier message du tour dit donc s'il a abouti, quoi que l'agent ait écrit avant.
