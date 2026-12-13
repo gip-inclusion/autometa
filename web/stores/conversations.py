@@ -19,6 +19,7 @@ from web.models import PinnedItem as PinModel
 from web.models import Report as ReportModel
 from web.models import UploadedFile as FileModel
 from web.models import UsageEvent as UsageEventModel
+from web.models import User as UserModel
 from web.redaction import redact
 from web.stores.records import (
     Conversation,
@@ -861,6 +862,18 @@ class ConversationsMixin:
             content = case((unread, ""), else_=MsgModel.content)
             stmt = select(MsgModel.id, kind, content).where(MsgModel.conversation_id == conv_id, MsgModel.id >= since)
             return [tuple(row) for row in session.execute(stmt.order_by(MsgModel.timestamp, MsgModel.id))]
+
+    def get_thread_details(self, conv_id: str) -> dict[int, tuple[datetime, str | None, str | None]]:
+        """Pour chaque message que le fil montre : sa date, l'adresse de son auteur et le nom qu'on lui connaît."""
+        with get_db() as session:
+            kind = func.coalesce(MsgModel.type, MsgModel.role)
+            stmt = (
+                select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
+                .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
+                .where(MsgModel.conversation_id == conv_id)
+                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context")))
+            )
+            return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
 
     def get_message_kinds(self, conv_id: str) -> list[tuple[int, str]]:
         """Chaque message d'une conversation, dans l'ordre : son identifiant et son type."""

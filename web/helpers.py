@@ -31,6 +31,12 @@ def to_local(dt):
     return dt.astimezone(DISPLAY_TZ)
 
 
+def format_day(dt) -> str:
+    """Le jour d'une date, en toutes lettres : « lundi 14 décembre 2026 »."""
+    months = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
+    return f"{_DAY_NAMES[dt.weekday()]} {dt.day}{'er' if dt.day == 1 else ''} {months[dt.month - 1]} {dt.year}"
+
+
 def format_relative_date(dt):
     now = now_local()
     dt = to_local(dt)

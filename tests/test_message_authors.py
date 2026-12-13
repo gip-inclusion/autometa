@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text, update
 
+from web import users
 from web.database import store
 from web.db import get_db
 from web.models import Message, User
@@ -113,3 +114,25 @@ def test_the_backfill_gives_each_question_its_author_and_makes_a_person_of_each_
         seen = session.execute(select(User.first_seen_at, User.last_seen_at).where(User.email == alice.lower())).one()
     assert known == {alice.lower(), bob, chloe}
     assert seen.first_seen_at < seen.last_seen_at
+
+
+def test_the_thread_details_give_each_shown_message_its_time_its_author_and_their_name_once_known():
+    alice, bob = someone("alice"), someone("bob")
+    users.noted.clear()
+    users.seen(alice, "Alice Martin")
+    conv_id, _ = store.slack_thread_conversation("C0AUTHORS", f"{uuid.uuid4().int % 10**10}.000100", alice)
+    store.start_turn(conv_id, "d'Alice", alice)
+    store.add_message(conv_id, "tool_use", "{}")
+    store.add_message(conv_id, "assistant", "réponse")
+    store.end_turn(conv_id, False)
+    store.start_turn(conv_id, "de Bob", bob)
+    shown = [m for m in store.get_conversation(conv_id).messages if m.type != "tool_use"]
+
+    details = store.get_thread_details(conv_id)
+
+    assert list(details) == [m.id for m in shown]
+    assert [details[m.id] for m in shown] == [
+        (shown[0].created_at, alice, "Alice Martin"),
+        (shown[1].created_at, None, None),
+        (shown[2].created_at, bob, None),
+    ]
