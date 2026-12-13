@@ -327,7 +327,7 @@ def test_behind_the_proxy_identity_is_the_forwarded_header_and_no_cookie_is_set(
     assert identity.log_user(request_with({"X-Forwarded-User": "alice"})) == "alice"
 
 
-def test_behind_the_proxy_a_session_cookie_gives_no_identity(mocker, client):
+def test_behind_the_proxy_a_session_cookie_gives_no_identity(mocker, client, seen):
     mocker.patch.object(config, "AUTH_MODE", "app")
     cookie = signed_in_as(MEMBER)
     mocker.patch.object(config, "AUTH_MODE", "proxy")
@@ -335,4 +335,5 @@ def test_behind_the_proxy_a_session_cookie_gives_no_identity(mocker, client):
     request = Request({"type": "http", "headers": [], "session": {"user": {"email": MEMBER, "expires": 9e12}}})
 
     assert identity.email(request) == "admin@localhost"
-    assert client.get("/static/favicon.svg", headers=cookie).status_code == 200
+    assert client.get("/openapi.json", headers=cookie).status_code == 200
+    seen.assert_called_once_with("admin@localhost")
