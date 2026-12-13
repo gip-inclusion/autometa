@@ -42,6 +42,8 @@ def print_messages(messages) -> None:
                 content = content[:6000]
         elif message.type == "tool_result":
             content = content[:1500]
+        # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre.
+        content = re.sub(r"(?m)^(?=--- #)", "│ ", content)
         print(f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}\n{content}")
 
 
