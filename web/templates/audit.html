@@ -442,7 +442,7 @@ async function auditNotice(button) {
   const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
   send.onclick = () => {
     send.disabled = true;
-    auditAct(url, { text: text.value, corrections: Object.fromEntries(corrections.map(c => [c.id, c.field.value])) });
+    auditAct(url, { kind: draft.kind, text: text.value, corrections: Object.fromEntries(corrections.map(c => [c.id, c.field.value])) });
   };
   cancel.onclick = () => auditLoad(new URL(window.location.href));
   box.append(note, text, ...corrections.flatMap(c => [c.label, c.field]), send, cancel);

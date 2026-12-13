@@ -71,8 +71,8 @@ def notice(conversation_id: str) -> dict:
         }
 
 
-def send(conversation_id: str, text: str, corrections: dict[int, str], admin: str) -> dict:
-    """Takes the findings once, then tells the author; a refusal from Slack gives them back untold."""
+def send(conversation_id: str, seen: str, text: str, corrections: dict[int, str], admin: str) -> dict:
+    """Takes the findings the admin read once, then tells the author; a refusal from Slack gives them back untold."""
     with get_db() as session:
         findings = untold(session, conversation_id)
         if not findings:
@@ -82,6 +82,10 @@ def send(conversation_id: str, text: str, corrections: dict[int, str], admin: st
         conversation = session.get(Conversation, conversation_id)
         author = conversation.user_id if conversation else findings[0].author_email
         kind, channel = destination(conversation, author)
+        if kind != seen or set(corrections) != {f.id for f in findings}:
+            raise HTTPException(
+                status_code=409, detail="les incidents ou le destinataire ont changé : relire le message"
+            )
         thread = conversation.slack_thread_ts if kind == "thread" else None
         sent = AuditSend(
             conversation_id=conversation_id,

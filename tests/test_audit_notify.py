@@ -86,9 +86,10 @@ def make_finding(message_id: int, **changes) -> int:
 
 
 def drafted(page, text: str = "Message.", corrections: dict | None = None) -> dict:
-    """What the audit page sends back: the admin's wording, and the correction kept for each finding of the draft."""
+    """What the audit page sends back: the destination read, the admin's wording, the correction kept per finding."""
     draft = page("GET", URL).json()
-    return {"text": text, "corrections": {f["id"]: f["correction"] for f in draft["findings"]} | (corrections or {})}
+    kept = {f["id"]: f["correction"] for f in draft["findings"]} | (corrections or {})
+    return {"kind": draft["kind"], "text": text, "corrections": kept}
 
 
 def told() -> dict[int, bool]:
@@ -144,7 +145,9 @@ def test_the_draft_speaks_of_autometa_in_the_third_person_and_gathers_the_conver
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_only_an_admin_drafts_or_sends_and_sending_needs_the_page_itself(page, method):
     finding = make_finding(make_conversation())
-    options = {"json": {"text": "Message.", "corrections": {finding: "98."}}} if method == "POST" else {}
+    options = (
+        {"json": {"kind": "stamp", "text": "Message.", "corrections": {finding: "98."}}} if method == "POST" else {}
+    )
 
     assert page(method, URL, user="someone@example.org", **options).status_code == 404
     if method == "POST":
@@ -218,7 +221,8 @@ def test_two_admins_sending_at_once_tell_the_author_once(page, in_production, mo
     def read_while_another_admin_sends(session, conversation_id):
         findings = read(session, conversation_id)
         mocker.patch("web.audit_notify.untold", read)
-        audit_notify.send(conversation_id, "Autre message.", {f.id: "98." for f in findings}, "autre@example.org")
+        corrections = {f.id: "98." for f in findings}
+        audit_notify.send(conversation_id, "dm", "Autre message.", corrections, "autre@example.org")
         return findings
 
     mocker.patch("web.audit_notify.untold", side_effect=read_while_another_admin_sends)
@@ -226,6 +230,27 @@ def test_two_admins_sending_at_once_tell_the_author_once(page, in_production, mo
     assert page("POST", URL, json=body).status_code == 409
     assert post.call_count == 1
     assert sends() == [("dm", "sent", AUTHOR, "autre@example.org")]
+
+
+@pytest.mark.parametrize("change", ["finding", "destination"])
+def test_nothing_leaves_when_the_findings_or_the_destination_changed_since_the_admin_read_the_draft(
+    page, in_production, change
+):
+    _, post = in_production
+    message = make_conversation()
+    make_finding(message)
+    body = drafted(page)
+    if change == "finding":
+        make_finding(message, description="Relevé après le brouillon.")
+    else:
+        with get_db() as session:
+            conversation = session.get(Conversation, "abc12345")
+            conversation.slack_channel, conversation.slack_thread_ts = "C0CHANNEL1", "1790.0042"
+
+    assert page("POST", URL, json=body).status_code == 409
+    post.assert_not_called()
+    assert not any(told().values())
+    assert sends() == []
 
 
 @pytest.mark.parametrize("refusal", [None, httpx.ConnectError("no route")])

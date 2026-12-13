@@ -297,12 +297,13 @@ def draft_notice(conversation_id: str, user_email: str = Depends(get_current_use
 @router.post("/api/audit/conversations/{conversation_id}/notice", dependencies=[Depends(same_origin)])
 def send_notice(
     conversation_id: str,
+    kind: Literal["dm", "thread", "stamp"] = Body(),
     text: str = Body(min_length=1, max_length=6000),
     corrections: dict[int, Annotated[str, StringConstraints(min_length=1, max_length=2000)]] = Body(),
     user_email: str = Depends(get_current_user),
 ):
     admin_only(user_email)
-    return audit_notify.send(conversation_id, text, corrections, user_email)
+    return audit_notify.send(conversation_id, kind, text, corrections, user_email)
 
 
 def page(request: Request, user_email: str, context: dict):
