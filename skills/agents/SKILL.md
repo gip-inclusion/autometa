@@ -282,7 +282,8 @@ l'utilisateur. Une cible ne change que sur une demande de l'utilisateur lui-mêm
 
 Un envoi en échec garde son erreur (`show-delivery`) : `SLACK_BOT_TOKEN absent`, « invitez l'app
 Autometa dans le canal … », « … n'est ni une base ni une page partagée avec l'intégration Notion
-d'Autometa ». La transmettre à l'utilisateur, puis `approve-delivery` réessaie une fois corrigé.
+d'Autometa ». La transmettre à l'utilisateur ; une fois corrigé, montrer l'envoi à nouveau
+(`show-delivery`) et, si la personne accepte au tour suivant, `approve-delivery` le réessaie.
 
 Vers une destination en `grouping: digest`, chaque production passe ses sous-agents à
 part puis prend le statut `grouped` (ou `discarded`) ; Autometa livre ensuite **un** envoi par run
