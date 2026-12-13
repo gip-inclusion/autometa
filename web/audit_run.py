@@ -257,7 +257,8 @@ def audited(batch: dict, index: list[dict], work: Path, policy: Policy) -> audit
     members = [item for item in index if item["id"] in batch["conversations"]]
     (work / "lots" / batch["id"]).mkdir(parents=True, exist_ok=True)
     file = audit.write_batches(members, 1, work / "lots" / batch["id"])[0]["file"]
-    prompt = f"{prompts.text('audit_auditor')}\n\nTon lot : `{Path(file).relative_to(work)}`."
+    instructions = prompts.prompt("audit_auditor_run", rules=prompts.text("audit_auditor"))
+    prompt = f"{instructions}\n\nTon lot : `{Path(file).relative_to(work)}`."
     return ask(prompt, policy.auditor_model, audit.AuditOutput, work, policy.auditor_minutes)
 
 

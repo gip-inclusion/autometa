@@ -174,6 +174,20 @@ def test_the_alert_channel_gets_counts_and_a_link_but_nothing_of_the_findings(mo
     assert "Chiffre faux" not in message
 
 
+def test_an_auditor_gets_the_rules_shared_with_the_local_audit_inside_its_own_instructions(mocker):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    asked = mocker.spy(models, "ask")
+    mocker.patch("web.audit_run.ask", models.ask)
+
+    audit_run.nightly(POLICY)
+
+    prompt = asked.call_args.args[0]
+    assert prompt.index("## Matériau") < prompt.index("## Barème de sévérité") < prompt.index("## Problèmes connus")
+    assert "{rules}" not in prompt
+
+
 def test_a_refuted_finding_is_not_recorded(mocker):
     start_after()
     _, answer = make_conversation("aaa")
