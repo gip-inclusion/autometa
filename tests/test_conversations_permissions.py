@@ -388,6 +388,25 @@ def test_the_copy_of_a_restricted_conversation_is_restricted_and_any_other_takes
     )
 
 
+@pytest.mark.parametrize(
+    "flagged_by, email, status",
+    [(None, OTHER, 403), (OTHER, OTHER, 403), (None, OWNER, 200), (OWNER, OWNER, 200), (OTHER, ADMIN, 200)],
+)
+def test_the_flag_of_a_restricted_conversation_is_removed_only_by_whoever_can_read_it(
+    client, flagged_by, email, status
+):
+    conv = conversation(access.RESTRICTED)
+    if flagged_by:
+        store.flag_conversation(conv.id, flagged_by, "hors sujet")
+
+    r = client.delete(f"/api/conversations/{conv.id}/flag", **signed_in(email))
+
+    assert r.status_code == status
+    assert store.get_conversation(conv.id).flag_user_id == (None if status == 200 else flagged_by)
+    if status == 403:
+        assert r.json() == {"error": REFUSED}
+
+
 @pytest.mark.parametrize("email, status", [(OTHER, 403), (OWNER, 200), (ADMIN, 200)])
 def test_a_restricted_conversation_is_flagged_only_by_whoever_can_read_it(client, mocker, email, status):
     alert = mocker.patch("web.routes.conversations.threading").Thread

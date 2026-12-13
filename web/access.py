@@ -58,6 +58,11 @@ def flagger_or_admin(conv, email: str | None) -> bool:
     return conv.flag_user_id is None or conv.flag_user_id == email or is_admin(email)
 
 
+def reader_and_flagger_or_admin(conv, email: str | None) -> bool:
+    """Qui retire un signalement, à condition de pouvoir lire la conversation."""
+    return can_read(conv, email) and flagger_or_admin(conv, email)
+
+
 def agent_owner_or_admin(delivery, email: str | None) -> bool:
     """Qui décide d'un envoi d'agent : le propriétaire de l'agent, ou un admin."""
     return delivery.owner_email == email or is_admin(email)
@@ -79,7 +84,7 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("share", "conversation"): is_owner,
     ("delete", "conversation"): owner_or_admin,
     ("flag", "conversation"): can_read,
-    ("unflag", "conversation"): flagger_or_admin,
+    ("unflag", "conversation"): reader_and_flagger_or_admin,
     ("review", "conversation"): admin,
     ("relaunch", "conversation"): admin,
     ("pin", "home"): admin,
