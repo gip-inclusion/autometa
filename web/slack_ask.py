@@ -146,6 +146,18 @@ def by_time(message: dict) -> float:
     return float(message["ts"])
 
 
+def channel_info(web: WebClient, channel: str) -> dict:
+    """Ce que Slack dit d'un canal, redemandé une fois, après l'attente demandée, quand il limite le débit."""
+    try:
+        return web.conversations_info(channel=channel)["channel"]
+    except SlackApiError as error:
+        wait = retry_after(error)
+        if not wait:
+            raise
+        time.sleep(min(wait, 5))
+        return web.conversations_info(channel=channel)["channel"]
+
+
 def place(web: WebClient, channel: str, hint: str | None) -> str:
     """Où se tient une demande : canal `public`, `shared` avec une autre organisation ou `private`, message `direct`, ou `unknown`."""
     # Why: l'identifiant d'un message direct commence par D, celui d'une personne par U : Slack n'a rien à en dire.
@@ -154,7 +166,7 @@ def place(web: WebClient, channel: str, hint: str | None) -> str:
     if hint == "group":
         return "private"
     try:
-        info = web.conversations_info(channel=channel)["channel"]
+        info = channel_info(web, channel)
     except SlackApiError as error:
         # Why: Slack refuse ce que le bot n'a pas le droit de lire. Dans ce doute, le fil n'est pas repris, la
         # conversation naît à la seule personne qui demande, et la réponse d'une conversation privée n'y est pas postée.
@@ -297,10 +309,14 @@ async def finish(web: WebClient, conv_id: str, question_id: int, ts: str | None,
     if not conv or not ts:
         return
     said, blocks = await asyncio.to_thread(answer, conv_id, question_id)
-    # Why: une conversation devenue privée garde son fil dans un canal que d'autres lisent ; sa réponse n'y va plus,
-    # ni dans un canal dont Slack ne dit pas la nature.
-    where = await asyncio.to_thread(place, web, conv.slack_channel, None)
-    if conv.access == access.RESTRICTED and where not in ("private", "direct"):
+    # Why: une conversation privée que sa propriétaire a reprise à son fil peut y être lue par d'autres que ses
+    # membres : sa réponse n'y va que si Slack dit le canal privé. Née privée et jamais reprise, elle répond là où
+    # elle a été demandée, sans rien demander à Slack.
+    if (
+        conv.access == access.RESTRICTED
+        and conv.slack_locked
+        and await asyncio.to_thread(place, web, conv.slack_channel, None) not in ("private", "direct")
+    ):
         said = "La réponse est dans Autometa, réservée aux membres de la conversation."
         blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
     charts = [block["source"] for block in blocks if block["type"] == "chart"]

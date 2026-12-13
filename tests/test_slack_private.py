@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from tests.identity import signed_in
+from tests.module_copy import module_copy
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, OWNER, PEOPLE, instance, refused, reply, slack
 from tests.test_slack_ask_follow import answered, followed, started
 from tests.test_slack_ask_mention import EVENT
@@ -192,39 +193,61 @@ def test_a_later_request_in_the_thread_is_taken_from_a_member_and_refused_to_who
 
 
 @pytest.mark.parametrize(
-    ("hint", "restrict", "info", "withheld"),
+    ("hint", "taken_back", "info", "withheld"),
     [
         (None, True, PUBLIC, True),
         (None, True, PUBLIC | {"is_ext_shared": True}, True),
-        (None, False, PUBLIC, False),
-        ("group", False, PRIVATE, False),
-        ("im", False, {"is_im": True}, False),
-        ("im", False, "channel_not_found", True),
         (None, True, "ratelimited", True),
+        ("group", True, PRIVATE, False),
+        ("group", True, "missing_scope", True),
+        (None, False, PUBLIC, False),
+        ("group", False, "missing_scope", False),
+        ("im", False, "channel_not_found", False),
     ],
-    ids=["made private in a public channel", "made private in a channel shared outside", "still open"]
-    + ["private channel", "direct message", "private in a channel Slack will not describe"]
-    + ["made private in a channel Slack will not describe now"],
+    ids=["made private in a public channel", "made private in a channel shared outside"]
+    + ["made private in a channel Slack will not describe now", "private channel taken back by its owner"]
+    + ["private channel taken back that Slack will not describe", "still open", "born in a private channel"]
+    + ["born in a direct message"],
 )
 def test_the_answer_of_a_private_conversation_stays_out_of_a_channel_others_read(
-    mocker, world, hint, restrict, info, withheld
+    mocker, world, hint, taken_back, info, withheld
 ):
     web, conv_id, _ = started(mocker, world, EVENT | {"channel_type": hint})
-    if restrict:
-        world.store.update_conversation(conv_id, access=access.RESTRICTED)
+    if taken_back:
+        world.store.update_conversation(conv_id, access=access.RESTRICTED, slack_locked=True)
     if isinstance(info, str):
         web.conversations_info.side_effect = refused(mocker, info)
     else:
         web.conversations_info.return_value = {"channel": info}
+    web.conversations_info.reset_mock()
 
     followed(world, web, conv_id, lambda: answered(world, conv_id, ("assistant", "**42** candidatures.")) or "done:1")
 
     final = web.chat_update.call_args.kwargs
     said = json.dumps(final["blocks"], ensure_ascii=False)
-    private = world.store.get_conversation(conv_id).access == access.RESTRICTED
-    assert private is (restrict or hint is not None)
     assert (final["text"] == WITHHELD, WITHHELD in said, "candidatures" in said) == (withheld, withheld, not withheld)
     assert f"<{BASE}/c/{conv_id}|" in said
+    # Why: Slack is asked what the channel is only for a private conversation its owner took back from its thread.
+    assert web.conversations_info.called is taken_back
+
+
+def test_a_channel_slack_rate_limits_is_asked_again_after_the_wait_it_asks(mocker):
+    web = slack(mocker, info=PUBLIC)
+    web.conversations_info.side_effect = [refused(mocker, "ratelimited", retry_after="2"), {"channel": PRIVATE}]
+    waited = module_copy(mocker, slack_ask, "time", sleep=mocker.MagicMock()).sleep
+
+    assert slack_ask.place(web, CHANNEL, None) == "private"
+    waited.assert_called_once_with(2)
+
+
+def test_a_channel_slack_keeps_rate_limiting_is_held_unknown_after_one_wait(mocker):
+    web = slack(mocker, info=PUBLIC)
+    web.conversations_info.side_effect = refused(mocker, "ratelimited", retry_after="45")
+    waited = module_copy(mocker, slack_ask, "time", sleep=mocker.MagicMock()).sleep
+
+    assert slack_ask.place(web, CHANNEL, None) == "unknown"
+    waited.assert_called_once_with(5)
+    assert web.conversations_info.call_count == 2
 
 
 def shown_in_slack(mocker, level):
