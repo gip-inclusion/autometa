@@ -45,8 +45,8 @@ def directory(session) -> list[dict]:
 
 
 def search(query: str, asker: str, limit: int = 20) -> list[dict]:
-    """Les personnes connues dont un mot du nom, ou l'adresse, commence par `query` ; jamais la personne qui cherche."""
-    wanted = key(query.strip())
+    """Les personnes connues dont le nom ou l'adresse porte chaque mot de `query` en début de mot ; jamais qui cherche."""
+    wanted = key(query).split()
     if not wanted:
         return []
     with get_db() as session:
@@ -55,7 +55,7 @@ def search(query: str, asker: str, limit: int = 20) -> list[dict]:
         p
         for p in people
         if p["email"] != asker.lower()
-        and any(word.startswith(wanted) for word in [*key(p["name"]).split(), key(p["email"])])
+        and all(any(word.startswith(w) for word in [*key(p["name"]).split(), key(p["email"])]) for w in wanted)
     ]
     return found[:limit]
 
