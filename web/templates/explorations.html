@@ -17,7 +17,7 @@
           <p class="conv-meta-row text-muted mb-0 small" id="convMenu" popover>
             <span class="conv-meta-info">
             {% if current_conv %}
-              {% if is_shared %}
+              {% if is_shared and owner_email %}
                 <i class="ri-user-shared-line"></i> Conversation de {{ owner_email }}
               {% elif current_conv.has_report %}
                 <i class="ri-file-text-line"></i> Rapport
@@ -26,6 +26,9 @@
               {% endif %}
               {% if current_conv.forked_from %}
                 · <a href="/c/{{ current_conv.forked_from }}" class="text-muted"><i class="ri-git-branch-line"></i> fork</a>
+              {% endif %}
+              {% if current_conv.access == "open" %}
+                · <span id="convAccessLabel" title="Tout le monde peut écrire dans cette conversation"><i class="ri-team-line"></i> Ouverte</span>
               {% endif %}
               {% if current_conv.origin == "slack" %}
                 · <a href="{{ slack_thread_url }}" class="text-muted" target="_blank" rel="noopener"><i class="ri-slack-line"></i> Depuis Slack</a>
@@ -41,9 +44,16 @@
             {% endif %}
             </span>
             {% if current_conv %}
-              {% if not is_shared %}
+              {% if can_write %}
               <button type="button" class="conv-action-btn" id="editTitleBtn"><i class="ri-pencil-line"></i> Renommer</button>
               <button type="button" class="conv-action-btn d-none" id="autoTitleBtn"><i class="ri-magic-line"></i> Générer titre</button>
+              {% endif %}
+              {% if is_owner %}
+                {% if current_conv.access == "open" %}
+              <button type="button" class="conv-action-btn" id="convAccessBtn" data-access="shared" title="Vous seul pourrez y écrire ; tout le monde pourra encore la lire"><i class="ri-lock-line"></i> Réserver l'écriture</button>
+                {% else %}
+              <button type="button" class="conv-action-btn" id="convAccessBtn" data-access="open" title="Tout le monde pourra écrire dans cette conversation"><i class="ri-team-line"></i> Ouvrir à tous</button>
+                {% endif %}
               {% endif %}
               <button type="button" class="conv-action-btn" id="forkConvBtn"><i class="ri-git-branch-line"></i> Dupliquer</button>
               {% if is_admin %}
@@ -63,7 +73,7 @@
           <div class="conv-title-display" id="convTitleDisplay">
             <h1 class="mb-0"><i class="ri-compass-discover-line ri-2x text-primary me-2" style="vertical-align: middle;"></i>{% if current_conv %}{{ current_conv.title or 'Sans titre' }}{% elif is_new %}Posez vos questions sur les données{% endif %}</h1>
           </div>
-          {% if current_conv and not is_shared %}
+          {% if current_conv and can_write %}
           <div class="conv-title-edit d-none" id="convTitleEdit">
             <input type="text" class="form-control form-control-sm" id="convTitleInput" value="{{ current_conv.title or '' }}" placeholder="Titre de la conversation">
             <button type="button" class="btn btn-sm btn-primary ms-2" id="saveTitleBtn">
@@ -262,7 +272,7 @@
   <!-- Fixed chat bar at bottom -->
   <div class="chat-bar-container">
     <div class="container">
-      {% if is_shared %}
+      {% if current_conv and not can_write %}
       {% if can_relaunch %}
       <!-- Admin relaunch button for stuck shared conversations -->
       <div class="chat-bar chat-bar-readonly">
@@ -276,7 +286,7 @@
       <!-- Read-only notice for shared conversations -->
       <div class="chat-bar chat-bar-readonly">
         <i class="ri-lock-line text-muted"></i>
-        <span class="text-muted">Consultation seule — cette conversation appartient à {{ owner_email }}</span>
+        <span class="text-muted">Consultation seule{% if owner_email %} — cette conversation appartient à {{ owner_email }}{% endif %}</span>
         {% include "_flag_button.html" %}
       </div>
       {% endif %}

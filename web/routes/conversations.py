@@ -340,6 +340,24 @@ async def update_conversation(conv_id: str, request: Request, user_email: str = 
     return JSONResponse({"error": "No valid fields to update"}, status_code=400)
 
 
+@router.put("/{conv_id}/access")
+async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Sa propriétaire règle qui écrit dans la conversation : elle seule (« shared ») ou tout le monde (« open »)."""
+    conv = store.get_conversation(conv_id, include_messages=False)
+    if refused := refusal(conv, user_email, write=False):
+        return refused
+    if not access.is_owner(conv, user_email):
+        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    level = (await request.json()).get("access")
+    # Why: « restricted » existe dans la règle, mais tant que les lectures ne la suivent pas la page ne la propose pas.
+    if level not in (access.SHARED, access.OPEN):
+        return JSONResponse({"error": "Réglage inconnu"}, status_code=422)
+    # Why: régler une conversation venue de Slack, c'est en reprendre la main : son fil n'y invite plus personne.
+    store.update_conversation(conv_id, access=level, **({"slack_locked": True} if conv.origin == "slack" else {}))
+    await runner.notify(conv_id, "queue")
+    return {"access": level}
+
+
 @router.post("/{conv_id}/generate-title")
 def generate_title(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id)

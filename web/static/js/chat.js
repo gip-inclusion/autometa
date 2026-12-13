@@ -683,6 +683,17 @@ async function unpinConversation() {
   if (res.ok) window.location.reload();
 }
 
+async function setConversationAccess(btn) {
+  if (!currentConversationId) return;
+  const res = await fetch(`/api/conversations/${currentConversationId}/access`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ access: btn.dataset.access }),
+  });
+  if (res.ok) window.location.reload();
+  else showError('Le réglage de la conversation n\'a pas pu être changé.');
+}
+
 function openFlagDialog(btn) {
   const dialog = document.getElementById('flagDialog');
   const textarea = document.getElementById('flagReason');
@@ -725,6 +736,7 @@ document.body.addEventListener('click', (e) => {
   if (e.target.closest('#convMenuFlagBtn')) return openFlagDialog(document.getElementById('chatFlagBtn'));
   if (e.target.closest('#flagCancel')) return closeFlagDialog();
   if (e.target.closest('#pinConvBtn')) return pinConversation();
+  if (e.target.closest('#convAccessBtn')) return setConversationAccess(e.target.closest('#convAccessBtn'));
   if (e.target.closest('#unpinConvBtn')) return unpinConversation();
   if (e.target.closest('#relaunchBtn')) return relaunchConversation();
   if (e.target.closest('.chat-bar-warning-close')) return dismissPublicWarning();

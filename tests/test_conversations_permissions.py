@@ -25,7 +25,10 @@ WRITES = [
     pytest.param("POST", API + "/files", {"files": {"file": ("a.txt", b"x")}}, "exploration", id="joindre un fichier"),
     pytest.param("POST", API + "/files/0/copy", {}, "exploration", id="copier un fichier"),
 ]
-OWNER_ONLY = [pytest.param("DELETE", API, {}, id="supprimer")]
+OWNER_ONLY = [
+    pytest.param("DELETE", API, {}, id="supprimer"),
+    pytest.param("PUT", API + "/access", {"json": {"access": "open"}}, id="changer le réglage"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -114,11 +117,67 @@ def test_an_owner_s_gesture_is_refused_to_whoever_else_can_write(client, method,
     assert store.get_conversation(conv.id).access == level
 
 
-def test_an_admin_deletes_any_conversation(client):
+def test_an_admin_deletes_any_conversation_and_changes_no_setting(client):
     conv = conversation(access.SHARED)
 
+    assert answer(client, "PUT", API + "/access", {"json": {"access": "open"}}, conv.id, ADMIN)[0] == 403
     assert answer(client, "DELETE", API, {}, conv.id, ADMIN)[0] == 200
     assert store.get_conversation(conv.id) is None
+
+
+@pytest.mark.parametrize("level", [access.OPEN, access.SHARED])
+def test_the_owner_opens_and_closes_the_conversation(client, level):
+    conv = conversation(access.SHARED)
+
+    status, body = answer(client, "PUT", API + "/access", {"json": {"access": level}}, conv.id, OWNER)
+
+    assert (status, body) == (200, {"access": level})
+    kept = store.get_conversation(conv.id)
+    assert (kept.access, kept.slack_locked) == (level, False)
+
+
+@pytest.mark.parametrize("level", ["restricted", "public", None])
+def test_the_owner_is_offered_no_other_setting_than_shared_and_open(client, level):
+    conv = conversation(access.SHARED)
+
+    status, _ = answer(client, "PUT", API + "/access", {"json": {"access": level}}, conv.id, OWNER)
+
+    assert status == 422
+    assert store.get_conversation(conv.id).access == access.SHARED
+
+
+def test_setting_a_conversation_from_slack_takes_it_back_from_its_thread(client):
+    conv = conversation(access.OPEN, slack_thread=("C0123456789", "1700000000.000100"))
+
+    answer(client, "PUT", API + "/access", {"json": {"access": "open"}}, conv.id, OWNER)
+
+    kept = store.get_conversation(conv.id)
+    assert (kept.access, kept.slack_locked) == (access.OPEN, True)
+
+
+@pytest.mark.parametrize(
+    "level, email, writes, owns",
+    [
+        (access.SHARED, OWNER, True, True),
+        (access.OPEN, OWNER, True, True),
+        (access.SHARED, OTHER, False, False),
+        (access.OPEN, OTHER, True, False),
+        (access.SHARED, ADMIN, False, False),
+    ],
+)
+def test_the_page_shows_the_input_bar_to_whoever_can_write_and_the_setting_to_the_owner(
+    client, level, email, writes, owns
+):
+    conv = store.create_conversation(user_id=OWNER)
+    store.update_conversation(conv.id, access=level)
+
+    page = client.get(f"/c/{conv.id}", **signed_in(email)).text
+
+    assert ('id="chatInput"' in page) is writes
+    assert ("Consultation seule" in page) is not writes
+    assert ('id="editTitleBtn"' in page) is writes
+    assert ('id="convAccessBtn"' in page) is owns
+    assert ('id="convAccessLabel"' in page) is (level == access.OPEN)
 
 
 def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_name(client, outside):
