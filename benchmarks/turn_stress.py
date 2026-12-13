@@ -32,6 +32,7 @@ class Sent:
     expect: str
     at: float
     user: str | None = None
+    until: float = 0
 
 
 @dataclass
@@ -176,15 +177,24 @@ class Bench:
         except (httpx.HTTPError, ValueError) as error:
             accepted = f"erreur {type(error).__name__}"
         if record or accepted in ("started", "queued"):
-            talk.sent.append(Sent(token, accepted, expect, at, writer))
+            talk.sent.append(Sent(token, accepted, expect, at, writer, time.monotonic()))
         return accepted
 
-    async def stop(self, talk: Talk) -> None:
-        await self.http.post(f"/api/conversations/{talk.id}/cancel", headers={"X-Forwarded-Email": talk.user})
+    async def stop(self, talk: Talk, by: str | None = None) -> None:
+        await self.http.post(f"/api/conversations/{talk.id}/cancel", headers={"X-Forwarded-Email": by or talk.user})
 
-    async def read(self, talk: Talk) -> dict:
-        got = await self.http.get(f"/api/conversations/{talk.id}", headers={"X-Forwarded-Email": talk.user})
+    async def read(self, talk: Talk, reader: str | None = None) -> dict:
+        got = await self.http.get(f"/api/conversations/{talk.id}", headers={"X-Forwarded-Email": reader or talk.user})
         return got.json()
+
+    async def state(self, talk: Talk) -> dict:
+        """L'état lu par chaque personne qui y a écrit : chacune ne voit que ses propres messages en attente ou rendus."""
+        readers = list(dict.fromkeys([talk.user, *(sent.user for sent in talk.sent if sent.user)]))
+        states = await asyncio.gather(*(self.read(talk, reader) for reader in readers))
+        merged = dict(states[0])
+        for kept in ("queue", "returned"):
+            merged[kept] = [{**entry, "reader": who} for who, state in zip(readers, states) for entry in state[kept]]
+        return merged
 
     def running(self) -> int | None:
         """Le nombre de conversations que la base dit en cours ; None si elle ne répond pas."""
@@ -206,6 +216,24 @@ class Bench:
 
     async def users_of(self, talk: Talk) -> int:
         return sum(1 for m in (await self.read(talk))["messages"] if m["type"] == "user")
+
+    async def until_asked(self, talk: Talk, count: int) -> None:
+        """Attend, quinze secondes au plus, que le fil porte `count` questions."""
+        for _ in range(60):
+            if await self.users_of(talk) >= count:
+                return
+            await asyncio.sleep(0.25)
+
+    async def shared(self, level: str | None = None) -> list[Talk]:
+        """Une conversation par créneau, ouverte à ce réglage ; aucune si le code servi ne sait pas la partager."""
+        talks = [await self.open() for _ in range(self.slots)]
+        for talk in talks if level else []:
+            answer = await self.http.put(
+                f"/api/conversations/{talk.id}/access", json={"access": level}, headers={"X-Forwarded-Email": talk.user}
+            )
+            if answer.status_code != 200:
+                return []
+        return talks
 
 
 async def idle(bench: Bench) -> list[Talk]:
@@ -232,10 +260,7 @@ async def queue(bench: Bench) -> list[Talk]:
         await asyncio.sleep(0.3)
         await bench.post(talk, 0, "sent", queue=True)
         await bench.post(talk, 3, "answered", queue=True)
-        for _ in range(60):
-            if await bench.users_of(talk) >= 3:
-                break
-            await asyncio.sleep(0.25)
+        await bench.until_asked(talk, 3)
         await bench.post(talk, 0, "answered", queue=True)
 
     talks = [await bench.open() for _ in range(bench.slots)]
@@ -264,10 +289,7 @@ async def stop_chained(bench: Bench) -> list[Talk]:
     async def play(talk: Talk) -> None:
         await bench.post(talk, 1, "answered")
         await bench.post(talk, 6, "interrupted", queue=True)
-        for _ in range(60):
-            if await bench.users_of(talk) >= 2:
-                break
-            await asyncio.sleep(0.25)
+        await bench.until_asked(talk, 2)
         await asyncio.sleep(1)
         await bench.stop(talk)
         await bench.post(talk, 1, "answered")
@@ -298,9 +320,11 @@ async def duplicates(bench: Bench) -> list[Talk]:
     """Cinq envois simultanés du même geste : un seul tour, sans puis avec mise en attente."""
 
     async def play(talk: Talk, queued: bool) -> None:
-        expect = "sent" if queued else "answered"
-        taken = await asyncio.gather(*(bench.post(talk, 1, expect, queue=queued, record=False) for _ in range(5)))
+        taken = await asyncio.gather(*(bench.post(talk, 1, "sent", queue=queued, record=False) for _ in range(5)))
         talk.sent.sort(key=lambda sent: sent.at)
+        # Why: le serveur qui met lui-même en attente groupe les envois en trop dans un tour, qui répond au dernier.
+        for sent in talk.sent:
+            sent.expect = "answered" if sent.accepted == "started" else "sent"
         if taken.count("started") != 1:
             talk.sent.append(Sent(f"{taken.count('started')} tours ouverts", "started", "one-turn", time.monotonic()))
 
@@ -311,19 +335,7 @@ async def duplicates(bench: Bench) -> list[Talk]:
 
 async def writers(bench: Bench) -> list[Talk]:
     """Trois personnes écrivent pendant le tour d'une quatrième : chaque tour enchaîné se joue au nom de son auteur."""
-    talks = [await bench.open() for _ in range(bench.slots)]
-    opened = await asyncio.gather(
-        *(
-            bench.http.put(
-                f"/api/conversations/{talk.id}/access",
-                json={"access": "open"},
-                headers={"X-Forwarded-Email": talk.user},
-            )
-            for talk in talks
-        )
-    )
-    if any(answer.status_code != 200 for answer in opened):
-        return []
+    talks = await bench.shared("open")
 
     async def play(talk: Talk) -> None:
         await bench.post(talk, 2, "answered")
@@ -331,6 +343,97 @@ async def writers(bench: Bench) -> list[Talk]:
             await bench.post(talk, 1, "answered", queue=True, writer=f"writer-{index}-{talk.user}")
 
     await asyncio.gather(*(play(talk) for talk in talks))
+    return talks
+
+
+def others(talk: Talk, index: int) -> list[str]:
+    """Les autres personnes qui écrivent dans la conversation : deux, ou trois une conversation sur deux."""
+    return [f"writer-{number}-{talk.user}" for number in range(1, 3 + index % 2)]
+
+
+async def writers_at_once(bench: Bench) -> list[Talk]:
+    """Pendant le tour de la propriétaire, deux ou trois autres envoient au même instant, chacune deux messages."""
+
+    async def two(talk: Talk, writer: str) -> None:
+        await bench.post(talk, 1, "sent", queue=True, writer=writer)
+        await bench.post(talk, 1, "answered", queue=True, writer=writer)
+
+    async def play(index: int, talk: Talk) -> None:
+        await bench.post(talk, 3, "answered", writer=talk.user)
+        await asyncio.sleep(0.5)
+        await asyncio.gather(*(two(talk, writer) for writer in others(talk, index)))
+
+    talks = await bench.shared("open")
+    await asyncio.gather(*(play(index, talk) for index, talk in enumerate(talks)))
+    return talks
+
+
+async def writers_idle_page(bench: Bench) -> list[Talk]:
+    """Pendant le tour de la propriétaire, d'autres envoient d'une page qui ne savait pas qu'un tour tournait."""
+
+    async def play(index: int, talk: Talk) -> None:
+        await bench.post(talk, 3, "answered", writer=talk.user)
+        await asyncio.sleep(0.5)
+        await asyncio.gather(*(bench.post(talk, 1, "answered", writer=writer) for writer in others(talk, index)))
+
+    talks = await bench.shared("open")
+    await asyncio.gather(*(play(index, talk) for index, talk in enumerate(talks)))
+    return talks
+
+
+async def writer_removed(bench: Bench) -> list[Talk]:
+    """Des membres écrivent pendant le tour de la propriétaire, qui retire la première avant la fin du tour."""
+
+    async def play(index: int, talk: Talk) -> None:
+        owner = {"X-Forwarded-Email": talk.user}
+        members = others(talk, index)
+        for member in members:
+            await bench.read(talk, member)
+            await bench.http.post(f"/api/conversations/{talk.id}/members", data={"email": member}, headers=owner)
+        await bench.post(talk, 5, "answered", writer=talk.user)
+        await asyncio.sleep(0.5)
+        await asyncio.gather(
+            *(
+                bench.post(talk, 1, "answered" if place else "removed", queue=True, writer=member)
+                for place, member in enumerate(members)
+            )
+        )
+        await bench.http.delete(f"/api/conversations/{talk.id}/members/{members[0]}", headers=owner)
+
+    talks = await bench.shared()
+    await asyncio.gather(*(play(index, talk) for index, talk in enumerate(talks)))
+    return talks
+
+
+async def stop_by_other(bench: Bench) -> list[Talk]:
+    """Une autre que la propriétaire arrête son tour, où chacune a un message en attente ; la propriétaire renvoie."""
+
+    async def play(index: int, talk: Talk) -> None:
+        writers = others(talk, index)
+        await bench.post(talk, 6, "interrupted", writer=talk.user)
+        await asyncio.sleep(0.5)
+        await asyncio.gather(*(bench.post(talk, 0, "returned", queue=True, writer=writer) for writer in writers))
+        await asyncio.sleep(1)
+        await bench.stop(talk, by=writers[1])
+        await bench.post(talk, 1, "answered", writer=talk.user)
+
+    talks = await bench.shared("open")
+    await asyncio.gather(*(play(index, talk) for index, talk in enumerate(talks)))
+    return talks
+
+
+async def mid_chain(bench: Bench) -> list[Talk]:
+    """Le tour de la propriétaire fini, le premier tour enchaîné tourne et les autres attendent encore."""
+
+    async def play(index: int, talk: Talk) -> None:
+        await bench.post(talk, 1, "answered", writer=talk.user)
+        for writer in others(talk, index):
+            await bench.post(talk, 6, "any", queue=True, writer=writer)
+        await bench.until_asked(talk, 2)
+
+    talks = await bench.shared("open")
+    await asyncio.gather(*(play(index, talk) for index, talk in enumerate(talks)))
+    await asyncio.sleep(1)
     return talks
 
 
@@ -342,23 +445,45 @@ async def loaded(bench: Bench, slow: int) -> list[Talk]:
     return talks
 
 
-async def kill_worker(bench: Bench) -> list[Talk]:
-    """Tuer un processus du serveur en plein tour ; seul, il est relancé comme le ferait l'hébergeur."""
-    talks = await loaded(bench, 8)
+async def kill(bench: Bench) -> None:
     if bench.workers == 1:
         bench.stop_server(hard=True)
         await asyncio.sleep(3)
         await bench.start_server()
     else:
         os.kill(bench.worker_pids()[0], signal.SIGKILL)
+
+
+async def redeploy(bench: Bench) -> None:
+    await asyncio.to_thread(bench.stop_server)
+    await bench.start_server()
+
+
+async def kill_worker(bench: Bench) -> list[Talk]:
+    """Tuer un processus du serveur en plein tour ; seul, il est relancé comme le ferait l'hébergeur."""
+    talks = await loaded(bench, 8)
+    await kill(bench)
     return talks
 
 
 async def deploy(bench: Bench) -> list[Talk]:
     """Arrêter proprement le serveur en plein tour et le relancer, comme à chaque déploiement."""
     talks = await loaded(bench, 8)
-    await asyncio.to_thread(bench.stop_server)
-    await bench.start_server()
+    await redeploy(bench)
+    return talks
+
+
+async def kill_worker_mid_chain(bench: Bench) -> list[Talk]:
+    """Tuer un processus du serveur pendant que la file de plusieurs personnes s'enchaîne."""
+    talks = await mid_chain(bench)
+    await kill(bench)
+    return talks
+
+
+async def deploy_mid_chain(bench: Bench) -> list[Talk]:
+    """Arrêter proprement le serveur et le relancer pendant que la file de plusieurs personnes s'enchaîne."""
+    talks = await mid_chain(bench)
+    await redeploy(bench)
     return talks
 
 
@@ -398,13 +523,19 @@ SCENARIOS = {
     "stop_waiting": stop_waiting,
     "duplicates": duplicates,
     "writers": writers,
+    "writers_at_once": writers_at_once,
+    "writers_idle_page": writers_idle_page,
+    "writer_removed": writer_removed,
+    "stop_by_other": stop_by_other,
     "deploy": deploy,
     "kill_worker": kill_worker,
+    "deploy_mid_chain": deploy_mid_chain,
+    "kill_worker_mid_chain": kill_worker_mid_chain,
     "redis_restart": redis_restart,
     "postgres_restart": postgres_restart,
     "postgres_pause": postgres_pause,
 }
-FAULTS = {"deploy", "kill_worker", "redis_restart", "postgres_restart", "postgres_pause"}
+FAULTS = {name for name in SCENARIOS if name.split("_")[0] in ("deploy", "kill", "redis", "postgres")}
 
 
 def segments(messages: list[dict]) -> list[tuple[list[str], list[dict]]]:
@@ -415,7 +546,7 @@ def segments(messages: list[dict]) -> list[tuple[list[str], list[dict]]]:
             if not found or found[-1][1]:
                 found.append(([], []))
             found[-1][0].append(message["content"])
-        elif found:
+        elif found and not message["type"].startswith("member_"):
             found[-1][1].append(message)
     return found
 
@@ -429,6 +560,7 @@ def judge(talk: Talk, state: dict) -> list[str]:
     questions = [content for asked, _ in turns for content in asked]
     waiting = [entry["content"] for entry in state["queue"]]
     returned = [entry["content"] for entry in state["returned"]]
+    kept_by = [(entry["content"], entry["reader"].lower()) for entry in [*state["queue"], *state["returned"]]]
     answers = [m["content"] for _, after in turns for m in after if m["type"] == "assistant" and ANSWER in m["content"]]
     if waiting and not state["is_running"]:
         broken.append("queue_limbo")
@@ -440,10 +572,14 @@ def judge(talk: Talk, state: dict) -> list[str]:
             broken.append("answered_twice")
         if any(asked[-1].split()[-1] not in reply for reply in replies):
             broken.append("wrong_answer")
+    places = {
+        sent.token: place for place, content in enumerate(questions) for sent in talk.sent if sent.token in content
+    }
     for sent in talk.sent:
         if sent.expect == "one-turn":
             broken.append("turn_opened_twice")
             continue
+        author = (sent.user or talk.user).lower()
         if sent.accepted not in ("started", "queued"):
             if sent.expect != "any":
                 broken.append("refused")
@@ -458,9 +594,26 @@ def judge(talk: Talk, state: dict) -> list[str]:
         if answered > 1:
             broken.append("answered_twice")
         if sent.user and any(
-            sent.token in content and f"(au nom de {sent.user})" not in content for content in answers
+            f"(au nom de {sent.user})" not in m["content"]
+            for asked_together, after in turns
+            if any(sent.token in content for content in asked_together)
+            for m in after
+            if m["type"] == "assistant" and ANSWER in m["content"]
         ):
             broken.append("wrong_identity")
+        if any(sent.token in content and reader != author for content, reader in kept_by):
+            broken.append("returned_to_wrong_author")
+        if any(
+            (earlier.user or talk.user).lower() == author
+            and earlier.until <= sent.at
+            and places.get(earlier.token, -1) > places.get(sent.token, len(questions))
+            for earlier in talk.sent
+        ):
+            broken.append("order_broken")
+        if sent.expect == "removed" and asked:
+            broken.append("removed_writer_ran")
+        if sent.expect == "removed" and not any(sent.token in content for content in returned):
+            broken.append("queued_not_returned")
         if sent.expect == "answered" and answered == 0:
             broken.append("not_answered")
         if sent.expect == "interrupted" and answered:
@@ -527,7 +680,7 @@ async def run_scenario(bench: Bench, name: str) -> dict:
     fates: dict[str, int] = {}
     for talk in talks:
         try:
-            state = await bench.read(talk)
+            state = await bench.state(talk)
             broken = judge(talk, state)
             for sent in talk.sent:
                 if sent.expect == "one-turn":
