@@ -40,7 +40,7 @@ def merge(code: str, into: str, admin: str) -> None:
         raise HTTPException(status_code=409, detail="un problème ne fusionne pas avec lui-même")
     with get_db() as session:
         source, target = issue_named(session, code), issue_named(session, into)
-        if source.status == "accepted":
+        if source.notion_page_id is not None:
             raise HTTPException(status_code=409, detail="ce problème a un ticket : il ne se fusionne pas")
         session.execute(
             update(AuditFinding)

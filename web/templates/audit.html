@@ -292,7 +292,7 @@
               {% for value, label in [("watched", "Suivre"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
               <button class="btn btn-sm btn-outline-primary" type="button" onclick="auditDecide(this, '{{ value }}')">{{ label }}</button>
               {% endfor %}
-              {% if i.status != "accepted" %}
+              {% if i.notion_page_id is none %}
               <button class="btn btn-sm btn-primary" type="button" onclick="auditTicket(this)">Accepter : créer un ticket…</button>
               {% endif %}
               <button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditRename(this)">Renommer</button>
@@ -303,7 +303,7 @@
                 {% endfor %}
                 <option value="+">+ nouveau thème…</option>
               </select>
-              {% if i.status != "accepted" %}
+              {% if i.notion_page_id is none %}
               <select class="form-select form-select-sm" aria-label="Fusionner dans un autre problème" onchange="auditMerge(this)">
                 <option value="">Fusionner dans…</option>
                 {% for code, title in problems if code != i.code %}
