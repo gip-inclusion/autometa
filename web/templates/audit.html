@@ -320,7 +320,17 @@
               <span>messages {{ r.after_message_id + 1 }} à {{ r.last_message_id }}</span>
               {% if r.conversations is not none %}<span>{{ r.conversations }} conversations</span>{% endif %}
               {{ severity_counts(r.counts) }}
+              {% if r.stats.resumes %}<span>repris {{ r.stats.resumes }} fois</span>{% endif %}
+              {% set abandoned = r.batches | selectattr("status", "equalto", "abandoned") | list | length %}
+              {% if abandoned %}<span>{{ abandoned }} lot{{ "s" if abandoned > 1 }} abandonné{{ "s" if abandoned > 1 }}</span>{% endif %}
             </div>
+            {% set unaudited = r.stats.unaudited_conversations or [] %}
+            {% if unaudited %}
+            <div class="audit-item-meta">
+              <span>{{ unaudited | length }} conversation{{ "s" if unaudited | length > 1 }} non auditée{{ "s" if unaudited | length > 1 }} :</span>
+              {% for c in unaudited %}<a href="/c/{{ c }}">{{ c }}</a>{% endfor %}
+            </div>
+            {% endif %}
           </div>
           {% else %}
           <p class="audit-list-note">Aucun run.</p>
