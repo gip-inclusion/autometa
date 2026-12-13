@@ -42,8 +42,10 @@ def audit_note(mark: audit_marks.Mark, indent: str = "") -> tuple[str, str]:
     return " [un point corrigé par l'audit]", "".join(lines)
 
 
-def print_messages(messages) -> None:
-    marks = audit_marks.marks(message.id for message in messages)
+def print_messages(messages, corrected: bool) -> None:
+    # Why: les constats de l'audit sont réservés aux admins ; leur correction ne se montre qu'à l'auteur de la
+    # conversation, pas à qui la lit par son lien.
+    marks = audit_marks.marks(message.id for message in messages) if corrected else {}
     for message in messages:
         content = message.content
         if message.type == "tool_use":
@@ -55,7 +57,7 @@ def print_messages(messages) -> None:
             content = content[:1500]
         # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre.
         content = re.sub(r"(?m)^(?=--- #)", "│ ", content)
-        label, corrections = audit_note(marks[message.id])
+        label, corrections = audit_note(marks[message.id]) if corrected else ("", "")
         print(
             f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}{label}{corrections}\n{content}"
         )
@@ -142,14 +144,15 @@ def main() -> None:
         first, last = max(args.at - args.span, 1), args.at + args.span
         # Why: les appels d'outils et leurs sorties ne se relisent que dans ses propres conversations ; d'une
         # conversation citée par son lien, seuls les échanges se lisent, comme avec --show.
-        types = (*EXCHANGES, "tool_use", "tool_result") if conversation.user_id == user_email else EXCHANGES
+        own = conversation.user_id == user_email
+        types = (*EXCHANGES, "tool_use", "tool_result") if own else EXCHANGES
         print(f"# {conversation.title or 'Sans titre'} — messages #{first} à #{last}")
-        print_messages(store.read_messages(conversation.id, types, first, last))
+        print_messages(store.read_messages(conversation.id, types, first, last), corrected=own)
     else:
         conversation = cited_conversation(args.show)
         print(f"# {conversation.title or 'Sans titre'} ({conversation.user_id})")
         # Why: les appels d'outils et leurs sorties noieraient les échanges, que l'agent tronque au-delà d'une taille.
-        print_messages(store.read_messages(conversation.id, EXCHANGES))
+        print_messages(store.read_messages(conversation.id, EXCHANGES), corrected=conversation.user_id == user_email)
 
 
 if __name__ == "__main__":

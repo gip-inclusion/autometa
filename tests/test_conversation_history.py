@@ -200,6 +200,19 @@ def test_a_verified_correction_shows_without_waiting_for_an_admin_unless_one_ign
     assert f"Correction de l'audit : {shown}" in out or not shown
 
 
+@pytest.mark.parametrize("argv", [("--show",), ("--read", "--at", "2")], ids=["show", "read"])
+def test_no_audit_correction_is_printed_on_another_users_conversation(monkeypatch, capsys, argv):
+    theirs = conversation(BOB, "Bonjour")
+    answer = message(theirs.id, "assistant", "Le total des orientations est 96.")
+    audit(answer, "confirmed", "98 et non 96.")
+
+    run(monkeypatch, argv[0], theirs.id, *argv[1:])
+
+    out = capsys.readouterr().out
+    assert "Le total des orientations est 96." in out
+    assert "audit" not in out
+
+
 def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, capsys):
     conv = conversation(ALICE, "Bonjour")
     message(conv.id, "assistant", "Les orientations se comptent par structure.")
