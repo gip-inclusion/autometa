@@ -64,6 +64,11 @@ class DeliveryNotPending(ValueError):
         self.status = status
 
 
+def may_decide(user_email: str | None, owner_email: str) -> bool:
+    """Who decides for an agent, on the /agents page as in the skill: its owner or an administrator."""
+    return bool(user_email) and (user_email.lower() == owner_email.lower() or user_email in config.ADMIN_USERS)
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 

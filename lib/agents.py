@@ -188,6 +188,15 @@ def find_agent(session: Session, slug: str) -> Agent | None:
     return session.scalar(select(Agent).where(Agent.slug == slug)) if SLUG.fullmatch(slug) else None
 
 
+def owned(agent: Agent) -> Agent:
+    """The agent, when the person the turn runs for decides for it; never for another account's agent."""
+    if not agent_delivery.may_decide(config.agent_user_email(), agent.owner_email):
+        raise PermissionError(
+            f"l'agent {agent.slug} appartient à un autre compte : seul son propriétaire ou un administrateur en décide"
+        )
+    return agent
+
+
 def active_agent(session: Session, slug: str) -> Agent:
     agent = find_agent(session, slug)
     if agent is None or agent.status != "active":
@@ -237,7 +246,7 @@ def plan(config_yaml: str, instructions: str, initial_files: Optional[dict[str, 
         raise ValueError("consigne du job vide")
     with get_db() as session:
         current = find_agent(session, doc["slug"])
-        if current is not None and current.status != "active":
+        if current is not None and owned(current).status != "active":
             raise ValueError(f"l'identifiant {doc['slug']} est déjà pris par un agent retiré")
         payload = {
             "config": doc,
@@ -275,6 +284,8 @@ def apply(changeset_id: str) -> dict:
             raise ValueError(f"l'agent {slug} existe depuis cette proposition : en proposer une nouvelle")
         if proposal.action == "update" and (current is None or current.changeset_id != payload["previous_changeset"]):
             raise ValueError(f"l'agent {slug} a changé depuis cette proposition : en proposer une nouvelle")
+        if current is not None:
+            owned(current)
         approved_by = confirm(session, proposal)
         version = current.version + 1 if current else 1
         pipeline_id = current.pipeline_id if current else None
@@ -317,6 +328,7 @@ def present_retire(changeset_id: str) -> dict:
     """What retiring an applied proposal would undo, marked as shown so that only a later message may do it."""
     with get_db() as session:
         proposal = load(session, changeset_id, "applied")
+        owned(find_agent(session, proposal.agent_slug))
         undo = "retire l'agent" if proposal.action == "create" else "rend la configuration et la consigne d'avant"
         propose(session, proposal.agent_slug, "retire", {"changeset": changeset_id})
         return {"agent": proposal.agent_slug, "changeset": changeset_id, "effect": undo}
@@ -328,7 +340,7 @@ def revert(changeset_id: str) -> dict:
         slug = load(session, changeset_id, "applied").agent_slug
         lock(session, slug)
         proposal = load(session, changeset_id, "applied")
-        agent = find_agent(session, slug)
+        agent = owned(find_agent(session, slug))
         if agent.changeset_id != changeset_id:
             raise ValueError(f"proposition {changeset_id} n'est plus la dernière appliquée à l'agent {slug}")
         confirm(session, pending(session, slug, "retire", "retrait", changeset=changeset_id))
@@ -438,7 +450,7 @@ def catalogue() -> dict:
 def present_launch(slug: str) -> dict:
     """What a run launched now would do, marked as shown so that only a later message may launch it."""
     with get_db() as session:
-        agent = active_agent(session, slug)
+        agent = owned(active_agent(session, slug))
         propose(session, slug, "launch", {"version": agent.version})
         return {"agent": slug, "preparations": agent.config.get("preparations", []), "version": agent.version}
 
@@ -446,7 +458,7 @@ def present_launch(slug: str) -> dict:
 def launch(slug: str) -> dict:
     """Run the agent now, only when confirmed in a later message; the confirmation is spent, never replayed."""
     with get_db() as session:
-        agent = active_agent(session, slug)
+        agent = owned(active_agent(session, slug))
         proposal = pending(session, slug, "launch", "lancement")
         if proposal.payload.get("version") != agent.version:
             raise ValueError(f"l'agent {slug} a changé depuis cette proposition : en proposer une nouvelle")
@@ -632,7 +644,7 @@ def tick() -> None:
 def present_delivery(slug: str, delivery_id: str) -> dict:
     """A delivery awaiting review, marked as shown so that only a later message may approve it."""
     with get_db() as session:
-        agent = active_agent(session, slug)
+        agent = owned(active_agent(session, slug))
         row = agent_delivery.show(session, agent.id, delivery_id)
         propose(session, slug, "approve_delivery", {"delivery": row.id})
         return {"notice": UNTRUSTED, **agent_delivery.as_dict(row)}
@@ -640,7 +652,7 @@ def present_delivery(slug: str, delivery_id: str) -> dict:
 
 def approve_delivery(slug: str, delivery_id: str) -> dict:
     with get_db() as session:
-        agent = active_agent(session, slug)
+        agent = owned(active_agent(session, slug))
         row = agent_delivery.show(session, agent.id, delivery_id)
         approved_by = confirm(session, pending(session, slug, "approve_delivery", "envoi", delivery=row.id))
         # Why: a delivery decided elsewhere since it was shown refuses here; the proposal is then not spent.
@@ -675,7 +687,7 @@ def compare_file(slug: str, name: str, old: int, new: int) -> str:
 def present_file_revert(slug: str, name: str, version: int) -> dict:
     """What a return to an earlier version would change, marked as shown so that only a later message may apply it."""
     with get_db() as session:
-        agent = agent_file(session, slug, name)
+        agent = owned(agent_file(session, slug, name))
         current = agent_files.latest_version(session, agent.id, name)
         diff = agent_files.compare(session, agent.id, name, current, version)
         propose(session, slug, "revert_file", {"name": name, "version": version})
@@ -686,7 +698,7 @@ def revert_file(slug: str, name: str) -> dict:
     """Write the proposed earlier version as a new one, only when confirmed in a later message; history is kept."""
     with get_db() as session:
         lock(session, slug)
-        agent = agent_file(session, slug, name)
+        agent = owned(agent_file(session, slug, name))
         proposal = pending(session, slug, "revert_file", "retour", name=name)
         approved_by = confirm(session, proposal)
         target = proposal.payload["version"]

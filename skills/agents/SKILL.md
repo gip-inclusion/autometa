@@ -203,7 +203,10 @@ python -m skills.agents.scripts.agents retire <proposition>      # tour suivant,
    viennent de l'environnement de l'agent) : la décision d'appeler `create` t'engage. Un `create`
    par proposition à laquelle la personne a dit oui.
 4. Après `create`, donner le lien du job (`/jobs`). La personne qui confirme la création devient
-   propriétaire de l'agent. Retirer passe aussi par une confirmation : `propose-retire`, puis
+   propriétaire de l'agent. Seuls le propriétaire d'un agent et les administrateurs décident pour
+   lui, ici comme sur la page `/agents` : le modifier, le retirer, le lancer, approuver un envoi,
+   ramener un fichier à une version antérieure. Pour une autre personne, la commande refuse dès la
+   proposition : le lui dire et l'adresser au propriétaire, sans chercher un autre chemin. Retirer passe aussi par une confirmation : `propose-retire`, puis
    `retire` au tour suivant, après le oui. Lancer un run reste soumis à la confirmation de
    `compose_and_launch_job`.
 

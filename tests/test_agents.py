@@ -1244,9 +1244,10 @@ def test_a_confirmation_must_come_from_the_person_the_proposal_was_made_to(
     store, conversation, engine, mocker, preparations
 ):
     created_v2(conversation, mocker)
+    mocker.patch("lib.agent_delivery.config.ADMIN_USERS", ["une.admin@example.org"])
     agents.present_launch(SLUG_V2)
 
-    conversation.user_replies(email="quelqu.un.d.autre@example.org")
+    conversation.user_replies(email="une.admin@example.org")
     with pytest.raises(PermissionError, match="seule la personne à qui la proposition a été faite"):
         agents.launch(SLUG_V2)
     agents.jobs.trigger_run.assert_not_called()
@@ -1309,6 +1310,84 @@ def test_the_person_is_recognised_whatever_the_case_of_their_address(store, conv
     assert agents.launch(SLUG_V2)["run_id"] == NEW_RUN
 
 
+OWNED = CONFIG + "files: [notes.md]\n"
+OTHER, ADMIN = "autre@example.org", "admin@example.org"
+# Each decision the skill takes for an existing agent: what proposes it, what makes it once confirmed.
+DECISIONS = {
+    "update": (lambda created, delivery: agents.plan(OWNED, "Consigne, version 2."), None),
+    "retire": (
+        lambda created, delivery: agents.present_retire(created),
+        lambda created, delivery: agents.revert(created),
+    ),
+    "launch": (lambda created, delivery: agents.present_launch(SLUG), lambda created, delivery: agents.launch(SLUG)),
+    "approve-delivery": (
+        lambda created, delivery: agents.present_delivery(SLUG, delivery),
+        lambda created, delivery: agents.approve_delivery(SLUG, delivery),
+    ),
+    "revert-file": (
+        lambda created, delivery: agents.present_file_revert(SLUG, "notes.md", 1),
+        lambda created, delivery: agents.revert_file(SLUG, "notes.md"),
+    ),
+}
+
+
+def agent_of_lj(conversation, store, mocker):
+    """An agent owned by lj@example.org with a file of two versions and a delivery awaiting review."""
+    mocker.patch("lib.agent_delivery.config.ADMIN_USERS", [ADMIN])
+    proposal = agents.plan(OWNED, "Tu es analyste produit.")
+    conversation.user_replies()
+    created = agents.apply(proposal["id"])["id"]
+    for text in ("v1\n", "v2\n"):
+        write_file(SLUG, "notes.md", text)
+    agents.deliver_run(SLUG, RUN_ID)
+    return created, str(store.delivery()["id"])
+
+
+def decided(path, created, delivery, conversation, who):
+    """Propose the decision as this person, then make it once they answered; an update is made from what was proposed."""
+    agents.config.agent_user_email.return_value = who
+    propose, decide = DECISIONS[path]
+    shown = propose(created, delivery)
+    conversation.user_replies(email=who)
+    return agents.apply(shown["id"]) if decide is None else decide(created, delivery)
+
+
+@pytest.mark.parametrize("who", ["lj@example.org", ADMIN])
+@pytest.mark.parametrize("path", DECISIONS)
+def test_the_owner_of_an_agent_and_an_administrator_decide_for_it(
+    store, conversation, engine, post, mocker, preparations, path, who
+):
+    created, delivery = agent_of_lj(conversation, store, mocker)
+    assert decided(path, created, delivery, conversation, who)
+    assert store.agent(SLUG)["owner_email"] == "lj@example.org"
+
+
+@pytest.mark.parametrize("path", DECISIONS)
+def test_nobody_else_proposes_a_decision_for_an_agent(store, conversation, engine, post, mocker, preparations, path):
+    created, delivery = agent_of_lj(conversation, store, mocker)
+    before = store.size()
+    with pytest.raises(PermissionError, match="appartient à un autre compte"):
+        decided(path, created, delivery, conversation, OTHER)
+    assert store.size() == before
+
+
+@pytest.mark.parametrize("path", DECISIONS)
+def test_nobody_else_makes_a_decision_proposed_to_the_owner_of_an_agent(
+    store, conversation, engine, post, mocker, preparations, path
+):
+    created, delivery = agent_of_lj(conversation, store, mocker)
+    before = store.agent(SLUG)
+    propose, decide = DECISIONS[path]
+    shown = propose(created, delivery)
+    conversation.user_replies(email=OTHER)
+    with pytest.raises(PermissionError, match="appartient à un autre compte"):
+        agents.apply(shown["id"]) if decide is None else decide(created, delivery)
+    assert store.agent(SLUG) == before
+    assert agents.read_file(SLUG, "notes.md")["content"] == "v2\n"
+    post.assert_not_called()
+    agents.jobs.trigger_run.assert_not_called()
+
+
 def test_what_a_proposal_shows_does_not_carry_who_it_was_made_to(store, conversation, engine):
     shown = agents.plan(CONFIG, "Consignes.")
 
@@ -1316,14 +1395,16 @@ def test_what_a_proposal_shows_does_not_carry_who_it_was_made_to(store, conversa
     assert agents.show(shown["id"]) == shown
 
 
-def test_a_proposal_recorded_without_its_person_is_confirmed_as_before(
+def test_a_proposal_recorded_without_its_person_is_confirmed_by_who_decides_for_the_agent(
     store, conversation, engine, mocker, preparations
 ):
     created_v2(conversation, mocker)
-    agents.config.agent_user_email.return_value = None
     agents.present_launch(SLUG_V2)
+    with get_db() as session:
+        proposal = session.scalar(select(AgentProposal).where(AgentProposal.action == "launch"))
+        proposal.payload = {"version": proposal.payload["version"]}
 
-    conversation.user_replies(email="quelqu.un@example.org")
+    conversation.user_replies()
 
     assert agents.launch(SLUG_V2)["run_id"] == NEW_RUN
 
