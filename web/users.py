@@ -58,10 +58,11 @@ def rename(old: str, new: str) -> dict[str, int]:
     old, new = old.lower(), new.lower()
     with get_db() as session:
         left, kept = session.get(User, old), session.get(User, new)
-        if left and kept:
+        if left and kept and left is not kept:
             # Why: la personne est déjà revenue sous sa nouvelle adresse ; les deux lignes n'en font plus qu'une.
             slack_id = kept.slack_id or left.slack_id
             kept.first_seen_at = min(kept.first_seen_at, left.first_seen_at)
+            kept.last_seen_at = max(kept.last_seen_at, left.last_seen_at)
             kept.name = kept.name or left.name
             session.delete(left)
             session.flush()
@@ -71,6 +72,7 @@ def rename(old: str, new: str) -> dict[str, int]:
         session.execute(
             delete(UserFavorite).where(
                 func.lower(UserFavorite.user_id) == old,
+                UserFavorite.user_id != new,
                 select(twin.id)
                 .where(twin.user_id == new, twin.item_type == UserFavorite.item_type)
                 .where(twin.item_id == UserFavorite.item_id)
@@ -85,7 +87,7 @@ def rename(old: str, new: str) -> dict[str, int]:
         }
         waiting = 0
         for conv in session.scalars(select(Conversation).where(Conversation.pending_messages.is_not(None))):
-            # Why: une file vidée reste en base un « null » de JSON, que le filtre SQL ne retient pas.
+            # Why: une file vidée reste en base un « null » de JSON, que le filtre SQL laisse passer.
             theirs = [e for e in conv.pending_messages or [] if (e.get("author") or "").lower() == old]
             if theirs:
                 conv.pending_messages = [

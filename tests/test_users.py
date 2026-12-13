@@ -146,12 +146,30 @@ def test_renaming_onto_an_address_already_seen_merges_the_two_people():
         assert session.scalars(select(UserFavorite.user_id)).all() == ["alice.martin@example.com"]
 
 
+def test_renaming_an_address_to_its_own_lowercase_keeps_the_person_and_their_favorites():
+    tag = uuid.uuid4().hex[:8]
+    add_user(f"alice.{tag}@example.com", name="Alice Martin", slack_id="U1")
+    conv = store.create_conversation(user_id=f"Alice.{tag}@Example.com")
+    store.add_favorite(f"alice.{tag}@example.com", "conversation", conv.id)
+    store.add_favorite(f"alice.{tag}@example.com", "report", "1")
+
+    counts = users.rename(f"Alice.{tag}@Example.com", f"alice.{tag}@example.com")
+
+    assert counts["conversations.user_id"] == 1
+    assert (known(f"alice.{tag}@example.com").name, known(f"alice.{tag}@example.com").slack_id) == (
+        "Alice Martin",
+        "U1",
+    )
+    with get_db() as session:
+        assert len(session.scalars(select(UserFavorite.id)).all()) == 2
+
+
 def test_the_slack_list_fills_only_empty_fields_and_is_safe_to_replay():
     add_user("alice@example.com")
     add_user("bob@example.com", name="Robert", slack_id="U2")
     add_user("chloe@example.com")
     add_user("dan@example.com")
-    PEOPLE = ("alice", "bob", "chloe", "dan")
+    people_seen = ("alice", "bob", "chloe", "dan")
     people = [
         [digest("alice@example.com"), "U1", "Alice Martin"],
         [digest("bob@example.com"), "U9", "Bob Durand"],
@@ -163,7 +181,9 @@ def test_the_slack_list_fills_only_empty_fields_and_is_safe_to_replay():
     assert users.fill_from_slack(people) == 3
     assert users.fill_from_slack(people) == 0
 
-    assert {user: (known(f"{user}@example.com").name, known(f"{user}@example.com").slack_id) for user in PEOPLE} == {
+    assert {
+        user: (known(f"{user}@example.com").name, known(f"{user}@example.com").slack_id) for user in people_seen
+    } == {
         "alice": ("Alice Martin", "U1"),
         "bob": ("Robert", "U2"),
         "chloe": ("Chloé Petit", None),
