@@ -40,30 +40,47 @@ se construit hors du dépôt et n'y entre pas.
 
 ## Qui lit et qui écrit une conversation
 
-Chaque conversation porte un réglage, `conversations.access` :
+Chaque conversation porte un réglage, `conversations.access`, et des membres : sa propriétaire, et les personnes
+de la table `conversation_members`.
 
-| Valeur | Lit | Écrit |
-|---|---|---|
-| `shared` (par défaut) | tout le monde | sa propriétaire |
-| `open` | tout le monde | tout le monde |
-| `restricted` | sa propriétaire, les admins | sa propriétaire |
+| Valeur | Mot affiché | Lit | Écrit |
+|---|---|---|---|
+| `shared` (par défaut) | Visible | tout le monde | ses membres |
+| `open` | Ouvert | tout le monde | tout le monde |
+| `restricted` | Privé | ses membres, les admins | ses membres |
 
 La règle vit dans `web/access.py` (voir « Qui peut faire quoi » plus bas). Les gestes d'écriture y passent,
 depuis le site comme depuis Slack, et la lecture d'une conversation aussi : sa page, son flux, ses pièces jointes,
 sa copie. Les listes et les recherches ne la suivent pas encore.
 
-Sa propriétaire ouvre une conversation, ou en réserve à nouveau l'écriture, depuis le menu de la conversation.
-`restricted` existe dans la règle, mais la page ne la propose pas : les listes ne la suivent pas encore.
+Le bouton de partage, en haut de la conversation, dit le réglage et ouvre le panneau : le réglage, puis les membres.
+Tout lecteur l'ouvre ; seule la propriétaire y change quelque chose. « Privé » existe dans la règle, mais le panneau
+ne le propose pas : les listes ne la suivent pas encore.
+
+On devient membre de trois façons :
+
+- la propriétaire ajoute une personne connue de `users`, par le champ du panneau ;
+- la propriétaire écrit `@` suivi du prénom d'une personne dans un message : la personne devient membre à l'envoi, et
+  une ligne propose d'annuler. Le prénom désigne une personne quand elle est seule à le porter ; sinon c'est la
+  partie locale de son adresse. La mention d'une autre personne que la propriétaire n'ajoute personne ;
+- on écrit dans la conversation, ce qui suppose qu'elle soit ouverte, depuis le site ou depuis son fil Slack.
+
+Un membre écrit quel que soit le réglage : refermer une conversation ouverte ne retire l'écriture à aucune personne
+qui y a écrit. La propriétaire retire un membre ; un membre se retire lui-même (« Quitter »). Une copie n'emporte
+pas les membres. Chacun retrouve les conversations dont il est membre sous « Partagées avec moi ».
+
+Le réglage et les membres se changent aussi hors d'une requête, par les fonctions de `web/sharing.py`
+(`set_access`, `add_member`, `remove_member`, `leave`, `members`) : chacune prend la conversation et l'adresse de qui
+agit, et juge elle-même sa ligne de la table.
 
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
-conversation d'un autre.
+conversation d'un autre, n'en change ni le réglage ni les membres.
 
-Une conversation venue de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site.
-Dès que sa propriétaire y écrit depuis le site, ou en change le réglage, l'écriture lui est réservée ; elle peut la
-rouvrir.
+Une conversation venue de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site, et
+en devient membre. Dès que sa propriétaire y écrit depuis le site, elle passe à « Visible » ; elle peut la rouvrir.
 
-Dans une conversation ouverte, un message écrit pendant le tour d'une autre personne attend la fin de ce tour, puis
-revient dans la barre de saisie de son auteur, qui le renvoie.
+Dans une conversation à plusieurs, un message écrit pendant le tour d'une autre personne attend la fin de ce tour,
+puis revient dans la barre de saisie de son auteur, qui le renvoie.
 
 ## Qui peut faire quoi
 
@@ -74,7 +91,7 @@ faire.
 |---|---|
 | `everyone` | sans session : les seules pages de connexion |
 | `signed_in` | toute personne connectée |
-| une condition (`can_write`, `owner_or_admin`, `admin`…) | la personne, et pour certaines l'objet |
+| une condition (`can_write`, `is_guest`, `owner_or_admin`, `admin`…) | la personne, et pour certaines l'objet |
 
 - **Chaque route nomme une ligne**, sur sa propre ligne de déclaration : `dependencies=[can("write", "conversation")]`
   (`web/can.py`). La règle est jugée avant le code de la route.
