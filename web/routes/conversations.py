@@ -385,9 +385,6 @@ def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user))
     Creates a new conversation owned by the current user with all messages copied.
     The original conversation is unchanged.
     """
-    if not user_email:
-        return JSONResponse({"error": "Authentication required"}, status_code=401)
-
     source = store.get_conversation(conv_id, include_messages=False)
     if not source:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
