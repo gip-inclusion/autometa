@@ -37,3 +37,30 @@ python -m web.users fill-from-slack '[["<empreinte>", "<identifiant Slack ou nul
 La liste se lit aussi sur l'entrée standard. Chaque entrée porte l'empreinte SHA-256 de l'adresse en minuscules, pas
 l'adresse. La commande ne remplit que des champs vides et ne crée personne ; rejouée, elle ne change rien. La liste
 se construit hors du dépôt et n'y entre pas.
+
+## Qui lit et qui écrit une conversation
+
+Chaque conversation porte un réglage, `conversations.access` :
+
+| Valeur | Lit | Écrit |
+|---|---|---|
+| `shared` (par défaut) | tout le monde | sa propriétaire |
+| `open` | tout le monde | tout le monde |
+| `restricted` | sa propriétaire, les admins | sa propriétaire |
+
+La règle vit dans `web/access.py`, sous deux formes qui disent la même chose : des fonctions sur une conversation
+en main, et un filtre SQL pour les listes. Tout geste d'écriture y passe, depuis le site comme depuis Slack. Une
+conversation qu'on ne peut pas lire répond comme une conversation qui n'existe pas.
+
+Sa propriétaire ouvre une conversation, ou en réserve à nouveau l'écriture, depuis le menu de la conversation.
+`restricted` existe dans la règle, mais la page ne la propose pas : les lectures ne la suivent pas encore.
+
+Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
+conversation d'un autre.
+
+Une conversation venue de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site.
+Dès que sa propriétaire y écrit depuis le site, ou en change le réglage, l'écriture lui est réservée ; elle peut la
+rouvrir.
+
+Dans une conversation ouverte, un message écrit pendant le tour d'une autre personne attend la fin de ce tour, puis
+revient dans la barre de saisie de son auteur, qui le renvoie.
