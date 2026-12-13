@@ -149,6 +149,13 @@ def test_the_list_offers_only_an_admin_to_see_every_conversation(client, email):
     assert ('id="everyConversation"' in page(client, "/conversations", email)) is (email == ADMIN)
 
 
+@pytest.mark.parametrize("query, checked", [("", False), ("?toutes=1", True)])
+def test_the_option_to_see_every_conversation_says_whether_it_is_on(client, query, checked):
+    box = page(client, f"/conversations{query}", ADMIN).split('id="everyConversation"')[1].split("</label>")[0]
+
+    assert ('type="checkbox" checked' in box) is checked
+
+
 # 2. La recherche par mots
 
 
@@ -459,6 +466,20 @@ def test_a_conversation_is_made_private_where_the_tracking_tables_do_not_exist()
             module.ensure_schema()
 
     assert store.get_conversation(conv_id).access == access.RESTRICTED
+
+
+@pytest.mark.usefixtures("tracking")
+def test_a_tracking_table_that_does_not_exist_leaves_the_other_one_forgotten():
+    conv_id = conversation(access.SHARED)
+    suggest(conv_id)
+    failure_detection.conversation_failures.drop(get_engine(), checkfirst=True)
+
+    try:
+        sharing.set_access(conv_id, OWNER, access.RESTRICTED)
+    finally:
+        failure_detection.ensure_schema()
+
+    assert suggestions(conv_id) == []
 
 
 # 11. Le tagueur périodique
