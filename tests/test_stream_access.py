@@ -148,6 +148,18 @@ def test_a_member_who_leaves_during_a_turn_is_refused(app):
     assert carried(seen[OWNER]) == (True, True, "done")
 
 
+def test_a_reader_of_a_conversation_deleted_during_its_turn_reads_nothing_more(app):
+    conv_id = running(access.SHARED)
+
+    async def delete(client):
+        store.delete_conversation(conv_id)
+        await runner.notify(conv_id, "queue")
+
+    seen = streams(app, conv_id, [READER], delete, ends=False)
+
+    assert carried(seen[READER]) == (True, False, "refused")
+
+
 def test_a_reader_is_refused_within_the_fallback_interval_when_no_signal_tells_of_the_change(app, mocker):
     conv_id = running(access.SHARED)
     # Why: the five seconds between two judgements pass forty times faster for the stream, not for the event loop.

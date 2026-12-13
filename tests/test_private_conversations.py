@@ -1,6 +1,7 @@
 """Une conversation privée ne se montre qu'à ses membres : listes, recherches, suggestions, alertes, tables de suivi."""
 
 import math
+import re
 
 import pytest
 from sqlalchemy import select
@@ -223,6 +224,16 @@ def test_the_list_does_not_offer_a_tag_used_only_by_a_private_conversation_of_ot
     tagged(conversation(), "zibeline")
 
     assert ("Zibeline" in page(client, f"/conversations{query}", email)) is offered
+
+
+def test_the_tags_of_the_conversations_shared_with_someone_are_counted_on_these_conversations(client):
+    tagged(conversation(access.SHARED, member=MEMBER), "zibeline")
+    tagged(conversation(access.SHARED, member=None), "loutre")
+
+    text = page(client, "/conversations?show=shared", MEMBER)
+
+    counts = dict(re.findall(r'data-tag="(zibeline|loutre)">.*?filter-count">(\d+)<', text, re.S))
+    assert counts == {"zibeline": "1", "loutre": "0"}
 
 
 # 4. Les auteurs
@@ -536,11 +547,13 @@ def test_the_agent_rereads_a_private_conversation_for_its_members(mocker, capsys
         (access.RESTRICTED, OWNER, None, True),
         (access.RESTRICTED, OWNER, MEMBER, False),
         (access.RESTRICTED, OTHER, OWNER, False),
+        (access.RESTRICTED, OTHER, None, False),
         (access.SHARED, OWNER, None, False),
         (access.OPEN, OWNER, None, False),
         (None, None, None, False),
     ],
-    ids=["private-alone", "private-with-a-member", "private-of-another", "shared", "open", "no-current-conversation"],
+    ids=["private-alone", "private-with-a-member", "private-of-another", "private-of-another-alone"]
+    + ["shared", "open", "no-current-conversation"],
 )
 def test_the_agent_lists_its_persons_private_conversations_only_in_a_conversation_only_they_read(
     mocker, capsys, level, owner, member, found

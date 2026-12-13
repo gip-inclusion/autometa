@@ -365,3 +365,4 @@ def test_the_share_panel_says_which_members_came_from_the_slack_channel(real_sto
     assert panel.status_code == 200
     assert f'data-member="{NOA}"' in panel.text
     assert (FROM_CHANNEL in panel.text) is from_channel
+    assert ("ri-slack-line text-muted" in panel.text) is from_channel
