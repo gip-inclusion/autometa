@@ -90,7 +90,8 @@ autre personne.
 Une conversation venue de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site, et
 en devient membre. Dès que sa propriétaire y écrit depuis le site, elle passe à « Visible » ; elle peut la rouvrir.
 
-Un message écrit pendant un tour, le sien ou celui d'une autre personne, attend sa fin. Quand le tour finit
+Un message écrit pendant un tour, le sien ou celui d'une autre personne, attend sa fin, que la page ait su ou non
+qu'un tour tournait ; une page au repos apprend en quelques secondes qu'un tour a commencé. Quand le tour finit
 proprement, les messages en attente partent d'eux-mêmes dans l'ordre où ils ont été envoyés, un tour par personne,
 joué en son nom ; les autres lecteurs voient qui attend et combien de messages, jamais leur texte. Mettre un message
 en attente, c'est écrire : son auteur devient membre aussitôt, et refermer la conversation pendant qu'il attend ne

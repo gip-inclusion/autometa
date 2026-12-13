@@ -229,6 +229,16 @@ def test_a_mention_of_someone_else_at_the_head_leaves_in_their_name_and_the_site
     assert [e["content"] for e in store.pending_messages(conv.id) if e["status"] == "waiting"] == ["d'Alice"]
 
 
+def test_the_others_are_told_only_of_people_whose_waiting_messages_will_leave():
+    conv = make_conversation(level=access.OPEN)
+    store.queue_message(conv.id, "de Bob", BOB)
+    store.queue_message(conv.id, "de Carol", CAROL)
+    store.update_conversation(conv.id, access=access.SHARED)
+    sharing.remove_member(conv.id, ALICE, BOB)
+
+    assert store.others_waiting(conv.id, ALICE) == [{"name": "carol", "count": 1}]
+
+
 def test_a_mention_arriving_while_nothing_runs_never_waits_not_even_behind_one_still_to_turn_away():
     conv_id, _ = store.slack_thread_conversation("C0IDLE", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "q0", ALICE, from_slack=True)
@@ -430,8 +440,8 @@ def test_once_closed_and_removed_the_mention_of_another_person_neither_waits_nor
     assert store.queue_message(conv_id, "de Bob", slack=thread("b"), author=BOB, slack_user="U2") is None
     assert store.queue_message(conv_id, "d'Alice", slack=thread("c"), author="Alice@Example.com") is not None
     assert store.close_turn(conv_id, CLEAN).next.prompt.split("\n")[-2] == "d'Alice"
-    store.close_turn(conv_id, FAILED)
 
+    assert store.close_turn(conv_id, FAILED).next is None
     assert store.start_turn(conv_id, "de Bob", BOB) is None
     assert store.start_turn(conv_id, "d'Alice", ALICE) is not None
 

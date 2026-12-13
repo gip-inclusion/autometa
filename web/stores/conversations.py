@@ -906,10 +906,10 @@ class ConversationsMixin:
             return session.scalar(select(ConvModel.pending_messages).where(ConvModel.id == conv_id)) or []
 
     def others_waiting(self, conv_id: str, reader: str | None) -> list[dict]:
-        """Les autres personnes dont des messages attendent, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
+        """Les autres personnes dont des messages partiront, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
-            counts = Counter(author_of(c, e) for e in with_status((c.pending_messages if c else None) or [], "waiting"))
+            counts = Counter(author_of(c, e) for e in (sendable(c) if c else []))
             counts.pop((reader or "").lower(), None)
             names = dict(
                 session.execute(select(UserModel.email, UserModel.name).where(UserModel.email.in_(counts))).all()
