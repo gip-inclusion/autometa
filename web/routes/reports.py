@@ -17,6 +17,7 @@ from web.database import get_db, store
 from web.deps import get_current_user, templates
 from web.models import Report
 
+from .conversations import refusal
 from .html import get_sidebar_data
 
 logger = logging.getLogger(__name__)
@@ -227,6 +228,10 @@ async def create_report(request: Request, user_email: str = Depends(get_current_
     data = await request.json()
     if not data or "title" not in data or "content" not in data:
         return JSONResponse({"error": "Missing title or content"}, status_code=400)
+    # Why: un rapport rattaché à une conversation y ajoute un message : c'est une écriture dans cette conversation.
+    source = data.get("source_conversation_id")
+    if source and (refused := refusal(store.get_conversation(source, include_messages=False), user_email)):
+        return refused
 
     report = store.create_report(
         title=data["title"],

@@ -272,7 +272,7 @@
   <!-- Fixed chat bar at bottom -->
   <div class="chat-bar-container">
     <div class="container">
-      {% if current_conv and not can_write %}
+      {% if current_conv and (can_relaunch or not can_write) %}
       {% if can_relaunch %}
       <!-- Admin relaunch button for stuck shared conversations -->
       <div class="chat-bar chat-bar-readonly">

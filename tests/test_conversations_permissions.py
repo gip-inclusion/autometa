@@ -25,6 +25,10 @@ WRITES = [
     pytest.param("POST", API + "/files", {"files": {"file": ("a.txt", b"x")}}, "exploration", id="joindre un fichier"),
     pytest.param("POST", API + "/files/0/copy", {}, "exploration", id="copier un fichier"),
 ]
+AUTHOR_ONLY = [
+    pytest.param("DELETE", API + "/queue/0", {}, id="reprendre un message en attente"),
+    pytest.param("POST", API + "/queue/returned/ack", {"json": {"ids": []}}, id="accuser les messages rendus"),
+]
 OWNER_ONLY = [
     pytest.param("DELETE", API, {}, id="supprimer"),
     pytest.param("PUT", API + "/access", {"json": {"access": "open"}}, id="changer le réglage"),
@@ -69,7 +73,7 @@ def test_whoever_cannot_read_a_conversation_gets_the_answer_of_a_missing_one(cli
     assert untouched(conv.id)
 
 
-@pytest.mark.parametrize("method, path, kwargs", OWNER_ONLY)
+@pytest.mark.parametrize("method, path, kwargs", [*OWNER_ONLY, *AUTHOR_ONLY])
 def test_an_owner_s_gesture_on_an_unreadable_conversation_gets_the_answer_of_a_missing_one(
     client, method, path, kwargs
 ):
@@ -191,3 +195,47 @@ def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_na
     assert [(m.type, m.author_email) for m in kept.messages] == [("user", OTHER)]
     assert (kept.turn_user, kept.user_id) == (OTHER, OWNER)
     assert outside.submit.await_args.args[3] == OTHER
+
+
+REPORT = {"title": "Rapport", "content": "contenu"}
+
+
+@pytest.mark.parametrize(
+    "level, email, status",
+    [
+        (access.RESTRICTED, OTHER, 404),
+        (access.SHARED, OTHER, 403),
+        (access.SHARED, ADMIN, 403),
+        (access.OPEN, OTHER, 201),
+        (access.SHARED, OWNER, 201),
+    ],
+)
+def test_a_report_is_attached_to_a_conversation_only_by_whoever_can_write_in_it(client, level, email, status):
+    conv = conversation(level)
+
+    r = client.post("/api/reports", json=REPORT | {"source_conversation_id": conv.id}, **signed_in(email))
+
+    assert r.status_code == status
+    assert [m.type for m in store.get_conversation(conv.id).messages] == (["report"] if status == 201 else [])
+
+
+def test_a_report_for_an_unreadable_conversation_gets_the_answer_of_a_missing_one(client):
+    conv = conversation(access.RESTRICTED)
+    asked = [
+        client.post("/api/reports", json=REPORT | {"source_conversation_id": conv_id}, **signed_in(OTHER))
+        for conv_id in (conv.id, new_conv_id())
+    ]
+
+    assert (asked[0].status_code, asked[0].json()) == (asked[1].status_code, asked[1].json())
+
+
+@pytest.mark.parametrize("level", [access.SHARED, access.OPEN])
+def test_an_admin_is_offered_to_relaunch_someone_else_s_stuck_conversation_whatever_its_setting(client, level):
+    conv = store.create_conversation(user_id=OWNER)
+    store.add_message(conv.id, "user", "sans réponse")
+    store.update_conversation(conv.id, access=level)
+
+    page = client.get(f"/c/{conv.id}", **signed_in(ADMIN)).text
+
+    assert 'id="relaunchBtn"' in page
+    assert 'id="chatInput"' not in page
