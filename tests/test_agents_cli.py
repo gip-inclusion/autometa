@@ -80,7 +80,11 @@ def test_parse_top_level_tool_result():
     assert messages[0].content == {"tool": "Read", "output": "data"}
 
 
-@pytest.mark.parametrize(("flag", "is_error"), [({}, False), ({"is_error": True}, True)], ids=["abouti", "en-échec"])
+@pytest.mark.parametrize(
+    ("flag", "is_error"),
+    [({}, None), ({"is_error": False}, False), ({"is_error": True}, True)],
+    ids=["issue-non-dite", "abouti", "en-échec"],
+)
 def test_parse_user_tool_result_block_keeps_the_call_it_answers_and_its_outcome(flag, is_error):
     block = {"type": "tool_result", "tool_use_id": "toolu_0123456789", "content": "result", **flag}
     messages = parse({"type": "user", "message": {"content": [block]}})

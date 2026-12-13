@@ -651,7 +651,7 @@ class CLIBackend(AgentBackend):
                             content={
                                 "tool": block.get("tool_use_id", "")[:8],
                                 "tool_use_id": block.get("tool_use_id"),
-                                "is_error": bool(block.get("is_error")),
+                                "is_error": block.get("is_error"),
                                 "output": result_content,
                             },
                             raw=event,
