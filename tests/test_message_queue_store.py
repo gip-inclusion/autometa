@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from web import access
+from web import access, sharing
 from web.database import page_entries, store
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
@@ -274,7 +274,7 @@ def test_a_mention_may_wait_behind_others_between_two_turns_but_never_in_an_idle
     assert store.queue_message(conv.id, "seconde", slack=thread("b"), author=BOB) is not None
 
 
-def test_once_locked_the_mentions_of_others_leave_the_queue_and_the_owners_stay():
+def test_once_locked_and_removed_the_mentions_of_others_leave_the_queue_and_the_owners_stay():
     conv_id, _ = store.slack_thread_conversation("C0LOCK", f"{uuid.uuid4().int % 10**10}.000100", "Alice@example.com")
     store.start_turn(conv_id, "q0", ALICE, from_slack=True)
     store.queue_message(conv_id, "de Bob", slack=thread("a"), author=BOB, slack_user="U2")
@@ -282,6 +282,7 @@ def test_once_locked_the_mentions_of_others_leave_the_queue_and_the_owners_stay(
     assert store.turned_away(conv_id) == []
 
     store.queue_message(conv_id, "d'Alice sur le site")
+    sharing.remove_member(conv_id, ALICE, BOB)
     away = store.turned_away(conv_id)
 
     assert [(e["content"], e["slack_user"]) for e in away] == [("de Bob", "U2")]
@@ -420,11 +421,12 @@ def test_a_person_owns_conversations_whatever_the_case_of_their_address():
     assert store.owns_conversations("personne@example.com") is False
 
 
-def test_once_locked_the_mention_of_another_person_neither_waits_nor_starts_nor_gets_a_turn():
+def test_once_closed_and_removed_the_mention_of_another_person_neither_waits_nor_starts_nor_gets_a_turn():
     conv_id, _ = store.slack_thread_conversation("C0SHUT", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "q0", ALICE, from_slack=True)
-    store.queue_message(conv_id, "de Bob, avant le verrou", slack=thread("a"), author=BOB, slack_user="U2")
+    store.queue_message(conv_id, "de Bob, avant la fermeture", slack=thread("a"), author=BOB, slack_user="U2")
     store.update_conversation(conv_id, access=access.SHARED)
+    sharing.remove_member(conv_id, ALICE, BOB)
 
     assert store.queue_message(conv_id, "de Bob", slack=thread("b"), author=BOB, slack_user="U2") is None
     assert store.queue_message(conv_id, "d'Alice", slack=thread("c"), author="Alice@Example.com") is not None
@@ -553,6 +555,7 @@ def test_someone_who_can_no_longer_write_has_their_waiting_message_handed_back_n
     store.start_turn(conv.id, "q1", BOB)
     store.queue_message(conv.id, "q2", BOB)
     store.update_conversation(conv.id, access=access.SHARED)
+    sharing.remove_member(conv.id, ALICE, BOB)
 
     assert store.end_turn(conv.id, flush=True) == []
 
@@ -567,6 +570,7 @@ def test_a_site_message_of_someone_who_can_no_longer_write_comes_back_even_while
     store.queue_message(conv_id, "de Bob, du site", BOB)
     store.queue_message(conv_id, "de Bob, par Slack", slack=thread("a"), author=BOB, slack_user="U2")
     store.update_conversation(conv_id, access=access.SHARED)
+    sharing.remove_member(conv_id, ALICE, BOB)
 
     assert store.end_turn(conv_id, flush=True) == []
 
@@ -574,3 +578,25 @@ def test_a_site_message_of_someone_who_can_no_longer_write_comes_back_even_while
     assert contents(conv_id, "waiting") == ["de Bob, par Slack"]
     assert [e["content"] for e in store.turned_away(conv_id)] == ["de Bob, par Slack"]
     assert store.next_turn(conv_id) is None
+
+
+@pytest.mark.parametrize(
+    "close",
+    [
+        lambda conv_id: store.update_conversation(conv_id, access=access.SHARED),
+        lambda conv_id: store.queue_message(conv_id, "d'Alice sur le site"),
+    ],
+    ids=["closed", "locked_from_the_site"],
+)
+def test_a_mention_queued_while_open_still_gets_its_turn_in_its_author_s_name_once_closed(close):
+    conv_id, _ = store.slack_thread_conversation("C0MEMBER", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
+    store.start_turn(conv_id, "q0", ALICE, from_slack=True)
+    store.queue_message(conv_id, "de Bob", slack=thread("a"), author=BOB, slack_user="U2")
+
+    close(conv_id)
+
+    assert store.get_conversation(conv_id).access == access.SHARED
+    assert store.turned_away(conv_id) == []
+    assert store.end_turn(conv_id, flush=True) == []
+    _, asked, author, from_slack = store.next_turn(conv_id)
+    assert (asked.split("\n")[-2], author, from_slack) == ("de Bob", BOB, True)
