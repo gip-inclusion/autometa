@@ -79,6 +79,13 @@ Le réglage et les membres se changent aussi hors d'une requête, par les foncti
 (`set_access`, `add_member`, `remove_member`, `leave`, `members`) : chacune prend la conversation et l'adresse de qui
 agit, et juge elle-même sa ligne de la table.
 
+L'agent passe par elles, avec le skill `conversation_sharing` : il agit au nom de la personne pour qui tourne le
+tour, et n'a donc que ses droits. Ce que son dernier message écrit lui-même (le nom d'une personne, le mot du
+réglage, le lien d'une autre conversation) se fait tout de suite ; tout autre changement lui est montré et attend son
+oui dans un message ultérieur, comme pour le skill `agents`. « Les membres d'un fil Slack » sont les membres à part
+entière de l'espace qui ont écrit dans le fil d'un canal public ; un fil de canal privé n'est jamais lu. C'est une
+garde, pas une barrière : l'agent contrôle son propre environnement.
+
 La copie d'une conversation `restricted` est `restricted` elle aussi ; toute autre copie prend le réglage par défaut.
 
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
