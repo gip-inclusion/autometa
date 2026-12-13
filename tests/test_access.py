@@ -14,7 +14,7 @@ from web.stores.records import Conversation as Record
 
 OWNER, MEMBER, OTHER, ADMIN = "owner@example.org", "member@example.org", "other@example.org", "boss@example.org"
 LEVELS = (access.RESTRICTED, access.SHARED, access.OPEN)
-PEOPLE = (OWNER, OWNER.upper(), MEMBER, MEMBER.upper(), OTHER, ADMIN, None)
+PEOPLE = (OWNER, OWNER.upper(), MEMBER, MEMBER.upper(), OTHER, ADMIN, None, "")
 MEMBERS = {OWNER, OWNER.upper(), MEMBER, MEMBER.upper()}
 
 READS = {
@@ -67,7 +67,7 @@ def test_a_guest_is_a_member_who_does_not_own_the_conversation(email):
 def conversations_of_every_kind() -> dict:
     """Une conversation par réglage, par propriétaire, avec et sans membre."""
     made = {}
-    for level, owner, guest in itertools.product(LEVELS, (OWNER, OTHER, None), (MEMBER, None)):
+    for level, owner, guest in itertools.product(LEVELS, (OWNER, OTHER, None, ""), (MEMBER, None)):
         conv = store.create_conversation(user_id=owner)
         store.update_conversation(conv.id, access=level)
         if guest:

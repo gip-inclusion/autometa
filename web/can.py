@@ -20,12 +20,12 @@ Refused = access.Refused
 
 
 def delivery(delivery_id: str):
-    """Le propriétaire et l'état de l'agent d'un envoi."""
+    """Le propriétaire de l'agent d'un envoi."""
     if not delivery_id.isdecimal():
         return None
     with get_db() as session:
         return session.execute(
-            select(Agent.owner_email, Agent.status)
+            select(Agent.owner_email)
             .join(AgentRun, AgentRun.agent_id == Agent.id)
             .join(AgentDelivery, AgentDelivery.run_id == AgentRun.id)
             .where(AgentDelivery.id == int(delivery_id))

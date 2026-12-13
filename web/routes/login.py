@@ -99,6 +99,7 @@ async def callback(request: Request):
     # Why: comme oauth2-proxy, une adresse que le fournisseur dit non vérifiée n'entre pas.
     if claims.get("email_verified") in (False, "false") or not identity.allowed(email):
         logger.warning("Connexion refusée par la règle d'entrée : %s", sanitize_for_log(email))
+        request.session.pop("user", None)
         return message(
             request,
             403,

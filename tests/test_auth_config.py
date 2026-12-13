@@ -76,6 +76,16 @@ def test_the_entry_rule_reads_the_domains_and_the_addresses_the_proxy_admits(env
     assert result.stdout == f"({domains}, {emails})\n"
 
 
+@pytest.mark.parametrize("mode", [{}, APP_SETTINGS], ids=["mode proxy", "mode app"])
+@pytest.mark.parametrize("domains", ["*", "inclusion.gouv.fr, .inclusion.gouv.fr", "*.inclusion.gouv.fr"])
+def test_the_application_refuses_to_start_on_a_domain_the_proxy_reads_as_a_wildcard(mode, domains):
+    result = read_config("config.ALLOWED_EMAIL_DOMAINS", **mode, OAUTH2_PROXY_EMAIL_DOMAINS=domains)
+
+    assert result.returncode != 0
+    assert "OAUTH2_PROXY_EMAIL_DOMAINS" in result.stderr
+    assert "domaines exacts" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("env", "admin"),
     [

@@ -17,10 +17,11 @@ Toute lecture d'identité passe par `web/identity.py`.
 ## Mode `app`
 
 - **Porte fermée par défaut.** Chaque route nomme une ligne de la table d'accès (`web/access.py`, voir
-  `docs/utilisateurs.md`) ; toutes exigent une session, sauf les routes de connexion (`/login`,
-  `/oauth2/callback`, `/logout`), dont la ligne dit « tout le monde ». Les montages (`/static`, `/common`)
-  demandent la session eux aussi. `tests/test_login.py` parcourt toutes les routes de l'application réelle et
-  échoue quand une route ouverte à tous apparaît sans y être inscrite.
+  `docs/utilisateurs.md`) ; toutes exigent une session, sauf celles dont la ligne dit « tout le monde » : les
+  routes de connexion (`/login`, `/oauth2/callback`, `/logout`) et le contrôle préalable CORS de `/api/query`
+  (`OPTIONS`, que le navigateur envoie sans cookie ; la requête elle-même exige la session). Les montages
+  (`/static`, `/common`) demandent la session eux aussi. `tests/test_login.py` parcourt toutes les routes de
+  l'application réelle et échoue quand une route ouverte à tous apparaît sans y être inscrite.
 - **Connexion.** Authlib : découverte, `state`, `nonce`, PKCE S256, vérification de la signature, de
   `iss`, `aud` et de l'expiration du jeton d'identité. L'adresse de retour est lue dans la
   configuration, jamais déduite de la requête.
@@ -35,6 +36,27 @@ Toute lecture d'identité passe par `web/identity.py`.
 - **Nom.** Le nom du jeton d'identité est écrit dans `users` à la connexion (`web.users.seen`).
 - **Déconnexion.** Elle ferme la session d'Autometa, pas celle du fournisseur d'identité.
 
+## Écritures : la garde d'origine
+
+Dans les deux modes, une requête `POST`, `PUT`, `PATCH` ou `DELETE` n'est admise que si elle vient
+d'une page de l'application (`web/origin.py`, un middleware : il couvre toutes les routes, les
+montages et les adresses sans route). Le cookie de session, comme celui du proxy, part aussi avec
+une requête écrite par un autre site du même domaine : `SameSite=Lax` ne l'arrête pas.
+
+| La requête porte | Décision |
+|---|---|
+| `Sec-Fetch-Site: same-origin` | admise |
+| `Sec-Fetch-Site` d'une autre valeur (`same-site`, `cross-site`, `none`) | refusée, 403 |
+| pas de `Sec-Fetch-Site`, un `Origin` égal à `Host` | admise |
+| pas de `Sec-Fetch-Site`, un autre `Origin` | refusée, 403 |
+| ni l'un ni l'autre, ni `Cookie` ni `Authorization` (un appelant hors navigateur) | admise |
+| ni l'un ni l'autre, avec `Cookie` ou `Authorization` | refusée, 403 |
+
+Seule exception : `POST /api/query` accepte aussi un `Origin` de `CORS_ALLOWED_ORIGINS`. Un script qui
+appelle l'application avec un cookie ou un `Authorization` envoie `Origin` (l'adresse de
+l'application). Dans les tests, tout `TestClient` parle comme une page de l'application
+(`tests/conftest.py`) ; un test de contrefaçon écrit ses propres en-têtes.
+
 ## Variables
 
 Le mode `app` reprend les réglages d'oauth2-proxy sous leurs noms : passer d'un mode à l'autre ne
@@ -48,7 +70,7 @@ demande pas de les recopier.
 | `OAUTH2_PROXY_OIDC_ISSUER_URL` | Émetteur OIDC. |
 | `OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` | Client OIDC. |
 | `OAUTH2_PROXY_REDIRECT_URL` | Adresse de retour, `…/oauth2/callback` dans les deux modes. |
-| `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. |
+| `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. `*` ou `.domaine`, qu'oauth2-proxy accepte, arrêtent le démarrage dans les deux modes. |
 | `OAUTH2_ALLOWED_EMAILS` | Adresses admises hors de ces domaines. |
 | `ADMIN_USERS` | Admins. Sans cette variable, `admin@localhost` n'est admin que sur un poste local. |
 

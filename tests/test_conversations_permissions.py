@@ -4,13 +4,13 @@ import re
 
 import pytest
 
-from tests.identity import from_the_site, signed_in
+from tests.identity import signed_in
 from web import access
 from web.can import REFUSED
 from web.database import store
 from web.db import get_db
 from web.helpers import new_conv_id
-from web.models import Conversation
+from web.models import Conversation, Message
 from web.stores.conversations import join
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
@@ -65,7 +65,7 @@ def conversation(level: str, conv_type: str = "exploration", slack_thread=None):
 
 
 def answer(client, method: str, path: str, kwargs: dict, conv_id: str, email: str) -> tuple[int, object]:
-    r = client.request(method, path.format(conv_id), **kwargs, **from_the_site(email))
+    r = client.request(method, path.format(conv_id), **kwargs, **signed_in(email))
     return r.status_code, r.json() if r.content else None
 
 
@@ -212,6 +212,25 @@ def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_na
     assert outside.submit.await_args.args[3] == OTHER
 
 
+@pytest.mark.parametrize("known, replayed_as", [(True, OTHER), (False, OWNER)])
+def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_else_the_owner_s(
+    client, outside, known, replayed_as
+):
+    conv = store.create_conversation(user_id=OWNER)
+    store.update_conversation(conv.id, access=access.OPEN)
+    question = store.start_turn(conv.id, "sans réponse", OTHER)
+    store.update_conversation(conv.id, needs_response=False, turn_user=None)
+    if not known:
+        with get_db() as session:
+            session.get(Message, question.id).author_email = None
+
+    r = client.post(f"/api/conversations/{conv.id}/relaunch", **signed_in(ADMIN))
+
+    assert r.status_code == 200
+    assert store.get_conversation(conv.id).turn_user == replayed_as
+    assert outside.submit.await_args.args[3] == replayed_as
+
+
 REPORT = {"title": "Rapport", "content": "contenu"}
 
 
@@ -269,7 +288,7 @@ def test_a_restricted_conversation_is_read_by_its_owner_and_admins_and_refused_t
     conv = conversation(access.RESTRICTED)
 
     statuses = {
-        email: client.request(method, path.format(conv.id), **from_the_site(email)).status_code
+        email: client.request(method, path.format(conv.id), **signed_in(email)).status_code
         for email in (OWNER, OTHER, ADMIN)
     }
 
@@ -299,3 +318,43 @@ def test_the_stream_of_a_restricted_conversation_is_refused_to_the_others(client
     conv = conversation(access.RESTRICTED)
 
     assert client.get(f"/api/conversations/{conv.id}/stream", **signed_in(OTHER)).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "level, copier, copied_as",
+    [
+        (access.RESTRICTED, OWNER, access.RESTRICTED),
+        (access.RESTRICTED, ADMIN, access.RESTRICTED),
+        (access.SHARED, OTHER, access.SHARED),
+        (access.OPEN, OTHER, access.SHARED),
+    ],
+)
+def test_the_copy_of_a_restricted_conversation_is_restricted_and_any_other_takes_the_default(
+    client, level, copier, copied_as
+):
+    conv = conversation(level)
+
+    copy = client.post(f"/api/conversations/{conv.id}/fork", **signed_in(copier)).json()["id"]
+
+    assert store.get_conversation(copy).access == copied_as
+    assert client.get(f"/api/conversations/{copy}", **signed_in("zoe@example.com")).status_code == (
+        403 if copied_as == access.RESTRICTED else 200
+    )
+
+
+@pytest.mark.parametrize("email, status", [(OTHER, 403), (OWNER, 200), (ADMIN, 200)])
+def test_a_restricted_conversation_is_flagged_only_by_whoever_can_read_it(client, mocker, email, status):
+    alert = mocker.patch("web.routes.conversations.threading").Thread
+    conv = conversation(access.RESTRICTED)
+
+    r = client.post(f"/api/conversations/{conv.id}/flag", data={"reason": "hors sujet"}, **signed_in(email))
+
+    assert r.status_code == status
+    assert store.get_conversation(conv.id).flag_user_id == (email if status == 200 else None)
+    assert alert.called is (status == 200)
+
+
+def test_flagging_a_conversation_that_does_not_exist_is_not_found(client):
+    r = client.post(f"/api/conversations/{new_conv_id()}/flag", data={"reason": "x"}, **signed_in(OTHER))
+
+    assert r.status_code == 404

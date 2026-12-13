@@ -48,9 +48,11 @@ def readable_by(email: str | None) -> ColumnElement[bool]:
     """Le filtre des conversations que cette personne peut lire : la même règle que `can_read`."""
     if is_admin(email):
         return true()
+    if not email:
+        return Conversation.access != RESTRICTED
     return or_(
         Conversation.access != RESTRICTED,
-        func.lower(Conversation.user_id) == (email or "").lower(),
+        func.lower(Conversation.user_id) == email.lower(),
         member_is(email),
     )
 
@@ -109,7 +111,7 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("leave", "conversation"): is_guest,
     ("search", "user"): signed_in,
     ("delete", "conversation"): owner_or_admin,
-    ("flag", "conversation"): signed_in,
+    ("flag", "conversation"): can_read,
     ("unflag", "conversation"): flagger_or_admin,
     ("review", "conversation"): admin,
     ("relaunch", "conversation"): admin,
@@ -134,4 +136,5 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("read", "source"): signed_in,
     ("read", "tag_manager"): signed_in,
     ("run", "query"): signed_in,
+    ("preflight", "query"): everyone,
 }

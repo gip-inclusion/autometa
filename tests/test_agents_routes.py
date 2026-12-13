@@ -2,6 +2,7 @@ import logging
 
 import pytest
 from sqlalchemy import select
+from starlette.testclient import TestClient
 
 from lib import agent_delivery
 from web.db import get_db
@@ -177,17 +178,17 @@ def test_only_the_owner_or_an_admin_decides(client, post, decision):
 @pytest.mark.parametrize(
     ("headers", "status"),
     [
-        ({}, 403),
         ({"Sec-Fetch-Site": "cross-site"}, 403),
         ({"Sec-Fetch-Site": "same-site"}, 403),
         ({"Origin": "https://evil.example"}, 403),
+        ({"Cookie": "_oauth2_proxy=x"}, 403),
         ({"Origin": "http://testserver"}, 200),
         ({"Sec-Fetch-Site": "same-origin"}, 200),
     ],
 )
-def test_a_decision_must_come_from_the_page_itself(client, post, headers, status):
+def test_a_decision_must_come_from_the_page_itself(app, post, headers, status):
     delivery_id = make_delivery()
-    assert decide(client, delivery_id, "approve", headers=headers).status_code == status
+    assert decide(TestClient(app, headers={}), delivery_id, "approve", headers=headers).status_code == status
     assert post.call_count == (status == 200)
 
 

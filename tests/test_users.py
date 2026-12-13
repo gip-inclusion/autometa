@@ -211,6 +211,25 @@ def test_renaming_an_address_to_its_own_lowercase_keeps_the_person_and_their_fav
         assert len(session.scalars(select(UserFavorite.id)).all()) == 2
 
 
+def test_renaming_an_address_stored_in_several_spellings_keeps_each_favorite_once_and_the_new_address_first():
+    conv = store.create_conversation(user_id="Camille.Martin@example.org")
+    for spelling in ("Camille.Martin@example.org", "CAMILLE.MARTIN@example.org"):
+        store.add_favorite(spelling, "conversation", conv.id)
+        store.add_favorite(spelling, "report", "1")
+    store.add_favorite("camille.martin@example.org", "report", "1")
+    with get_db() as session:
+        kept = session.scalar(select(UserFavorite.id).where(UserFavorite.user_id == "camille.martin@example.org"))
+
+    users.rename("Camille.Martin@example.org", "camille.martin@example.org")
+
+    with get_db() as session:
+        favorites = session.execute(select(UserFavorite.user_id, UserFavorite.item_type, UserFavorite.id)).all()
+    assert sorted(f[:2] for f in favorites) == [
+        ("camille.martin@example.org", kind) for kind in ("conversation", "report")
+    ]
+    assert kept in [f.id for f in favorites]
+
+
 def test_the_slack_list_fills_only_empty_fields_and_is_safe_to_replay():
     add_user("alice@example.com")
     add_user("bob@example.com", name="Robert", slack_id="U2")

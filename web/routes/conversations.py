@@ -20,7 +20,7 @@ from web.concurrency import run_in_thread
 from web.conversation_embeddings.query_embedding import embed_query, is_embedding_model_ready
 from web.database import page_entries, store
 from web.db import get_db
-from web.deps import get_current_user, same_origin, templates
+from web.deps import get_current_user, templates
 from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
@@ -174,7 +174,7 @@ def flag_conversation(
     conv = store.get_conversation(conv_id, include_messages=False)
     if conv is None:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if conv.flag_user_id is not None and conv.flag_user_id != user_email and not access.is_admin(user_email):
+    if not access.flagger_or_admin(conv, user_email):
         return JSONResponse({"error": "Already flagged by another user"}, status_code=409)
     is_new_flag = conv.flagged_at is None
     store.flag_conversation(conv_id, user_email, reason)
@@ -355,7 +355,7 @@ async def set_conversation_access(conv_id: str, request: Request, user_email: st
     return share_fragment(request, conv_id, user_email) if from_panel else {"access": level}
 
 
-@router.post("/{conv_id}/members", dependencies=[can("invite", "conversation"), Depends(same_origin)])
+@router.post("/{conv_id}/members", dependencies=[can("invite", "conversation")])
 def add_conversation_member(
     conv_id: str, request: Request, email: str = Form(max_length=320), user_email: str = Depends(get_current_user)
 ):
@@ -433,9 +433,6 @@ def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user))
     Creates a new conversation owned by the current user with all messages copied.
     The original conversation is unchanged.
     """
-    if not user_email:
-        return JSONResponse({"error": "Authentication required"}, status_code=401)
-
     source = store.get_conversation(conv_id, include_messages=False)
     if not source:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
@@ -606,9 +603,11 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
             {"error": "Une conversation venue de Slack ne se relance pas : redemander depuis Slack ou le site."},
             status_code=409,
         )
-    if not store.restart_turn(conv_id):
+    # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
+    author = last_user_msg.author_email or conv.user_id
+    if not store.restart_turn(conv_id, author):
         return JSONResponse(TURN_RUNNING, status_code=409)
-    await runner.submit(conv_id, last_user_msg.content, history, conv.user_id, session_id=conv.session_id)
+    await runner.submit(conv_id, last_user_msg.content, history, author, session_id=conv.session_id)
 
     return {"status": "relaunched", "after_id": last_user_msg.id}
 

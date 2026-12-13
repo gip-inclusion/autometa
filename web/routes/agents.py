@@ -13,7 +13,7 @@ from lib import agent_config, agent_delivery
 from web import access
 from web.can import can
 from web.db import get_db
-from web.deps import get_current_user, same_origin, templates
+from web.deps import get_current_user, templates
 from web.models import Agent, AgentDelivery, AgentRun
 
 from .html import get_sidebar_data
@@ -26,10 +26,6 @@ router = APIRouter()
 DECIDED = ("pending_send", "sending", "sent", "failed", "refused", "rejected")
 
 Slug = Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9-]{2,40}$")]
-
-
-def may_review(user_email: str, owner_email: str) -> bool:
-    return user_email == owner_email or access.is_admin(user_email)
 
 
 def modes(agent: Agent) -> list[str]:
@@ -46,7 +42,7 @@ def review_queue(user_email: str) -> list[dict]:
             .order_by(AgentDelivery.id)
         ).all()
         return [
-            {**agent_delivery.as_dict(d), "agent": a.slug, "may_review": may_review(user_email, a.owner_email)}
+            {**agent_delivery.as_dict(d), "agent": a.slug, "may_review": access.agent_owner_or_admin(a, user_email)}
             for d, a in rows
         ]
 
@@ -118,7 +114,7 @@ def agent_page(slug: Slug, request: Request, user_email: str = Depends(get_curre
                 "deliveries": [
                     {
                         **agent_delivery.as_dict(d),
-                        "may_review": agent.status == "active" and may_review(user_email, agent.owner_email),
+                        "may_review": agent.status == "active" and access.agent_owner_or_admin(agent, user_email),
                     }
                     for d in deliveries
                 ],
@@ -153,9 +149,7 @@ def not_pending(exc: agent_delivery.DeliveryNotPending) -> JSONResponse:
     return JSONResponse({"error": "cet envoi n'attend pas de relecture"}, status_code=409)
 
 
-@router.post(
-    "/api/agents/deliveries/{delivery_id}/approve", dependencies=[can("decide", "delivery"), Depends(same_origin)]
-)
+@router.post("/api/agents/deliveries/{delivery_id}/approve", dependencies=[can("decide", "delivery")])
 def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
     if refused := reviewed(delivery_id, user_email):
         return refused
@@ -166,9 +160,7 @@ def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_use
     return {"id": delivery_id, "status": status, "approved_by": user_email}
 
 
-@router.post(
-    "/api/agents/deliveries/{delivery_id}/reject", dependencies=[can("decide", "delivery"), Depends(same_origin)]
-)
+@router.post("/api/agents/deliveries/{delivery_id}/reject", dependencies=[can("decide", "delivery")])
 def reject_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
     if refused := reviewed(delivery_id, user_email):
         return refused

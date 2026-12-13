@@ -310,6 +310,7 @@ class ConversationsMixin:
                 file_path=source.file_path,
                 status="active",
                 forked_from=source_conv_id,
+                access=access.RESTRICTED if source.access == access.RESTRICTED else access.SHARED,
                 created_at=now,
                 updated_at=now,
             )
@@ -774,10 +775,10 @@ class ConversationsMixin:
             sent, asked, from_slack = leave(session, c, group)
             return sent[-1].id, asked, group[0].get("author") or c.user_id, from_slack
 
-    def restart_turn(self, conv_id: str) -> bool:
-        """Passe la conversation en cours pour rejouer sa dernière question ; faux si un tour y tourne déjà."""
+    def restart_turn(self, conv_id: str, author: str | None = None) -> bool:
+        """Passe la conversation en cours, au nom de `author`, pour rejouer sa question ; faux si un tour y tourne déjà."""
         with get_db() as session:
-            return claim_turn(session, conv_id)
+            return claim_turn(session, conv_id, author)
 
     def queue_message(
         self, conv_id: str, content: str, author: str | None = None, **slack: str

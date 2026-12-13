@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select, text
 
-from tests.identity import from_the_site, signed_in
+from tests.identity import signed_in
 from web import access, sharing, users
 from web.database import store
 from web.db import get_db
@@ -109,7 +109,7 @@ def gestures(level: str) -> dict:
 
 
 def send(client, conv_id: str, email: str, content: str = "q", **more):
-    return client.post(API.format(conv_id) + "/messages", json={"content": content, **more}, **from_the_site(email))
+    return client.post(API.format(conv_id) + "/messages", json={"content": content, **more}, **signed_in(email))
 
 
 def write(client, way: str, conv_id: str, email: str) -> bool:
@@ -125,7 +125,7 @@ def write(client, way: str, conv_id: str, email: str) -> bool:
 
 
 def fragment(client, conv_id: str, email: str) -> str:
-    r = client.get(API.format(conv_id) + "/sharing", **from_the_site(email))
+    r = client.get(API.format(conv_id) + "/sharing", **signed_in(email))
     assert r.status_code == 200
     return r.text
 
@@ -161,21 +161,10 @@ def test_a_sharing_route_answers_whom_the_table_names_and_refuses_the_others_wit
     conv_id = conversation(level, GUEST)
     _, _, (method, path, body), after = gestures(level)[gesture]
 
-    status = client.request(method, API.format(conv_id) + path, **body, **from_the_site(actor)).status_code
+    status = client.request(method, API.format(conv_id) + path, **body, **signed_in(actor)).status_code
 
     assert status == (200 if actor == MAY[gesture] else 403)
     assert state(conv_id) == (after if status == 200 else (level, {GUEST}))
-
-
-@pytest.mark.parametrize("origin", [{}, {"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://ailleurs.example"}])
-def test_a_form_posted_from_another_site_adds_nobody_in_the_owners_name(client, origin):
-    conv_id = conversation()
-    headers = signed_in(OWNER)["headers"] | origin
-
-    r = client.post(API.format(conv_id) + "/members", data={"email": NEWCOMER}, headers=headers)
-
-    assert r.status_code == 403
-    assert rows(conv_id) == []
 
 
 @pytest.mark.parametrize("gesture", MAY)
@@ -184,7 +173,7 @@ def test_a_sharing_gesture_on_a_conversation_that_does_not_exist_does_nothing_an
     missing = new_conv_id()
 
     assert function(missing, OWNER, *args) is False
-    assert client.request(method, API.format(missing) + path, **body, **from_the_site(OWNER)).status_code == 404
+    assert client.request(method, API.format(missing) + path, **body, **signed_in(OWNER)).status_code == 404
     assert sharing.members(missing, OWNER) is None
     assert sharing.add_mentioned(missing, OWNER, "@Zoe") == []
 
@@ -202,7 +191,7 @@ def test_a_sharing_gesture_on_a_conversation_that_does_not_exist_does_nothing_an
 def test_the_owner_adds_a_known_person_once_under_their_lowercase_address_and_never_herself(client, email, members):
     conv_id = conversation(access.SHARED, GUEST)
 
-    r = client.post(API.format(conv_id) + "/members", data={"email": email}, **from_the_site(OWNER))
+    r = client.post(API.format(conv_id) + "/members", data={"email": email}, **signed_in(OWNER))
 
     assert r.status_code == 200
     assert rows(conv_id) == members
@@ -213,7 +202,7 @@ def test_only_a_person_autometa_knows_is_added(client):
     conv_id = conversation()
     stranger = "inconnue@example.org"
 
-    r = client.post(API.format(conv_id) + "/members", data={"email": stranger}, **from_the_site(OWNER))
+    r = client.post(API.format(conv_id) + "/members", data={"email": stranger}, **signed_in(OWNER))
 
     assert (r.status_code, r.json()) == (422, {"error": "Personne inconnue"})
     with pytest.raises(sharing.UnknownPerson):
@@ -225,7 +214,7 @@ def test_only_a_person_autometa_knows_is_added(client):
 def test_the_owner_removes_a_member_however_the_address_is_written(client, address):
     conv_id = conversation(access.SHARED, GUEST, NEWCOMER)
 
-    r = client.request("DELETE", API.format(conv_id) + "/members/" + address, **from_the_site(OWNER))
+    r = client.request("DELETE", API.format(conv_id) + "/members/" + address, **signed_in(OWNER))
 
     assert r.status_code == 200
     assert rows(conv_id) == [(NEWCOMER, OWNER)]
@@ -303,10 +292,10 @@ def test_a_removed_member_who_writes_again_is_a_member_again_only_while_the_conv
 def test_a_member_who_leaves_has_the_whole_page_reloaded_and_no_longer_writes(client):
     conv_id = conversation(access.SHARED, GUEST, NEWCOMER)
 
-    r = client.request("DELETE", API.format(conv_id) + "/membership", **from_the_site(GUEST))
+    r = client.request("DELETE", API.format(conv_id) + "/membership", **signed_in(GUEST))
 
     assert (r.status_code, r.headers["HX-Refresh"]) == (200, "true")
-    panel = client.get(API.format(conv_id) + "/sharing", **from_the_site(GUEST)).text
+    panel = client.get(API.format(conv_id) + "/sharing", **signed_in(GUEST)).text
     assert shown_members(panel) == [OWNER, NEWCOMER]
     assert 'id="convShareLeave"' not in panel
     assert rows(conv_id) == [(NEWCOMER, OWNER)]
@@ -316,18 +305,18 @@ def test_a_member_who_leaves_has_the_whole_page_reloaded_and_no_longer_writes(cl
 def test_a_member_who_leaves_a_restricted_conversation_is_told_to_reload_the_page_they_no_longer_read(client):
     conv_id = conversation(access.RESTRICTED, GUEST)
 
-    r = client.request("DELETE", API.format(conv_id) + "/membership", **from_the_site(GUEST))
+    r = client.request("DELETE", API.format(conv_id) + "/membership", **signed_in(GUEST))
 
     assert rows(conv_id) == []
     assert r.headers.get("HX-Refresh") == "true"
-    assert client.get(API.format(conv_id) + "/sharing", **from_the_site(GUEST)).status_code == 403
+    assert client.get(API.format(conv_id) + "/sharing", **signed_in(GUEST)).status_code == 403
 
 
 def test_a_copy_takes_no_member_with_it_and_leaves_those_of_the_original(client):
     conv_id = conversation(access.OPEN, GUEST)
     send(client, conv_id, NEWCOMER)
 
-    copy = client.post(API.format(conv_id) + "/fork", **from_the_site(OTHER)).json()["id"]
+    copy = client.post(API.format(conv_id) + "/fork", **signed_in(OTHER)).json()["id"]
 
     assert store.get_conversation(copy).user_id == OTHER
     assert rows(copy) == []
@@ -337,7 +326,7 @@ def test_a_copy_takes_no_member_with_it_and_leaves_those_of_the_original(client)
 def test_deleting_a_conversation_removes_its_members(client):
     conv_id, kept = conversation(access.SHARED, GUEST, NEWCOMER), conversation(access.SHARED, GUEST)
 
-    assert client.request("DELETE", API.format(conv_id), **from_the_site(OWNER)).status_code == 200
+    assert client.request("DELETE", API.format(conv_id), **signed_in(OWNER)).status_code == 200
 
     assert rows(conv_id) == []
     assert rows(kept) == [(GUEST, OWNER)]
@@ -445,7 +434,7 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
 def test_people_are_found_by_the_start_of_any_word_of_their_name_or_of_their_address_never_the_asker(
     client, query, found
 ):
-    r = client.get("/api/users", params={"q": query}, **from_the_site(OWNER))
+    r = client.get("/api/users", params={"q": query}, **signed_in(OWNER))
 
     assert r.status_code == 200
     assert {p["email"] for p in r.json()["users"]} == found
@@ -461,7 +450,7 @@ def test_a_person_is_named_by_their_first_name_when_alone_to_bear_it_and_by_the_
     found = [
         p
         for query in ("e", "j", "cam", "zo")
-        for p in client.get("/api/users", params={"q": query}, **from_the_site(OWNER)).json()["users"]
+        for p in client.get("/api/users", params={"q": query}, **signed_in(OWNER)).json()["users"]
     ]
 
     assert {p["email"]: (p["name"], p["handle"]) for p in found} == {
@@ -475,7 +464,7 @@ def test_a_person_is_named_by_their_first_name_when_alone_to_bear_it_and_by_the_
 
 
 def listed_titles(client, email: str, **params) -> list[str]:
-    page = client.get("/conversations", params={"show": "shared", **params}, **from_the_site(email))
+    page = client.get("/conversations", params={"show": "shared", **params}, **signed_in(email))
     assert page.status_code == 200
     return re.findall(r'class="conv-item-title">([^<]*)<', page.text)
 
@@ -502,7 +491,7 @@ def test_shared_with_me_lists_the_conversations_of_others_i_am_a_member_of(clien
 def test_the_sidebar_shows_shared_with_me_only_to_who_is_a_member_of_someone_else_s_conversation(client):
     conv_id = titled("Invitée ici", OWNER, GUEST)
 
-    pages = {email: client.get("/conversations", **from_the_site(email)).text for email in (OWNER, GUEST, OTHER)}
+    pages = {email: client.get("/conversations", **signed_in(email)).text for email in (OWNER, GUEST, OTHER)}
 
     shared = {email: re.search(r'<ul[^>]*id="sidebar-shared".*?</ul>', page, re.S) for email, page in pages.items()}
     assert (shared[OWNER], shared[OTHER]) == (None, None)
@@ -515,7 +504,7 @@ def test_the_sidebar_stops_showing_a_conversation_to_who_left_it(client):
 
     sharing.leave(conv_id, GUEST)
 
-    assert 'id="sidebar-shared"' not in client.get("/conversations", **from_the_site(GUEST)).text
+    assert 'id="sidebar-shared"' not in client.get("/conversations", **signed_in(GUEST)).text
     assert listed_titles(client, GUEST) == []
 
 
@@ -566,8 +555,8 @@ def test_the_panel_gives_its_controls_to_the_owner_and_only_a_way_out_to_a_membe
 def test_the_page_lets_only_the_owner_or_whoever_starts_a_conversation_name_people_in_a_message(client):
     conv_id = conversation(access.OPEN, GUEST)
 
-    pages = {email: client.get(f"/c/{conv_id}", **from_the_site(email)).text for email in (OWNER, GUEST, OTHER)}
-    new = client.get("/explorations/new", **from_the_site(GUEST), follow_redirects=True).text
+    pages = {email: client.get(f"/c/{conv_id}", **signed_in(email)).text for email in (OWNER, GUEST, OTHER)}
+    new = client.get("/explorations/new", **signed_in(GUEST), follow_redirects=True).text
 
     assert {email: "data-mention-people" in page for email, page in pages.items()} == {
         OWNER: True,

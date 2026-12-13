@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from sqlalchemy import Column, delete, func, select, update
+from sqlalchemy import Column, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -67,18 +67,23 @@ def rename(old: str, new: str) -> dict[str, int]:
             session.delete(left)
             session.flush()
             kept.slack_id = slack_id
-        # Why: un favori que les deux adresses ont posé sur le même objet n'existe qu'une fois par personne.
-        twin = aliased(UserFavorite)
-        session.execute(
-            delete(UserFavorite).where(
-                func.lower(UserFavorite.user_id) == old,
-                UserFavorite.user_id != new,
-                select(twin.id)
-                .where(twin.user_id == new, twin.item_type == UserFavorite.item_type)
-                .where(twin.item_id == UserFavorite.item_id)
-                .exists(),
+        # Why: un favori posé sur le même objet sous plusieurs graphies n'existe qu'une fois par personne ; celui de
+        # la nouvelle adresse reste.
+        ranked = (
+            select(
+                UserFavorite.id,
+                func
+                .row_number()
+                .over(
+                    partition_by=(UserFavorite.item_type, UserFavorite.item_id),
+                    order_by=(UserFavorite.user_id != new, UserFavorite.id),
+                )
+                .label("rank"),
             )
+            .where(or_(func.lower(UserFavorite.user_id) == old, UserFavorite.user_id == new))
+            .subquery()
         )
+        session.execute(delete(UserFavorite).where(UserFavorite.id.in_(select(ranked.c.id).where(ranked.c.rank > 1))))
         # Why: de même, membre d'une conversation sous ses deux adresses, la personne ne l'est qu'une fois.
         twin_member = aliased(ConversationMember)
         session.execute(
