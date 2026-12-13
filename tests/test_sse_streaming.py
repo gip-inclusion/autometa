@@ -693,7 +693,7 @@ def test_someone_else_who_writes_sees_their_own_waiting_message_and_never_the_ow
     events = _queued_stream(client, conversation.id, "q1", flush=False, email="writer@example.com")
 
     assert events == [
-        ("blocks", ["Hello agent"]),
+        ("blocks", ["Hello agent", "writer a rejoint la conversation."]),
         ("queue", ["de quelqu'un d'autre"]),
         ("queue", []),
         ("returned", ["de quelqu'un d'autre"]),
