@@ -468,7 +468,14 @@ def main() -> None:
     if args.unaudited:
         run = open_run(reader(policy), policy, args.after, args.last, audited=False)
     else:
-        run = nightly(policy, args.after, args.last)
+        try:
+            run = nightly(policy, args.after, args.last)
+        except Exception as error:
+            # Why: nobody reads the container's logs; the class alone, since the text may quote a conversation.
+            alerts.notify_alert_channel(
+                f":x: Audit des conversations : la nuit a échoué ({type(error).__name__}), voir les journaux du conteneur."
+            )
+            raise
     logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no run")
 
 

@@ -339,6 +339,19 @@ def test_a_run_another_process_is_working_on_is_left_alone(mocker):
         audit_run.nightly(POLICY)
 
 
+def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker):
+    mocker.patch("sys.argv", ["audit_run"])
+    mocker.patch("web.audit_run.nightly", side_effect=KeyError("postgresql://app:hunter2secret@db"))
+    posted = mocker.patch("web.audit_run.alerts.notify_alert_channel")
+
+    with pytest.raises(KeyError):
+        audit_run.main()
+
+    (message,) = posted.call_args.args
+    assert "KeyError" in message
+    assert "hunter2secret" not in message
+
+
 def test_a_secret_in_a_message_is_a_finding_with_no_model_involved_and_is_masked_for_the_auditors(mocker, tmp_path):
     start_after()
     _, answer = make_conversation("aaa", texts=("La base ?", "postgresql://app:hunter2secret@db.internal:5432/prod"))
