@@ -33,9 +33,11 @@ def cited_conversation(cited: str):
 
 
 def audit_note(mark: audit_marks.Mark, indent: str = "") -> tuple[str, str]:
-    """Pour un message dont l'audit a corrigé un point : une étiquette, et les corrections, une par ligne."""
-    # Why: mesuré au rejeu, dire de chaque passage s'il a été audité, ou qu'un doute non vérifié pèse sur lui, fait
-    # écarter à l'agent des acquis justes ; seule une erreur vérifiée se dit, et elle ne vise qu'un point du message.
+    """Pour un message dont l'audit a corrigé ou signalé un point : une étiquette, et les corrections, une par ligne."""
+    # Why: mesuré au rejeu, dire de chaque passage s'il a été audité fait écarter à l'agent des acquis justes ; une
+    # étiquette ne vise qu'un point du message, et un signalement non vérifié invite à revérifier, sans rien retirer.
+    if mark.level == "flagged":
+        return " [un point signalé par l'audit, non vérifié : revérifier la méthode avant de la reprendre]", ""
     # Why: dire qu'un point est faux sans dire lequel ferait douter de tout le message.
     if mark.level != "invalidated" or not mark.corrections:
         return "", ""

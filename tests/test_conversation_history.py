@@ -154,7 +154,6 @@ AUDIT_NOTES = {
     "relu-sans-erreur": ("", ""),
     "erreur-vérifiée": ("confirmed", "98 et\nnon 96."),
     "erreur-vérifiée-sans-correction": ("confirmed", ""),
-    "doute-non-vérifié": ("unverified", "à vérifier"),
 }
 
 
@@ -178,6 +177,22 @@ def test_a_passage_says_so_only_when_the_audit_corrected_a_point_of_it(monkeypat
         in read
     ) is corrected
     assert "audit" not in found + read or corrected
+
+
+def test_a_passage_says_when_the_audit_flagged_a_point_of_it_without_checking_it(monkeypatch, capsys):
+    conv = conversation(ALICE, "Bonjour")
+    answer = message(conv.id, "assistant", "Le total des orientations est 96.")
+    audit(answer, "unverified", "à vérifier")
+    flagged = "[un point signalé par l'audit, non vérifié : revérifier la méthode avant de la reprendre]"
+
+    run(monkeypatch, "--search", "total orientations")
+    found = capsys.readouterr().out
+    run(monkeypatch, "--read", conv.id, "--at", "2")
+    read = capsys.readouterr().out
+
+    assert f" assistant {flagged} : " in found
+    assert f" {flagged}\nLe total des orientations est 96." in read
+    assert "à vérifier" not in found + read
 
 
 @pytest.mark.parametrize(
@@ -204,11 +219,12 @@ def test_a_verified_correction_shows_without_waiting_for_an_admin_unless_one_ign
     assert f"Correction de l'audit : {shown}" in out or not shown
 
 
+@pytest.mark.parametrize("verification", ["confirmed", "unverified"])
 @pytest.mark.parametrize("argv", [("--show",), ("--read", "--at", "2")], ids=["show", "read"])
-def test_no_audit_correction_is_printed_on_another_users_conversation(monkeypatch, capsys, argv):
+def test_no_audit_correction_is_printed_on_another_users_conversation(monkeypatch, capsys, argv, verification):
     theirs = conversation(BOB, "Bonjour")
     answer = message(theirs.id, "assistant", "Le total des orientations est 96.")
-    audit(answer, "confirmed", "98 et non 96.")
+    audit(answer, verification, "98 et non 96.")
 
     run(monkeypatch, argv[0], theirs.id, *argv[1:])
 
