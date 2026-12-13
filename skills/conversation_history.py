@@ -5,6 +5,8 @@ import json
 import re
 import sys
 
+from sqlalchemy.exc import OperationalError
+
 from web import config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
@@ -105,7 +107,17 @@ def main() -> None:
         sys.exit(2)
 
     if text is not None:
-        search(text, EXCHANGES if args.search is not None else ("tool_use",), user_email)
+        try:
+            search(text, EXCHANGES if args.search is not None else ("tool_use",), user_email)
+        except OperationalError as error:
+            # 57014 : requête annulée, ici par le délai que le store fixe à la recherche.
+            if error.orig.pgcode != "57014":
+                raise
+            print(
+                "Recherche interrompue : elle a dépassé le délai accordé. L'historique n'a pas été lu : ne pas en "
+                "conclure qu'il ne contient rien sur le sujet. Relire plutôt une conversation de la liste avec --show."
+            )
+            sys.exit(1)
     elif args.read:
         conversation = cited_conversation(args.read)
         first, last = max(args.at - args.span, 1), args.at + args.span

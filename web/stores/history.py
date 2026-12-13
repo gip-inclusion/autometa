@@ -66,6 +66,8 @@ PASSAGE_DETAILS = text(r"""
     where m.id = any(:ids)
 """)
 
+STATEMENT_TIMEOUT = text("set local statement_timeout = '5s'")
+
 
 class HistoryMixin:
     def search_passages(
@@ -73,6 +75,7 @@ class HistoryMixin:
     ) -> list:
         """Messages de la personne contenant au moins un des mots, les mieux classés d'abord."""
         with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
             return session.execute(
                 RANKED_PASSAGES,
                 {"words": words, "user_id": user_id, "types": list(types), "exclude_id": exclude_id, "limit": limit},
@@ -81,6 +84,7 @@ class HistoryMixin:
     def passage_details(self, message_ids: list[int], words: list[str]) -> dict:
         """Par message : sa position dans la conversation, un extrait autour des mots, le début de la sortie d'un appel."""
         with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
             rows = session.execute(PASSAGE_DETAILS, {"ids": message_ids, "query": " | ".join(words)}).all()
         return {row.id: row for row in rows}
 

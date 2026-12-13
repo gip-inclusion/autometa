@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import text
 
 from skills import conversation_history as history
 from web.database import store
@@ -181,6 +182,26 @@ def test_queries_gives_no_outcome_for_a_call_whose_output_cannot_be_told(monkeyp
     run(monkeypatch, "--queries", "orientations")
 
     assert " tool_use [issue inconnue] : " in capsys.readouterr().out
+
+
+def test_a_search_that_runs_too_long_is_stopped_and_says_the_history_was_not_read(monkeypatch, capsys, mocker):
+    conv = conversation(ALICE, "Bonjour")
+    with get_db() as session:
+        session.execute(
+            text(
+                "insert into messages (conversation_id, type, role, content, timestamp) "
+                "select :id, 'assistant', 'assistant', repeat('candidatures orientées vers une structure ', 200) || g, "
+                "now() from generate_series(1, 3000) g"
+            ),
+            {"id": conv.id},
+        )
+    mocker.patch("web.stores.history.STATEMENT_TIMEOUT", text("set local statement_timeout = '1ms'"))
+
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, "--search", "candidatures structure")
+
+    assert exc.value.code == 1
+    assert "Recherche interrompue" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("flag", ["--search", "--queries"])
