@@ -37,7 +37,8 @@ def directory(session) -> list[dict]:
     counts = Counter(word for theirs in words for word in theirs)
     people = []
     for (email, name), first in zip(users, first_names):
-        handles = [h for h in (first, local_part(email)) if h and counts[key(h)] == 1]
+        # Why: un mot sans forme ASCII (« 李伟 ») se réduit à rien, et ne distinguerait personne.
+        handles = [h for h in (first, local_part(email)) if h and key(h) and counts[key(h)] == 1]
         # Why: seul un mot que la mention sait lire en entier (lib.job_mentions.MENTION) peut désigner quelqu'un.
         handle = next((h for h in handles if mentioned_names(f"@{h}") == [h]), None)
         people.append({"email": email, "name": name or local_part(email), "handle": handle})
@@ -137,7 +138,7 @@ def leave(conv_id: str, actor: str | None) -> bool:
 
 def add_mentioned(conv_id: str, actor: str | None, text: str) -> list[dict]:
     """Fait membres les personnes que ce message désigne par `@`, si qui l'écrit en a le droit ; rend les ajoutées."""
-    tokens = {key(token) for token in mentioned_names(text)}
+    tokens = {key(token) for token in mentioned_names(text)} - {""}
     if not tokens:
         return []
     with get_db() as session:

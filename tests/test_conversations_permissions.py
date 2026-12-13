@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from tests.identity import signed_in
+from tests.identity import from_the_site, signed_in
 from web import access
 from web.can import REFUSED
 from web.database import store
@@ -65,7 +65,7 @@ def conversation(level: str, conv_type: str = "exploration", slack_thread=None):
 
 
 def answer(client, method: str, path: str, kwargs: dict, conv_id: str, email: str) -> tuple[int, object]:
-    r = client.request(method, path.format(conv_id), **kwargs, **signed_in(email))
+    r = client.request(method, path.format(conv_id), **kwargs, **from_the_site(email))
     return r.status_code, r.json() if r.content else None
 
 
@@ -269,7 +269,7 @@ def test_a_restricted_conversation_is_read_by_its_owner_and_admins_and_refused_t
     conv = conversation(access.RESTRICTED)
 
     statuses = {
-        email: client.request(method, path.format(conv.id), **signed_in(email)).status_code
+        email: client.request(method, path.format(conv.id), **from_the_site(email)).status_code
         for email in (OWNER, OTHER, ADMIN)
     }
 

@@ -20,7 +20,7 @@ from web.concurrency import run_in_thread
 from web.conversation_embeddings.query_embedding import embed_query, is_embedding_model_ready
 from web.database import page_entries, store
 from web.db import get_db
-from web.deps import get_current_user, templates
+from web.deps import get_current_user, same_origin, templates
 from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
@@ -325,7 +325,6 @@ def share_view(conv, user_email: str) -> dict:
         "conv": conv,
         "people": sharing.members(conv.id, user_email),
         "is_owner": access.is_owner(conv, user_email),
-        "is_guest": access.is_guest(conv, user_email),
         "user_email": user_email.lower(),
     }
 
@@ -356,7 +355,7 @@ async def set_conversation_access(conv_id: str, request: Request, user_email: st
     return share_fragment(request, conv_id, user_email) if from_panel else {"access": level}
 
 
-@router.post("/{conv_id}/members", dependencies=[can("invite", "conversation")])
+@router.post("/{conv_id}/members", dependencies=[can("invite", "conversation"), Depends(same_origin)])
 def add_conversation_member(
     conv_id: str, request: Request, email: str = Form(max_length=320), user_email: str = Depends(get_current_user)
 ):
@@ -493,7 +492,6 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     user_msg = store.start_turn(conv_id, content, user_email)
     if user_msg is None:
         return JSONResponse(TURN_RUNNING, status_code=409)
-    added = sharing.add_mentioned(conv_id, user_email, content)
     if conv.origin == "slack":
         # Why: la conversation vient d'être verrouillée pour Slack ; le suivi écarte les mentions qui attendaient.
         await runner.notify(conv_id, "queue")
@@ -520,6 +518,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     mentions = None
     try:
+        added = sharing.add_mentioned(conv_id, user_email, content)
         # Why: le front n'ouvre le flux qu'au retour de ce POST ; un service de jobs lent ne doit pas le retenir.
         mentions = await asyncio.wait_for(run_in_thread(job_mentions.build_context, content), timeout=5)
     except TimeoutError:

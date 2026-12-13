@@ -3,7 +3,6 @@
 import logging
 from collections import Counter
 from typing import Annotated
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import Path as PathParam
@@ -14,7 +13,7 @@ from lib import agent_config, agent_delivery
 from web import access
 from web.can import can
 from web.db import get_db
-from web.deps import get_current_user, templates
+from web.deps import get_current_user, same_origin, templates
 from web.models import Agent, AgentDelivery, AgentRun
 
 from .html import get_sidebar_data
@@ -27,15 +26,6 @@ router = APIRouter()
 DECIDED = ("pending_send", "sending", "sent", "failed", "refused", "rejected")
 
 Slug = Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9-]{2,40}$")]
-
-
-def same_origin(request: Request) -> None:
-    """Why: the session is oauth2-proxy's cookie, which a form posted from another site would carry too."""
-    site = request.headers.get("sec-fetch-site")
-    origin = urlparse(request.headers.get("origin") or "").netloc
-    if site == "same-origin" or (site is None and origin and origin == request.headers.get("host")):
-        return
-    raise HTTPException(status_code=403, detail="requête venue d'une autre origine")
 
 
 def may_review(user_email: str, owner_email: str) -> bool:

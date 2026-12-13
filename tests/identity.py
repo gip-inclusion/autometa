@@ -32,3 +32,8 @@ def signed_in_as(email: str, name: str | None = None) -> dict:
 def signed_in(email: str) -> dict:
     """Les arguments d'une requête faite au nom de cette personne."""
     return {"headers": signed_in_as(email)}
+
+
+def from_the_site(email: str) -> dict:
+    """Les arguments d'une requête que la page du site fait au nom de cette personne : le navigateur dit d'où elle part."""
+    return {"headers": signed_in_as(email) | {"Sec-Fetch-Site": "same-origin"}}
