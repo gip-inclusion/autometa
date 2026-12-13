@@ -4,8 +4,10 @@ import pytest
 from sqlalchemy import select
 from starlette.testclient import TestClient
 
+from tests.module_copy import module_copy
 from tests.signed_in import signed_in_as
 from tests.test_login import MEMBER, sign_in
+from web import identity
 from web.database import store
 from web.db import get_db
 from web.models import User
@@ -53,7 +55,7 @@ def test_behind_the_proxy_the_page_offers_no_logout(client):
 
 def test_a_session_that_ended_sends_the_page_back_to_login_and_refuses_its_requests(app_mode, client, mocker):
     cookie = signed_in_as(MEMBER)
-    mocker.patch("web.identity.time.time", return_value=9e12)
+    module_copy(mocker, identity, "time", time=mocker.Mock(return_value=9e12))
 
     page = client.get("/c/new", headers=cookie | BROWSER, follow_redirects=False)
 
