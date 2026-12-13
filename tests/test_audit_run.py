@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import subprocess
 from datetime import timedelta
@@ -5,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from web import audit_run
+from web import audit, audit_run
 from web.audit_run import Policy
 from web.db import get_db
 from web.helpers import utcnow
@@ -150,6 +151,16 @@ def test_a_night_audits_the_new_messages_and_moves_the_watermark(mocker):
     assert audit_run.nightly(POLICY) is None
 
 
+def test_a_run_keeps_the_rules_it_ran_with(mocker):
+    start_after()
+    make_conversation("aaa")
+    Models(mocker)
+
+    run = audit_run.nightly(POLICY)
+
+    assert (run.stats["policy"], run.stats["criteria"]) == (dataclasses.asdict(POLICY), ["A2", "B6", "G28"])
+
+
 def test_the_alert_channel_gets_counts_and_a_link_but_nothing_of_the_findings(mocker):
     start_after()
     _, answer = make_conversation("aaa")
@@ -249,6 +260,19 @@ def test_a_finding_already_recorded_by_an_earlier_run_is_not_recorded_twice(mock
     assert findings() == [("aaa", "MINEUR", "unverified", "to_triage")]
 
 
+def test_a_finding_recorded_twice_by_the_same_run_is_stored_once():
+    start_after()
+    _, answer = make_conversation("aaa")
+    run = audit_run.open_run(audit_run.database_rows, POLICY, None, None)
+    found = audit.Finding(**finding("aaa", answer, severity="MINEUR"))
+
+    first = audit_run.record(run, [found, found], {}, {})
+    again = audit_run.record(run, [found], {}, {})
+
+    assert (first, again) == ({"recorded": 1, "duplicate": 1, "attached": 0}, {"duplicate": 1})
+    assert findings() == [("aaa", "MINEUR", "unverified", "to_triage")]
+
+
 def test_a_turn_still_being_answered_waits_for_the_next_night(mocker):
     start_after()
     make_conversation("done")
@@ -308,6 +332,24 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
 
 
+def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
+    start_after()
+    make_conversation("fine")
+    _, hard = make_conversation("hard")
+    models = Models(mocker, found=[finding("hard", hard)], failing={"hard"})
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1, nights_per_batch=2)
+    first = audit_run.nightly(policy)
+    _, later = make_conversation("later")
+
+    second = audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.get(AuditRun, first.id)
+        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
+    assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
+    assert "1 conversation(s) abandonnée(s) après 2 nuits en échec" in models.posted.call_args_list[-2].args[0]
+
+
 def test_a_run_another_process_is_working_on_is_left_alone(mocker):
     start_after()
     make_conversation("aaa")
@@ -319,6 +361,19 @@ def test_a_run_another_process_is_working_on_is_left_alone(mocker):
 
     with pytest.raises(RuntimeError, match="still running"):
         audit_run.nightly(POLICY)
+
+
+def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker):
+    mocker.patch("sys.argv", ["audit_run"])
+    mocker.patch("web.audit_run.nightly", side_effect=KeyError("postgresql://app:hunter2secret@db"))
+    posted = mocker.patch("web.audit_run.alerts.notify_alert_channel")
+
+    with pytest.raises(KeyError):
+        audit_run.main()
+
+    (message,) = posted.call_args.args
+    assert "KeyError" in message
+    assert "hunter2secret" not in message
 
 
 def test_a_secret_in_a_message_is_a_finding_with_no_model_involved_and_is_masked_for_the_auditors(mocker, tmp_path):
@@ -367,6 +422,10 @@ def test_a_model_only_reads_and_inherits_no_secret_but_its_own_token(mocker, tmp
     command, options = run.call_args.args[0], run.call_args.kwargs
     assert command[command.index("--tools") + 1] == "Read,Grep,Glob"
     assert "--strict-mcp-config" in command
+    assert (command[command.index("--setting-sources") + 1], command[command.index("--permission-mode") + 1]) == (
+        "",
+        "dontAsk",
+    )
     assert set(options["env"]) == {"PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN"}
     assert (options["cwd"], options["env"]["HOME"], options["timeout"]) == (work, str(tmp_path / "home"), 300)
 

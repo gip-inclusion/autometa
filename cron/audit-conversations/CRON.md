@@ -11,6 +11,8 @@ L'audit lit les messages arrivés depuis le run précédent, les fait relire par
 de lecture, et enregistre les incidents dans les tables `audit_*`. Un message de comptes part dans le canal d'alerte ;
 le reste se lit sur la page `/audit`, réservée aux administrateurs.
 
-En production seulement : ailleurs la tâche ne fait rien. Un run interrompu est repris la nuit suivante.
+En production seulement : ailleurs la tâche ne fait rien. Un run interrompu est repris la nuit suivante. Un lot qui
+échoue plusieurs nuits de suite est abandonné : ses conversations restent non auditées, le run le note et le message
+le dit.
 
 Pour l'éteindre, ajouter `cron: false` dans ce front-matter.
