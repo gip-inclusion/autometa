@@ -69,7 +69,7 @@ demande pas de les recopier.
 | `OAUTH2_PROXY_OIDC_ISSUER_URL` | Émetteur OIDC. |
 | `OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` | Client OIDC. |
 | `OAUTH2_PROXY_REDIRECT_URL` | Adresse de retour, `…/oauth2/callback` dans les deux modes. |
-| `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. |
+| `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. `*` ou `.domaine`, qu'oauth2-proxy accepte, arrêtent le démarrage dans les deux modes. |
 | `OAUTH2_ALLOWED_EMAILS` | Adresses admises hors de ces domaines. |
 | `ADMIN_USERS` | Admins. Sans cette variable, `admin@localhost` n'est admin que sur un poste local. |
 

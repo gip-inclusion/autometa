@@ -120,6 +120,13 @@ ALLOWED_EMAIL_DOMAINS = {
     for domain in os.getenv("OAUTH2_PROXY_EMAIL_DOMAINS", "inclusion.gouv.fr").split(",")
     if domain.strip()
 }
+# Why: oauth2-proxy lit « * » comme tout domaine et « .domaine » comme ses sous-domaines ; ici ils n'admettraient
+# personne, sans rien dire.
+if wide := sorted(domain for domain in ALLOWED_EMAIL_DOMAINS if domain.startswith((".", "*"))):
+    raise ValueError(
+        f"OAUTH2_PROXY_EMAIL_DOMAINS contient « {', '.join(wide)} » : seuls des domaines exacts sont admis, "
+        "ni « * » ni « .domaine ». Écrire chaque domaine en entier."
+    )
 ALLOWED_EMAILS = {email.strip().lower() for email in os.getenv("OAUTH2_ALLOWED_EMAILS", "").split(",") if email.strip()}
 
 # Signe le cookie de session. Why: propre à l'application, jamais le secret du cookie du proxy.
