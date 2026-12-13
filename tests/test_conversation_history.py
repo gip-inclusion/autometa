@@ -153,6 +153,7 @@ AUDIT_NOTES = {
     "jamais-relu": (None, None),
     "relu-sans-erreur": ("", ""),
     "erreur-vérifiée": ("confirmed", "98 et\nnon 96."),
+    "erreur-vérifiée-sans-correction": ("confirmed", ""),
     "doute-non-vérifié": ("unverified", "à vérifier"),
 }
 
@@ -169,7 +170,7 @@ def test_a_passage_says_so_only_when_the_audit_corrected_a_point_of_it(monkeypat
     run(monkeypatch, "--read", conv.id, "--at", "2")
     read = capsys.readouterr().out
 
-    corrected = verification == "confirmed"
+    corrected = verification == "confirmed" and bool(correction)
     assert (" assistant [un point corrigé par l'audit] : " in found) is corrected
     assert ("\n    Correction de l'audit : 98 et non 96." in found) is corrected
     assert (

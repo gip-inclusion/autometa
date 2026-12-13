@@ -36,7 +36,8 @@ def audit_note(mark: audit_marks.Mark, indent: str = "") -> tuple[str, str]:
     """Pour un message dont l'audit a corrigé un point : une étiquette, et les corrections, une par ligne."""
     # Why: mesuré au rejeu, dire de chaque passage s'il a été audité, ou qu'un doute non vérifié pèse sur lui, fait
     # écarter à l'agent des acquis justes ; seule une erreur vérifiée se dit, et elle ne vise qu'un point du message.
-    if mark.level != "invalidated":
+    # Why: dire qu'un point est faux sans dire lequel ferait douter de tout le message.
+    if mark.level != "invalidated" or not mark.corrections:
         return "", ""
     lines = [f"\n{indent}Correction de l'audit : " + re.sub(r"\s+", " ", c) for c in mark.corrections]
     return " [un point corrigé par l'audit]", "".join(lines)
