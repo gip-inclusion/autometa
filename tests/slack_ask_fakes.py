@@ -6,6 +6,7 @@ from itertools import takewhile
 
 from slack_sdk.errors import SlackApiError
 
+from tests.module_copy import module_copy
 from web import access, config, slack_ask, slack_context, slack_people
 from web.stores.records import Conversation
 
@@ -258,8 +259,9 @@ def instance(mocker, monkeypatch):
     monkeypatch.setattr(slack_people, "people", {})
     monkeypatch.setattr(slack_people, "home", {"team": "T0HOME"})
     monkeypatch.setattr(slack_ask, "following", {})
-    mocker.patch.object(slack_ask.time, "sleep")
-    mocker.patch.object(slack_ask.asyncio, "sleep", mocker.AsyncMock(return_value=None))
+    # Why: remplacée sur le module asyncio lui-même, l'attente le serait pour tous les fils du processus de tests.
+    module_copy(mocker, slack_ask, "time", sleep=mocker.MagicMock())
+    module_copy(mocker, slack_ask, "asyncio", sleep=mocker.AsyncMock(return_value=None))
     mocker.patch.object(slack_ask, "generate_conversation_title")
     mocker.patch.object(slack_ask, "generate_conversation_tags")
     store = mocker.patch.object(slack_ask, "store", Store())
