@@ -1041,8 +1041,10 @@ body.has-sidebar {
   margin-top: 0;
 }
 
-/* A line where the thread enters a new day */
-.event-day {
+/* A line where the thread enters a new day, or where someone becomes a member or stops being one */
+.event-day,
+.event-member_joined,
+.event-member_left {
   display: flex;
   align-items: center;
   gap: 0.75rem;
@@ -1056,10 +1058,20 @@ body.has-sidebar {
 }
 
 .event-day::before,
-.event-day::after {
+.event-day::after,
+.event-member_joined::before,
+.event-member_joined::after,
+.event-member_left::before,
+.event-member_left::after {
   content: "";
   flex: 1;
   border-top: 1px solid var(--bs-border-color);
+}
+
+.event-member_joined,
+.event-member_left {
+  padding: 0;
+  border: 0;
 }
 
 /* User messages - right-aligned, offset from assistant */

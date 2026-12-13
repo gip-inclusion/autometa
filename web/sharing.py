@@ -10,7 +10,7 @@ from web import access
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation, ConversationMember, User
-from web.stores.conversations import join, lock_conversation
+from web.stores.conversations import join, lock_conversation, member_line
 
 # Why: « restricted » existe dans la règle, mais tant que les listes et les sorties ne la suivent pas, on ne la règle pas.
 LEVELS = (access.SHARED, access.OPEN)
@@ -114,8 +114,10 @@ def add_member(conv_id: str, actor: str | None, email: str) -> bool:
 
 
 def drop(session, conv: Conversation, email: str) -> None:
-    conv.memberships = [m for m in conv.memberships if m.email != email.lower()]
-    session.flush()
+    kept = [m for m in conv.memberships if m.email != email.lower()]
+    if len(kept) < len(conv.memberships):
+        conv.memberships = kept
+        member_line(session, conv, "member_left", email.lower())
 
 
 def remove_member(conv_id: str, actor: str | None, email: str) -> bool:

@@ -1,4 +1,4 @@
-"""A conversation as the HTML of its page: questions, answers, report cards, limit notices, action pills; on open and as a turn runs."""
+"""A conversation as the HTML of its page: questions, answers, report cards, limit notices, member lines, action pills; on open and as a turn runs."""
 
 import json
 import logging
@@ -14,6 +14,7 @@ from web import conversation_actions
 from web.database import store
 from web.helpers import format_day, to_local
 from web.slack_context import left_out
+from web.stores.conversations import MEMBER_LINES
 
 logger = logging.getLogger(__name__)
 
@@ -272,10 +273,10 @@ def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list
     for message_id, kind, content in messages:
         if kind == "assistant" and joining:
             grouped[-1][1].append((message_id, content))
-        elif kind in ("user", "assistant", "report", "limit", "slack_context"):
+        elif kind in ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES):
             grouped.append((kind, [(message_id, content)]))
         # Why: tool calls show in the sidebar; in the thread they just end the answer being joined.
-        if kind in ("user", "assistant", "report", "limit", "slack_context", "tool_use", "tool_result"):
+        if kind in ("user", "assistant", "report", "limit", "slack_context", "tool_use", "tool_result", *MEMBER_LINES):
             joining = kind == "assistant"
     return grouped, joining
 
@@ -361,10 +362,16 @@ def thread(
         if kind == "user":
             shown["question"] = parts[0][1]
             # Why: une demande venue de Slack est suivie du fil qu'elle a repris ; plusieurs parties ensemble le partagent.
-            following = next((later for later, _ in grouped[index + 1 :] if later != "user"), None)
+            following = next((later for later, _ in grouped[index + 1 :] if later not in ("user", *MEMBER_LINES)), None)
             shown["slack"] = following == "slack_context"
         # Why: a block is read whole, so one that `after` cuts is given again from its first message.
-        if parts[-1][0] > after:
+        if parts[-1][0] > after and kind in MEMBER_LINES:
+            who = name or (author or parts[0][1]).split("@")[0]
+            said = (
+                "a rejoint la conversation." if kind == "member_joined" else "ne fait plus partie de la conversation."
+            )
+            found.append(shown | {"html": Markup("<span>{} {}</span>").format(who, said), "references": []})
+        elif parts[-1][0] > after:
             rendered[key] = known.get(key) or block(conv_id, kind, parts, partial, index in alone)
             shown |= rendered[key]
             shown["references"] = [reference(action) for action in references.get(index, [])]
@@ -451,7 +458,7 @@ class Live:
             max((message_id for message_id, kind, _ in messages if kind == "user"), default=0) if running else None
         )
         # Why: a message's time and author never change; they are read again only when a message comes without them.
-        dated = ("user", "assistant", "report", "limit", "slack_context")
+        dated = ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)
         if any(kind in dated and message_id not in self.details for message_id, kind, _ in messages):
             self.details = store.get_thread_details(self.conv_id)
         shown = thread(

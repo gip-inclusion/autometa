@@ -207,7 +207,7 @@ def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_na
 
     assert status == 200
     kept = store.get_conversation(conv.id)
-    assert [(m.type, m.author_email) for m in kept.messages] == [("user", OTHER)]
+    assert [(m.type, m.author_email) for m in kept.messages] == [("member_joined", OTHER), ("user", OTHER)]
     assert (kept.turn_user, kept.user_id) == (OTHER, OWNER)
     assert outside.submit.await_args.args[3] == OTHER
 

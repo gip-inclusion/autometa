@@ -70,6 +70,11 @@ Un membre écrit quel que soit le réglage : refermer une conversation ouverte n
 qui y a écrit. La propriétaire retire un membre ; un membre se retire lui-même (« Quitter »). Une copie n'emporte
 pas les membres. Chacun retrouve les conversations dont il est membre sous « Partagées avec moi ».
 
+Le fil garde une ligne à chaque arrivée (« Noa Bernard a rejoint la conversation. ») et à chaque départ (« … ne
+fait plus partie de la conversation. »), visible de tout lecteur : un message de type `member_joined` ou
+`member_left`, qui porte l'adresse de la personne. Ce n'est ni une question ni une réponse : l'agent ne la reçoit
+pas, elle ne titre rien, et une copie ne la reprend pas.
+
 Le réglage et les membres se changent aussi hors d'une requête, par les fonctions de `web/sharing.py`
 (`set_access`, `add_member`, `remove_member`, `leave`, `members`) : chacune prend la conversation et l'adresse de qui
 agit, et juge elle-même sa ligne de la table.

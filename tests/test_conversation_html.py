@@ -783,3 +783,22 @@ def test_a_stream_reads_times_and_authors_again_only_when_a_message_comes_withou
     messages += [(2, A, "Réponse"), (3, CALL, "{}")]
     assert stream.look(True)["blocks"][0]["time"] == "09:06"
     assert read.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "kind, known, said",
+    [
+        ("member_joined", ("noa.b@example.org", "Noa Bernard"), "Noa Bernard a rejoint la conversation."),
+        ("member_left", ("noa.b@example.org", "Noa Bernard"), "Noa Bernard ne fait plus partie de la conversation."),
+        ("member_joined", ("noa.b@example.org", None), "noa.b a rejoint la conversation."),
+        pytest.param("member_left", None, "noa.b ne fait plus partie de la conversation.", id="read without details"),
+    ],
+)
+def test_a_member_s_line_names_them_or_else_the_start_of_their_address_between_the_answers_it_parts(kind, known, said):
+    messages = [(1, U, "Question"), (2, A, "Début"), (3, kind, "noa.b@example.org"), (4, A, "fin")]
+    details = {3: (datetime(2026, 5, 4, 9, 0, tzinfo=timezone.utc), *known)} if known else {}
+
+    found = blocks(CONV, messages, details=details)
+
+    assert [(b["kind"], b["ids"]) for b in found] == [(U, [1]), (A, [2]), (kind, [3]), (A, [4])]
+    assert found[2]["html"] == f"<span>{said}</span>"

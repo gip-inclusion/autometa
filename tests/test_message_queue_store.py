@@ -559,7 +559,7 @@ def test_someone_who_can_no_longer_write_has_their_waiting_message_handed_back_n
 
     assert store.end_turn(conv.id, flush=True) == []
 
-    assert [m.content for m in store.get_conversation(conv.id).messages] == ["q0", "q1"]
+    assert [m.content for m in store.get_conversation(conv.id).messages if m.type == "user"] == ["q0", "q1"]
     assert contents(conv.id, "returned") == ["q2"]
 
 

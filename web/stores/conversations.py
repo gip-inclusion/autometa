@@ -34,6 +34,10 @@ from web.stores.records import (
 
 logger = logging.getLogger(__name__)
 
+# Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
+# pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
+MEMBER_LINES = ("member_joined", "member_left")
+
 
 def insert_conversation(session, model: ConvModel) -> str:
     """Ajoute la conversation sous un identifiant tiré au sort, tiré à nouveau, quelques fois au plus, s'il est pris."""
@@ -57,6 +61,9 @@ def insert_message(session, conv: ConvModel, type: str, content: str, author: st
     # Why: les sorties d'outil arrivent telles quelles — DSN, jeton Matomo, JWT ont été retrouvés en clair en base.
     content = redact(content)
     written_by = (author or conv.user_id or "").lower() or None if type == "user" else None
+    # Why: qui devient membre en écrivant voit sa ligne juste avant son message.
+    if written_by:
+        join(session, conv, written_by)
     msg = Message(conversation_id=conv.id, type=type, content=content, author_email=written_by)
     model = MsgModel(
         conversation_id=conv.id,
@@ -69,8 +76,6 @@ def insert_message(session, conv: ConvModel, type: str, content: str, author: st
     session.add(model)
     session.flush()
     msg.id = model.id
-    if written_by:
-        join(session, conv, written_by)
     if conv.title is None and type == "user":
         conv.title = content[:80] + ("..." if len(content) > 80 else "")
     conv.updated_at = utcnow()
@@ -83,8 +88,17 @@ def join(session, conv: ConvModel, email: str, added_by: str | None = None) -> b
     if access.is_member(conv, email):
         return False
     conv.memberships.append(MemberModel(email=email, added_by=(added_by or email).lower(), added_at=utcnow()))
-    session.flush()
+    member_line(session, conv, "member_joined", email)
     return True
+
+
+def member_line(session, conv: ConvModel, type: str, email: str) -> None:
+    """Écrit dans le fil que cette personne devient membre ou cesse de l'être : son adresse, sous l'un des `MEMBER_LINES`."""
+    line = MsgModel(
+        conversation_id=conv.id, type=type, role=type, content=email, author_email=email, timestamp=utcnow()
+    )
+    session.add(line)
+    session.flush()
 
 
 def claim_turn(session, conv_id: str, author: str | None = None) -> bool:
@@ -316,9 +330,11 @@ class ConversationsMixin:
             )
             new_id = insert_conversation(session, model)
 
-            old_ids = [m.id for m in source.messages]
+            # Why: la copie n'a aucun membre ; elle ne dit donc de personne qu'il l'est devenu ou a cessé de l'être.
+            copied = [m for m in source.messages if m.type not in MEMBER_LINES]
+            old_ids = [m.id for m in copied]
             new_msgs = []
-            for msg in source.messages:
+            for msg in copied:
                 new_msg = MsgModel(
                     conversation_id=new_id,
                     type=msg.type,
@@ -337,8 +353,10 @@ class ConversationsMixin:
 
             for backend, entry in new_engine_state.items():
                 old_seen = ((source.engine_state or {}).get(backend) or {}).get("seen_through")
-                if old_seen in old_ids:
-                    entry["seen_through"] = new_msgs[old_ids.index(old_seen)].id
+                # Why: le dernier message vu peut être une ligne que la copie ne reprend pas ; elle repart de celui d'avant.
+                seen = [new.id for old, new in zip(old_ids, new_msgs) if old <= (old_seen or 0)]
+                if seen:
+                    entry["seen_through"] = seen[-1]
             model.engine_state = new_engine_state or None
 
         return self.get_conversation(new_id, include_messages=True)
@@ -924,7 +942,7 @@ class ConversationsMixin:
                 select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
-                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context")))
+                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)))
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
 
@@ -952,10 +970,11 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
+        """Le type du dernier message, sans les lignes des membres : une question suivie d'une ligne reste sans réponse."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
-                .where(MsgModel.conversation_id == conversation_id)
+                .where(MsgModel.conversation_id == conversation_id, MsgModel.type.not_in(MEMBER_LINES))
                 .order_by(MsgModel.id.desc())
                 .limit(1)
             ).first()

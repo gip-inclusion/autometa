@@ -11,6 +11,8 @@ from sqlalchemy import func, select, text
 
 from tests.identity import signed_in
 from web import access, sharing, users
+from web.catchup import build_catchup
+from web.conversation_html import Live
 from web.database import store
 from web.db import get_db
 from web.helpers import new_conv_id, utcnow
@@ -85,6 +87,11 @@ def rows(conv_id: str) -> list[tuple[str, str]]:
             .order_by(member.added_at, member.email)
         )
         return [tuple(row) for row in found]
+
+
+def lines(conv_id: str) -> list[tuple[str, str | None]]:
+    """Ce que le fil garde, dans l'ordre : le type de chaque message et l'adresse qu'il porte."""
+    return [(m.type, m.author_email) for m in store.get_conversation(conv_id).messages]
 
 
 def state(conv_id: str) -> tuple[str, set[str]]:
@@ -321,6 +328,164 @@ def test_a_copy_takes_no_member_with_it_and_leaves_those_of_the_original(client)
     assert store.get_conversation(copy).user_id == OTHER
     assert rows(copy) == []
     assert rows(conv_id) == [(GUEST, OWNER), (NEWCOMER, NEWCOMER)]
+    assert lines(conv_id) == [("member_joined", GUEST), ("member_joined", NEWCOMER), ("user", NEWCOMER)]
+    assert lines(copy) == [("user", NEWCOMER)]
+
+
+def by_the_panel(client, conv_id: str) -> None:
+    sharing.add_member(conv_id, OWNER, GUEST)
+
+
+def by_a_mention(client, conv_id: str) -> None:
+    send(client, conv_id, OWNER, "avec @Bob ?")
+
+
+def by_writing(client, conv_id: str) -> None:
+    send(client, conv_id, GUEST)
+
+
+def by_queueing(client, conv_id: str) -> None:
+    store.start_turn(conv_id, "q0", OWNER)
+    send(client, conv_id, GUEST, queue=True)
+
+
+JOINED = ("member_joined", GUEST)
+
+
+@pytest.mark.parametrize(
+    "join, kept",
+    [
+        (by_the_panel, [JOINED]),
+        (by_a_mention, [("user", OWNER), JOINED]),
+        pytest.param(by_writing, [JOINED, ("user", GUEST)], id="by writing: the line comes before the message"),
+        (by_queueing, [("user", OWNER), JOINED]),
+    ],
+)
+def test_the_thread_keeps_a_line_for_whoever_joins_whichever_way(client, join, kept):
+    conv_id = conversation(access.OPEN)
+
+    join(client, conv_id)
+
+    assert lines(conv_id) == kept
+    assert store.get_conversation(conv_id).messages[kept.index(JOINED)].content == GUEST
+
+
+@pytest.mark.parametrize(
+    "join, way_out, by",
+    [
+        pytest.param(by_the_panel, "/members/" + GUEST, OWNER, id="removed"),
+        pytest.param(by_a_mention, "/members/" + GUEST, OWNER, id="undone after a mention"),
+        pytest.param(by_the_panel, "/membership", GUEST, id="left"),
+    ],
+)
+def test_the_thread_keeps_a_line_for_whoever_stops_being_a_member(client, join, way_out, by):
+    conv_id = conversation()
+    join(client, conv_id)
+
+    client.request("DELETE", API.format(conv_id) + way_out, **signed_in(by))
+
+    assert lines(conv_id)[-2:] == [JOINED, ("member_left", GUEST)]
+
+
+def test_no_line_is_written_for_who_was_a_member_already_for_the_owner_or_for_who_was_not_a_member(client):
+    conv_id = conversation(access.OPEN, GUEST)
+
+    sharing.add_member(conv_id, OWNER, GUEST)
+    sharing.add_member(conv_id, OWNER, OWNER)
+    send(client, conv_id, GUEST, "avec @Bob ?")
+    send_when_free(client, conv_id, "et @Bob ?")
+    sharing.remove_member(conv_id, OWNER, OTHER)
+
+    assert lines(conv_id) == [JOINED, ("user", GUEST), ("user", OWNER)]
+
+
+def test_the_page_tells_its_reader_who_joined_and_who_is_gone_by_name_or_else_by_the_start_of_the_address(client):
+    person("sacha@example.com")
+    conv_id = conversation(access.SHARED, GUEST, "sacha@example.com")
+    sharing.remove_member(conv_id, OWNER, GUEST)
+
+    page = client.get(f"/c/{conv_id}", **signed_in(OTHER)).text
+
+    said = re.findall(r'<div class="event-block event-member_\w+"[^>]*><span>([^<]+)</span>', page)
+    assert said == [
+        "Bob Durand a rejoint la conversation.",
+        "sacha a rejoint la conversation.",
+        "Bob Durand ne fait plus partie de la conversation.",
+    ]
+
+
+def test_an_open_page_gets_the_line_from_the_next_stream_it_opens(client):
+    conv_id = conversation()
+    send(client, conv_id, OWNER)
+    store.end_turn(conv_id, flush=False)
+    held = store.get_conversation(conv_id).messages[-1].id
+    sharing.add_member(conv_id, OWNER, GUEST)
+
+    shown = Live(conv_id, held, OTHER).look(False)
+
+    assert [(b["kind"], str(b["html"])) for b in shown["blocks"]] == [
+        ("member_joined", "<span>Bob Durand a rejoint la conversation.</span>")
+    ]
+
+
+def test_the_engine_is_given_no_line_and_the_first_question_after_one_is_still_the_first(client, outside, mocker):
+    title = mocker.patch("web.routes.conversations.generate_conversation_title")
+    conv_id = conversation(access.OPEN, GUEST)
+
+    send(client, conv_id, OWNER, "une question")
+    store.add_message(conv_id, "assistant", "une réponse")
+    store.end_turn(conv_id, flush=False)
+    first = outside.submit.await_args.args
+    send(client, conv_id, OTHER, "une autre")
+    store.end_turn(conv_id, flush=False)
+    client.post(API.format(conv_id) + "/relaunch", **signed_in(ADMIN))
+
+    assert [kind for kind, _ in lines(conv_id)] == ["member_joined", "user", "assistant", "member_joined", "user"]
+    title.assert_called_once_with("une question", conv_id)
+    assert first[1:3] == ("une question", [])
+    assert outside.submit.await_args.args[1:3] == (
+        "une autre",
+        [{"role": "user", "content": "une question"}, {"role": "assistant", "content": "une réponse"}],
+    )
+    assert build_catchup(store.get_messages_since(conv_id, 0)) == [
+        {"role": "user", "content": "une question"},
+        {"role": "assistant", "content": "une réponse"},
+        {"role": "user", "content": "une autre"},
+    ]
+    assert store.get_conversation(conv_id).title == "une question"
+
+
+def test_a_copy_resumes_its_engine_from_the_message_before_a_line_the_original_had_seen_through(client, mocker):
+    mocker.patch("web.stores.conversations.session_sync.copy_session", return_value=True)
+    conv_id = conversation(access.OPEN)
+    send(client, conv_id, OWNER)
+    store.end_turn(conv_id, flush=False)
+    send(client, conv_id, GUEST)
+    line = store.get_conversation(conv_id).messages[1]
+    store.update_conversation(conv_id, session_id="sess-src")
+    store.set_engine_state(conv_id, "cli", session_id="sess-src", seen_through=line.id)
+
+    copy = store.fork_conversation(conv_id, OTHER)
+
+    assert (line.type, [m.type for m in copy.messages]) == ("member_joined", ["user", "user"])
+    assert store.get_engine_state(copy.id, "cli")["seen_through"] == copy.messages[0].id
+
+
+@pytest.mark.parametrize("asked, offered", [(True, True), (False, False)])
+def test_an_admin_is_offered_the_relaunch_of_a_question_left_unanswered_even_when_a_line_follows_it(
+    client, asked, offered
+):
+    conv_id = conversation()
+    if asked:
+        send(client, conv_id, OWNER, "sans réponse, avec @Bob")
+        store.end_turn(conv_id, flush=False)
+    sharing.add_member(conv_id, OWNER, NEWCOMER)
+    sharing.remove_member(conv_id, OWNER, NEWCOMER)
+
+    page = client.get(f"/c/{conv_id}", **signed_in(ADMIN)).text
+
+    assert lines(conv_id)[-1] == ("member_left", NEWCOMER)
+    assert ('id="relaunchBtn"' in page) == offered
 
 
 def test_deleting_a_conversation_removes_its_members(client):
@@ -408,7 +573,7 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
     assert PIPELINE_ID in prompt
     assert "Analyse Dora." in prompt
     assert prompt.endswith(content)
-    assert [m.content for m in store.get_conversation(conv_id).messages] == [content]
+    assert [m.content for m in store.get_conversation(conv_id).messages] == [content, ZOE]
 
 
 @pytest.mark.parametrize(

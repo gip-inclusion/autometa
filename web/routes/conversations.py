@@ -24,6 +24,7 @@ from web.deps import get_current_user, templates
 from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
+from web.stores.conversations import MEMBER_LINES
 from web.uploads import (
     AVScanFailedError,
     BlockedFileTypeError,
@@ -485,7 +486,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
             await runner.notify(conv_id, "queue")
             return {"status": "queued", "queue": queue, "added": sharing.add_mentioned(conv_id, user_email, content)}
 
-    is_first_message = len(conv.messages) == 0
+    is_first_message = all(msg.type in MEMBER_LINES for msg in conv.messages)
     user_msg = store.start_turn(conv_id, content, user_email)
     if user_msg is None:
         return JSONResponse(TURN_RUNNING, status_code=409)
