@@ -411,11 +411,11 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
         given_up = left(stored)
         stored.batches = [{**b, "status": "abandoned"} if b in given_up else b for b in stored.batches]
     run = close(run.id)
-    announce(run, policy)
+    announce(run)
     return run
 
 
-def announce(run: AuditRun, policy: Policy) -> None:
+def announce(run: AuditRun) -> None:
     """One message of counts in the alert channel, with the link to the page; no finding content."""
     if not run.audited:
         alerts.notify_alert_channel(
@@ -437,10 +437,7 @@ def announce(run: AuditRun, policy: Policy) -> None:
         else []
     )
     lines += (
-        [
-            f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s) après "
-            f"{policy.nights_per_batch} nuits en échec, non auditée(s)."
-        ]
+        [f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s), non auditée(s)."]
         if stats["unaudited_conversations"]
         else []
     )
@@ -497,7 +494,7 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
         # Why: the transcripts hold everyone's conversations; they do not outlive the run.
         shutil.rmtree(root)
     run = close(run.id)
-    announce(run, policy)
+    announce(run)
     return run
 
 

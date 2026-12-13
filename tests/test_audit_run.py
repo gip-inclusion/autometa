@@ -347,7 +347,7 @@ def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_w
         given_up = session.get(AuditRun, first.id)
         assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
     assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
-    assert "1 conversation(s) abandonnée(s) après 2 nuits en échec" in models.posted.call_args_list[-2].args[0]
+    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
 
 
 def resumed_lines(posted) -> list[str]:
@@ -400,7 +400,7 @@ def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudit
         assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["aaa", "bbb"])
     assert (run.status, run.after_message_id, run.last_message_id) == ("closed", last, later)
     assert len(resumed_lines(models.posted)) == 2
-    assert "2 conversation(s) abandonnée(s)" in models.posted.call_args_list[-2].args[0]
+    assert "2 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
 
 
 def test_a_run_killed_before_planning_its_batches_is_closed_as_not_audited(mocker):
