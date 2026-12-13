@@ -18,7 +18,7 @@ async def stopped(stop: asyncio.Event, timeout: float) -> bool:
 
 
 class FakeBackend(AgentBackend):
-    """Répond sans modèle selon [tools:N], [slow:N], [hang], [error], [limit] ; sinon une réponse factice."""
+    """Répond sans modèle selon [tools:N], [slow:N], [hang], [error], [limit], [who] ; sinon une réponse factice."""
 
     def __init__(self):
         self._stops: dict[str, asyncio.Event] = {}
@@ -34,7 +34,7 @@ class FakeBackend(AgentBackend):
         stop = self._stops[conversation_id] = asyncio.Event()
         markers = {
             name: int(count or 1)
-            for name, count in re.findall(r"\[(slow|tools|error|limit|hang)(?::(\d+))?\]", message)
+            for name, count in re.findall(r"\[(slow|tools|error|limit|hang|who)(?::(\d+))?\]", message)
         }
         try:
             for i in range(markers.get("tools", 0)):
@@ -54,7 +54,9 @@ class FakeBackend(AgentBackend):
                 reset = datetime.now(timezone.utc) + timedelta(seconds=5)
                 yield AgentMessage(type="limit", content="Limite d'usage factice.", raw={"reset": reset.isoformat()})
             else:
-                yield AgentMessage(type="assistant", content=f"Réponse factice : {message}")
+                # Why: [who] fait dire au moteur au nom de qui le tour lui est arrivé, pour éprouver cette identité.
+                named = f" (au nom de {user_email})" if "who" in markers else ""
+                yield AgentMessage(type="assistant", content=f"Réponse factice : {message}{named}")
         finally:
             if self._stops.get(conversation_id) is stop:
                 del self._stops[conversation_id]
