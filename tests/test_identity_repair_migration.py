@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from web.database import store
 from web.db import get_db
-from web.models import Conversation, UserFavorite
+from web.models import Conversation, User, UserFavorite
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -62,3 +62,24 @@ def test_a_person_stored_with_capitals_keeps_their_things_under_the_lowercase_ad
         )
         assert tuple(owner.one()) == (lower, lower)
     assert [c.id for c in store.list_conversations(user_id=lower)] == [conv.id]
+
+
+def test_a_slack_request_whose_asker_has_a_parenthesis_in_their_name_goes_back_to_them():
+    tag = uuid.uuid4().hex[:8]
+    alice, bob, chloe = (f"{name}.{tag}@example.org" for name in ("alice", "bob", "chloe"))
+    conv_id, _ = store.slack_thread_conversation("C0REPAIR", f"{uuid.uuid4().int % 10**10}.000100", alice)
+    for question in (
+        "d'Alice",
+        f"Bob (PDI) ({bob.title()}) : de Bob, qui cite Chloé ({chloe}) : ici",
+        f"<file>fil</file>\n\n---\n\nBob (PDI) ({bob}) : de Bob avec un fil",
+        f"Une question d'Alice\nqui cite Chloé (PDI) ({chloe}) : plus loin",
+    ):
+        store.add_message(conv_id, "user", question)
+    store.add_message(conv_id, "assistant", f"Réponse (PDI) ({chloe}) : à personne")
+
+    upgrade()
+    upgrade()
+
+    assert [m.author_email for m in store.get_conversation(conv_id).messages] == [alice, bob, bob, alice, None]
+    with get_db() as session:
+        assert session.scalars(select(User.email).where(User.email.in_([alice, bob, chloe]))).all() == [bob]

@@ -1,4 +1,4 @@
-"""Adresses déjà stockées ramenées en minuscules, comme celles qui entrent désormais."""
+"""Adresses déjà stockées ramenées en minuscules, et demandes Slack dont le nom porte une parenthèse rendues à leur auteur."""
 
 from typing import Sequence, Union
 
@@ -42,8 +42,30 @@ FAVORITES_ONCE = """
     )
 """
 
+# Why: la reprise des auteurs s'arrêtait à la première parenthèse de la ligne, et laissait à la propriétaire la
+# demande d'une personne dont le nom Slack en porte une (« Bob (PDI) (adresse) : ») ; la première adresse suivie
+# de « : » est celle du demandeur, qui devient une personne connue.
+ASKED_FROM_SLACK = r"""
+    WITH asked AS (
+        UPDATE messages m
+        SET author_email = lower(substring(m.content from '(?:(?:^|\n\n---\n\n)[^\n]*?\(([^()\s]+@[^()\s]+)\) : ){1,1}?'))
+        FROM conversations c
+        WHERE c.id = m.conversation_id AND c.origin = 'slack' AND coalesce(m.type, m.role) = 'user'
+          AND m.author_email IS DISTINCT FROM
+              lower(substring(m.content from '(?:(?:^|\n\n---\n\n)[^\n]*?\(([^()\s]+@[^()\s]+)\) : ){1,1}?'))
+          AND substring(m.content from '(?:(?:^|\n\n---\n\n)[^\n]*?\(([^()\s]+@[^()\s]+)\) : ){1,1}?') IS NOT NULL
+        RETURNING m.author_email, m.timestamp
+    )
+    INSERT INTO users (email, first_seen_at, last_seen_at)
+    SELECT author_email, min(timestamp), max(timestamp) FROM asked
+    WHERE author_email LIKE '%@%.%'
+    GROUP BY author_email
+    ON CONFLICT (email) DO NOTHING
+"""
+
 
 def upgrade() -> None:
+    op.execute(sa.text(ASKED_FROM_SLACK))
     op.execute(sa.text(FAVORITES_ONCE))
     for table, column in STORED_ADDRESSES:
         stored = sa.table(table, sa.column(column)).c[column]
