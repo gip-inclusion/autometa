@@ -3,8 +3,10 @@
 import json
 import logging
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import takewhile
 from typing import Optional
 
 from sqlalchemy import case, func, or_, select, update
@@ -122,10 +124,10 @@ def sendable(c: ConvModel) -> list[dict]:
     return [e for e in with_status(c.pending_messages or [], "waiting") if access.can_write(c, author_of(c, e))]
 
 
-def first_group(c: ConvModel) -> list[dict]:
-    """Les messages en attente de la personne arrivée la première : un tour se joue au nom d'une seule."""
+def head_run(c: ConvModel) -> list[dict]:
+    """Les messages d'une même personne en tête de la file : un tour se joue au nom d'une seule, dans l'ordre d'envoi."""
     waiting = sendable(c)
-    return [entry for entry in waiting if author_of(c, entry) == author_of(c, waiting[0])]
+    return list(takewhile(lambda entry: author_of(c, entry) == author_of(c, waiting[0]), waiting))
 
 
 def take_back(c: ConvModel, author: str | None, from_slack: bool) -> None:
@@ -781,7 +783,7 @@ class ConversationsMixin:
         """Ouvre, si rien ne tourne, le tour de la première personne en attente : question, demande, pour qui, de Slack ?"""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            group = first_group(c) if c else []
+            group = head_run(c) if c else []
             if not group or not claim_turn(session, conv_id, group[0].get("author")):
                 return None
             sent, asked, from_slack = leave(session, c, group)
@@ -824,27 +826,25 @@ class ConversationsMixin:
             return page_entries(c.pending_messages, "waiting", author or c.user_id, c.user_id)
 
     def end_turn(self, conv_id: str, flush: bool) -> list[Message]:
-        """Clôt le tour : avec `flush`, les messages en attente partent et le tour continue ; sinon ils sont rendus."""
+        """Clôt le tour : avec `flush`, les messages en tête de file partent, le tour suivant est à leur auteur ; sinon tous sont rendus."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
             if not c:
                 return []
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
-            returned = with_status(pending, "returned")
-            # Why: le serveur relance la file au nom de la personne du tour qui finit ; il ne le fait donc que pour
-            # ses propres messages. Ceux d'une autre attendent qu'un tour s'ouvre en son nom (`next_turn`), ce que
-            # seul fait le suivi d'un fil Slack : sans lui, ils sont rendus à leur auteur.
-            followed = bool(c.slack_message_ts) or any(e.get("slack") for e in waiting)
-            group = first_group(c) if followed else [e for e in sendable(c) if author_of(c, e) == author_of(c)]
-            if flush and group and author_of(c, group[0]) == author_of(c):
-                sent, asked, _ = leave(session, c, group)
-                return [*sent[:-1], replace(sent[-1], content=asked)]
             # Why: une mention de qui ne peut plus écrire est écartée par le suivi Slack ; un message du site, non :
             # il revient à son auteur, sinon il attendrait pour toujours.
-            kept = [e for e in waiting if e.get("slack") or e in sendable(c)] if flush and followed else []
+            kept = [e for e in waiting if e.get("slack") or e in sendable(c)] if flush else []
             handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
-            c.pending_messages = [*returned, *handed, *kept] or None
+            c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
+            group = head_run(c) if flush else []
+            # Why: le tour d'une mention a son message à poser dans le fil : c'est le suivi Slack qui l'ouvre
+            # (`next_turn`), sauf la mention de la personne dont le tour finit, que ce suivi accompagne déjà.
+            if group and (author_of(c, group[0]) == author_of(c) or not any(e.get("slack") for e in group)):
+                c.turn_user = group[0].get("author")
+                sent, asked, _ = leave(session, c, group)
+                return [*sent[:-1], replace(sent[-1], content=asked)]
             c.needs_response = 0
             c.updated_at = utcnow()
             return []
@@ -881,6 +881,17 @@ class ConversationsMixin:
     def pending_messages(self, conv_id: str) -> list[dict]:
         with get_db() as session:
             return session.scalar(select(ConvModel.pending_messages).where(ConvModel.id == conv_id)) or []
+
+    def others_waiting(self, conv_id: str, reader: str | None) -> list[dict]:
+        """Les autres personnes dont des messages attendent, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
+        with get_db() as session:
+            c = session.get(ConvModel, conv_id)
+            counts = Counter(author_of(c, e) for e in with_status((c.pending_messages if c else None) or [], "waiting"))
+            counts.pop((reader or "").lower(), None)
+            names = dict(
+                session.execute(select(UserModel.email, UserModel.name).where(UserModel.email.in_(counts))).all()
+            )
+            return [{"name": names.get(who) or who.split("@")[0], "count": count} for who, count in counts.items()]
 
     def last_user_message_id(self, conv_id: str) -> int:
         """Id de la dernière question de la conversation, 0 sans question."""

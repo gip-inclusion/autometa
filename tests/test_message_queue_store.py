@@ -8,11 +8,13 @@ import pytest
 
 from web import access, sharing
 from web.database import page_entries, store
+from web.stores.conversations import MEMBER_LINES
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 ALICE = "alice@example.com"
 BOB = "bob@example.com"
+CAROL = "carol@example.com"
 
 
 def make_conversation(running: bool = True, level: str = access.SHARED):
@@ -213,7 +215,7 @@ def test_a_mention_and_a_page_message_of_the_same_person_leave_together_and_the_
     assert json.loads(kinds(conv.id)[-1][1])["messages"][0]["text"] == "a"
 
 
-def test_the_server_only_relaunches_the_queue_of_the_person_whose_turn_ends():
+def test_a_mention_of_someone_else_at_the_head_is_left_to_the_slack_follower_and_the_site_message_behind_waits():
     conv = make_conversation(level=access.OPEN)
     store.queue_message(conv.id, "de Bob", slack=thread("a"), author=BOB, slack_user="U2")
     store.queue_message(conv.id, "d'Alice")
@@ -225,7 +227,7 @@ def test_the_server_only_relaunches_the_queue_of_the_person_whose_turn_ends():
     assert [e["content"] for e in store.pending_messages(conv.id) if e["status"] == "waiting"] == ["de Bob", "d'Alice"]
 
 
-def test_waiting_requests_get_their_turn_one_person_at_a_time_under_their_own_identity():
+def test_waiting_requests_get_their_turn_in_the_order_they_came_each_under_its_author_s_identity():
     conv = make_conversation(level=access.OPEN)
     store.queue_message(conv.id, "Bob 1", slack=thread("a", through="1.0"), author=BOB, slack_user="U2")
     store.queue_message(conv.id, "d'Alice")
@@ -235,18 +237,18 @@ def test_waiting_requests_get_their_turn_one_person_at_a_time_under_their_own_id
     question, asked, author, from_slack = store.next_turn(conv.id)
 
     assert (author, from_slack) == (BOB, True)
-    assert asked.startswith("Contexte :") and asked.split("\n")[-2] == "Bob 2"
-    assert [kind for kind, _ in kinds(conv.id)][-3:] == ["user", "user", "slack_context"]
+    assert asked.startswith("Contexte :") and asked.split("\n")[-2] == "Bob 1"
+    assert [kind for kind, _ in kinds(conv.id)][-2:] == ["user", "slack_context"]
     assert question == store.last_user_message_id(conv.id)
     read = store.get_conversation(conv.id)
     assert (read.needs_response, read.turn_user) == (True, BOB)
     assert store.next_turn(conv.id) is None
 
-    # Why: le tour d'une mention a son message dans le fil ; c'est à lui qu'on sait que Slack suit la conversation.
-    store.update_conversation(conv.id, slack_message_ts="3.0")
-    assert [m.content for m in store.end_turn(conv.id, flush=True)] == []
-    assert store.next_turn(conv.id)[1:] == ("d'Alice", ALICE, False)
+    assert [m.content for m in store.end_turn(conv.id, flush=True)] == ["d'Alice"]
     assert store.get_conversation(conv.id).turn_user is None
+    assert store.end_turn(conv.id, flush=True) == []
+    assert store.next_turn(conv.id)[1].split("\n")[-2] == "Bob 2"
+    assert store.get_conversation(conv.id).turn_user == "Bob@Example.com"
 
 
 def test_a_turn_runs_under_the_name_it_was_started_with_and_the_owner_by_default():
@@ -516,19 +518,54 @@ def test_each_person_sees_and_takes_back_only_what_they_wrote_on_the_page():
     assert store.take_queued(conv.id, pending[1]["id"], BOB) == "de Bob"
 
 
-def test_a_message_written_during_someone_else_s_turn_comes_back_to_its_author_when_the_turn_ends():
+def asked_in_turn(conv_id: str) -> list[tuple[list[str], str | None, str | None]]:
+    """Chaque tour que les fins propres ouvrent jusqu'à ce que la file soit vide : ses questions, leur auteur, son nom."""
+    turns = []
+    while sent := store.end_turn(conv_id, flush=True):
+        turns.append(([m.content for m in sent], sent[-1].author_email, store.get_conversation(conv_id).turn_user))
+    return turns
+
+
+@pytest.mark.parametrize(
+    ("queued", "turns"),
+    [
+        ([("de Bob", BOB), ("d'Alice", None)], [(["de Bob"], BOB, BOB), (["d'Alice"], ALICE, None)]),
+        (
+            [("de Carol", CAROL), ("de Bob", BOB), ("d'Alice", ALICE)],
+            [(["de Carol"], CAROL, CAROL), (["de Bob"], BOB, BOB), (["d'Alice"], ALICE, ALICE)],
+        ),
+        (
+            [("Bob 1", BOB), ("Bob 2", BOB), ("de Carol", CAROL), ("Bob 3", BOB)],
+            [(["Bob 1", "Bob 2"], BOB, BOB), (["de Carol"], CAROL, CAROL), (["Bob 3"], BOB, BOB)],
+        ),
+    ],
+    ids=["deux personnes", "trois personnes", "messages d'affilée d'une personne"],
+)
+def test_waiting_messages_leave_in_the_order_they_were_sent_one_turn_per_author_under_their_name(queued, turns):
     conv = make_conversation(level=access.OPEN)
-    store.queue_message(conv.id, "de Bob", BOB)
-    store.queue_message(conv.id, "d'Alice")
+    for text, author in queued:
+        store.queue_message(conv.id, text, author)
 
-    assert [m.content for m in store.end_turn(conv.id, flush=True)] == ["d'Alice"]
-    assert contents(conv.id, "waiting") == ["de Bob"]
+    assert asked_in_turn(conv.id) == turns
 
-    assert store.end_turn(conv.id, flush=True) == []
+    read = store.get_conversation(conv.id)
+    assert [m.content for m in read.messages if m.type not in MEMBER_LINES] == ["q0", *(text for text, _ in queued)]
+    assert (read.needs_response, read.pending_messages) == (False, [])
+
+
+def test_an_end_that_is_not_clean_hands_each_waiting_message_back_to_its_own_author():
+    conv = make_conversation(level=access.OPEN)
+    for text, author in (("de Bob", BOB), ("d'Alice", None), ("de Carol", CAROL)):
+        store.queue_message(conv.id, text, author)
+
+    assert store.end_turn(conv.id, flush=False) == []
+
+    pending = store.pending_messages(conv.id)
     assert store.get_conversation(conv.id).needs_response is False
-    assert [e["content"] for e in store.ack_returned(conv.id, [store.pending_messages(conv.id)[0]["id"]], BOB)] == [
-        "de Bob"
-    ]
+    assert {
+        reader: [e["content"] for e in page_entries(pending, "returned", reader, ALICE)]
+        for reader in (ALICE, BOB, CAROL)
+    } == {ALICE: ["d'Alice"], BOB: ["de Bob"], CAROL: ["de Carol"]}
 
 
 def test_the_question_of_a_message_that_waited_is_its_author_s():
@@ -554,6 +591,31 @@ def test_someone_who_can_no_longer_write_has_their_waiting_message_handed_back_n
 
     assert [m.content for m in store.get_conversation(conv.id).messages if m.type == "user"] == ["q0", "q1"]
     assert contents(conv.id, "returned") == ["q2"]
+
+
+def test_the_queue_goes_past_someone_who_can_no_longer_write_to_the_next_author():
+    conv = make_conversation(level=access.OPEN)
+    store.queue_message(conv.id, "de Bob", BOB)
+    store.queue_message(conv.id, "d'Alice")
+    store.update_conversation(conv.id, access=access.SHARED)
+    sharing.remove_member(conv.id, ALICE, BOB)
+
+    assert [m.content for m in store.end_turn(conv.id, flush=True)] == ["d'Alice"]
+
+    read = store.get_conversation(conv.id)
+    assert (read.needs_response, read.turn_user) == (True, None)
+    assert [e["content"] for e in page_entries(read.pending_messages, "returned", BOB, ALICE)] == ["de Bob"]
+    assert contents(conv.id, "waiting") == []
+
+
+def test_a_site_message_queued_while_open_still_leaves_first_in_its_author_s_name_once_closed():
+    conv = make_conversation(level=access.OPEN)
+    store.queue_message(conv.id, "de Bob", BOB)
+    store.queue_message(conv.id, "d'Alice")
+    store.update_conversation(conv.id, access=access.SHARED)
+
+    assert asked_in_turn(conv.id) == [(["de Bob"], BOB, BOB), (["d'Alice"], ALICE, None)]
+    assert contents(conv.id, "returned") == []
 
 
 def test_a_site_message_of_someone_who_can_no_longer_write_comes_back_even_while_slack_follows_the_conversation():

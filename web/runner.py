@@ -643,7 +643,10 @@ class TaskRunner:
                         if sent:
                             # Why: le tour suivant passe par la file Redis, pas par cette tâche — choix du moteur,
                             # rattrapage et équité des créneaux restent ceux de tout tour. Pas de `done` entre les deux.
-                            await self.submit(conversation_id, sent[-1].content, [], user_email)
+                            # Il se joue au nom de l'auteur des messages partis, pas de la personne de ce tour-ci.
+                            await self.submit(
+                                conversation_id, sent[-1].content, [], sent[-1].author_email or user_email
+                            )
                             await self.notify(conversation_id, "queue")
                         else:
                             await self.notify_done(conversation_id, turn.question_id)

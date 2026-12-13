@@ -224,6 +224,7 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
         "can_write": access.can_write(conv, user_email),
         "queue": page_entries(conv.pending_messages, "waiting", user_email, conv.user_id),
         "returned": page_entries(conv.pending_messages, "returned", user_email, conv.user_id),
+        "others_waiting": store.others_waiting(conv_id, user_email),
         "links": {
             "self": f"/api/conversations/{conv_id}",
             "messages": f"/api/conversations/{conv_id}/messages",
@@ -657,8 +658,9 @@ async def stream_conversation(
             return [_sse_event("blocks", {**shown, "blocks": blocks, "pills": pills})]
 
         # Why: qui écrit reçoit sa file même vide, pour effacer celle d'une page restée ouverte ; qui lit seulement
-        # n'en reçoit une que s'il y a laissé un message.
-        shown_queue: list[str] | None = None if access.can_write(conv, user_email) else []
+        # n'en reçoit une que si quelqu'un attend.
+        writes = access.can_write(conv, user_email)
+        shown_queue: tuple | None = None if writes else ([], [])
         shown_returned: set[str] = set()
 
         async def queue_changes() -> list[str]:
@@ -667,14 +669,19 @@ async def stream_conversation(
             pending = await asyncio.to_thread(store.pending_messages, conv_id)
             waiting = page_entries(pending, "waiting", user_email, conv.user_id)
             mine = page_entries(pending, "returned", user_email, conv.user_id)
+            if not writes:
+                # Why: sans barre de saisie où le remettre, un message rendu serait perdu : il reste affiché, à
+                # copier ou à retirer, et la page ne l'acquitte pas.
+                waiting, mine = [*mine, *waiting], []
             returned = [e for e in mine if e["id"] not in shown_returned]
+            others = await asyncio.to_thread(store.others_waiting, conv_id, user_email)
             chunks = []
-            if [e["id"] for e in waiting] != shown_queue:
-                shown_queue = [e["id"] for e in waiting]
+            if ([(e["id"], e["status"]) for e in waiting], others) != shown_queue:
+                shown_queue = ([(e["id"], e["status"]) for e in waiting], others)
                 # Why: une bulle se rend comme une question, ce qui peut prendre du temps : seulement quand la file a
                 # changé, et hors de la boucle qui sert les autres requêtes.
                 bubbles = await asyncio.to_thread(waiting_bubbles, waiting)
-                chunks.append(_sse_event("queue", {"queue": bubbles}))
+                chunks.append(_sse_event("queue", {"queue": bubbles, "others": others}))
             if returned:
                 shown_returned.update(e["id"] for e in returned)
                 chunks.append(_sse_event("returned", {"returned": returned}))

@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from itertools import takewhile
 
 from slack_sdk.errors import SlackApiError
 
@@ -127,10 +128,10 @@ class Store:
         self.update_conversation(conv_id, pending_messages=[*conv.pending_messages, entry])
         return [e for e in self.convs[conv_id].pending_messages if not e.get("slack")]
 
-    def first_group(self, conv_id):
+    def head_run(self, conv_id):
         pending = self.convs[conv_id].pending_messages
         waiting = [e for e in pending if e["status"] == "waiting" and not self.shut_out(conv_id, e.get("author"))]
-        return [e for e in waiting if self.author_of(conv_id, e) == self.author_of(conv_id, waiting[0])]
+        return list(takewhile(lambda e: self.author_of(conv_id, e) == self.author_of(conv_id, waiting[0]), waiting))
 
     def leave(self, conv_id, group):
         kept = [e for e in self.convs[conv_id].pending_messages if e not in group]
@@ -144,8 +145,10 @@ class Store:
 
     def end_turn(self, conv_id, flush):
         conv = self.convs[conv_id]
-        group = self.first_group(conv_id)
-        if flush and group and self.author_of(conv_id, group[0]) == self.author_of(conv_id):
+        group = self.head_run(conv_id)
+        mine = group and self.author_of(conv_id, group[0]) == self.author_of(conv_id)
+        if flush and group and (mine or not any(e.get("slack") for e in group)):
+            self.update_conversation(conv_id, turn_user=group[0].get("author"))
             return self.leave(conv_id, group)[0]
         if not (flush and group):
             returned = [{**e, "status": "returned"} for e in conv.pending_messages]
@@ -154,7 +157,7 @@ class Store:
         return []
 
     def next_turn(self, conv_id):
-        group = self.first_group(conv_id) if conv_id in self.convs else []
+        group = self.head_run(conv_id) if conv_id in self.convs else []
         if not group or self.convs[conv_id].needs_response:
             return None
         self.update_conversation(conv_id, needs_response=True, turn_user=group[0].get("author"))

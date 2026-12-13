@@ -434,20 +434,26 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
     assert world.store.get_conversation(conv_id).turn_user == "louis@ailleurs.example"
 
 
-def test_queued_requests_leave_one_person_at_a_time_in_order_of_arrival(mocker, world):
+def test_queued_requests_leave_in_the_order_they_came_one_turn_per_person(mocker, world):
     web, conv_id, _ = started(mocker, world)
-    for user, ts, text in (("U2", "401", "Louis 1"), ("U5", "402", "Noa"), ("U2", "403", "Louis 2")):
+    for user, ts, text in (
+        ("U2", "401", "Louis 1"),
+        ("U2", "402", "Louis 2"),
+        ("U5", "403", "Noa"),
+        ("U2", "404", "Louis 3"),
+    ):
         slack_ask.begin(web, EVENT | {"user": user, "ts": f"1700000{ts}.000100", "text": text})
-    ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(3)]  # noqa: E731
+    ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(4)]  # noqa: E731
 
     followed(world, web, conv_id, *ends)
 
     assert [(call.args[1], call.args[3]) for call in world.runner.submit.await_args_list] == [
         ("Louis D. (louis@ailleurs.example) : Louis 2", "louis@ailleurs.example"),
         ("Noa (noa@inclusion.gouv.fr) : Noa", "noa@inclusion.gouv.fr"),
+        ("Louis D. (louis@ailleurs.example) : Louis 3", "louis@ailleurs.example"),
     ]
     asked = [content for _, kind, content in world.store.messages[conv_id] if kind == "user"]
-    assert [text.rsplit(" : ", 1)[-1] for text in asked[1:]] == ["Louis 1", "Louis 2", "Noa"]
+    assert [text.rsplit(" : ", 1)[-1] for text in asked[1:]] == ["Louis 1", "Louis 2", "Noa", "Louis 3"]
 
 
 def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are_turned_away(mocker, world):

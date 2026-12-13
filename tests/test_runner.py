@@ -430,6 +430,23 @@ def test_a_clean_turn_with_waiting_messages_queues_the_next_turn_without_closing
     notify.assert_awaited_with("c1", "queue")
 
 
+def test_the_turn_of_waiting_messages_is_queued_under_their_author_s_name_not_the_ending_turn_s(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis)
+    mock_store = patch_store(mocker)
+    mock_store.end_turn.return_value = [Message(id=7, content="de Bob", author_email="bob@example.com")]
+    mocker.patch.object(runner, "notify", new=mocker.AsyncMock())
+
+    async def _run():
+        task = asyncio.create_task(runner._run_agent("c1", "hi", "alice@example.com", None, make_turn("cli")))
+        runner._running["c1"] = task
+        await asyncio.wait_for(task, 1)
+        return await fake_redis.lrange("autometa:tasks", 0, -1)
+
+    tasks = asyncio.run(_run())
+
+    assert [(json.loads(t)["prompt"], json.loads(t)["user_email"]) for t in tasks] == [("de Bob", "bob@example.com")]
+
+
 def test_a_finished_turn_leaves_the_slot_before_clearing_needs_response(mocker, fake_redis):
     runner = make_runner(mocker, fake_redis)
     mock_store = patch_store(mocker)

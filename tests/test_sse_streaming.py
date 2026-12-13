@@ -641,7 +641,7 @@ def _queued_stream(client, conv_id, *queued, flush, email="test@example.com"):
     response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
     thread.join()
     summary = {
-        "queue": lambda data: [e["content"] for e in data["queue"]],
+        "queue": lambda data: [*(e["content"] for e in data["queue"]), *data["others"]],
         "returned": lambda data: [e["content"] for e in data["returned"]],
         "done": lambda data: None,
         "blocks": lambda data: _texts(data["blocks"]),
@@ -678,10 +678,44 @@ def test_a_returned_queue_arrives_before_the_end_of_the_turn(app, client, conver
     ]
 
 
-def test_a_reader_never_sees_the_queue(app, client, conversation):
-    events = _queued_stream(client, conversation.id, "q1", flush=False, email="reader@example.com")
+def test_a_reader_learns_that_someone_has_messages_waiting_never_their_text(app, client, conversation):
+    events = _queued_stream(client, conversation.id, "q1", "q2", flush=False, email="reader@example.com")
+
+    assert events == [
+        ("blocks", ["Hello agent"]),
+        ("queue", [{"name": "test", "count": 2}]),
+        ("queue", []),
+        ("done", None),
+    ]
+
+
+def test_a_reader_with_nobody_waiting_gets_no_queue(app, client, conversation):
+    events = _queued_stream(client, conversation.id, flush=False, email="reader@example.com")
 
     assert events == [("blocks", ["Hello agent"]), ("done", None)]
+
+
+def test_someone_who_can_no_longer_write_is_shown_the_message_handed_back_and_keeps_it(app, client, conversation):
+    from web import sharing
+    from web.database import store
+
+    store.update_conversation(conversation.id, access="open")
+    store.queue_message(conversation.id, "de quelqu'un d'autre", "writer@example.com")
+    store.update_conversation(conversation.id, access="shared")
+    sharing.remove_member(conversation.id, "test@example.com", "writer@example.com")
+
+    events = _queued_stream(client, conversation.id, flush=True, email="writer@example.com")
+
+    assert events == [
+        (
+            "blocks",
+            ["Hello agent", "writer a rejoint la conversation.", "writer ne fait plus partie de la conversation."],
+        ),
+        ("queue", ["de quelqu'un d'autre"]),
+        ("queue", ["de quelqu'un d'autre"]),
+        ("done", None),
+    ]
+    assert [e["status"] for e in store.pending_messages(conversation.id)] == ["returned"]
 
 
 def test_someone_else_who_writes_sees_their_own_waiting_message_and_never_the_owner_s(app, client, conversation):
@@ -694,7 +728,7 @@ def test_someone_else_who_writes_sees_their_own_waiting_message_and_never_the_ow
 
     assert events == [
         ("blocks", ["Hello agent", "writer a rejoint la conversation."]),
-        ("queue", ["de quelqu'un d'autre"]),
+        ("queue", ["de quelqu'un d'autre", {"name": "test", "count": 1}]),
         ("queue", []),
         ("returned", ["de quelqu'un d'autre"]),
         ("done", None),

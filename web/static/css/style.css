@@ -1191,6 +1191,14 @@ body.has-sidebar {
   content: "En attente";
 }
 
+.event-returned {
+  cursor: default;
+}
+
+.event-returned::before {
+  content: "Non envoyé";
+}
+
 .queued-remove {
   position: absolute;
   top: 0.5rem;

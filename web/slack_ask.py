@@ -407,8 +407,8 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                     question, note = latest, await asyncio.to_thread(turn_note, conv_id, latest)
                     continue
                 if not conv.needs_response:
-                    # Why: les demandes d'une autre personne que celle du tour fini attendent encore ; le serveur
-                    # ne les relance pas lui-même, leur tour s'ouvre ici, à leur nom.
+                    # Why: la mention d'une autre personne que celle du tour fini attend encore ; le serveur ne la
+                    # relance pas lui-même, son tour s'ouvre ici, à son nom, avec son message dans le fil.
                     started = await asyncio.to_thread(store.next_turn, conv_id)
                     if not started:
                         break
