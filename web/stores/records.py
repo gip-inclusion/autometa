@@ -200,6 +200,7 @@ class Conversation:
     slack_thread_ts: Optional[str] = None
     slack_message_ts: Optional[str] = None
     slack_locked: bool = False
+    access: str = "shared"
     turn_user: Optional[str] = None
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
@@ -324,6 +325,7 @@ def conv_with_report_row(row, report_id, report_title) -> Conversation:
         status=row.status or "active",
         needs_response=bool(row.needs_response) if row.needs_response else False,
         origin=row.origin,
+        access=row.access,
         messages=[],
         report=Report(id=report_id, title=report_title or "") if report_id else None,
         created_at=row.created_at,

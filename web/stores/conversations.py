@@ -223,6 +223,7 @@ class ConversationsMixin:
                 slack_thread_ts=c.slack_thread_ts,
                 slack_message_ts=c.slack_message_ts,
                 slack_locked=bool(c.slack_locked),
+                access=c.access,
                 turn_user=c.turn_user,
                 created_at=c.created_at,
                 updated_at=c.updated_at,
@@ -245,6 +246,7 @@ class ConversationsMixin:
                     status=c.status or "active",
                     pr_url=c.pr_url,
                     forked_from=c.forked_from,
+                    access=c.access,
                     created_at=c.created_at,
                     updated_at=c.updated_at,
                 )
@@ -562,7 +564,7 @@ class ConversationsMixin:
     def update_conversation(self, conv_id: str, **kwargs) -> bool:
         allowed = {
             *("title", "session_id", "engine_state", "user_id", "status", "pr_url", "needs_response"),
-            *("slack_channel", "slack_thread_ts", "slack_message_ts", "slack_locked"),
+            *("slack_channel", "slack_thread_ts", "slack_message_ts", "slack_locked", "access"),
         }
         updates = {k: v for k, v in kwargs.items() if k in allowed}
         if not updates:
