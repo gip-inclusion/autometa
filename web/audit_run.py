@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 
 from lib import prompts
 from web import alerts, audit, config, scalingo
-from web.audit_import import VERIFICATION
+from web.audit import VERIFICATION
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditObservation, AuditRun
