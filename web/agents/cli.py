@@ -16,6 +16,7 @@ from typing import AsyncIterator
 import sentry_sdk
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
+from sqlalchemy.exc import SQLAlchemyError
 
 from web import config, memory_introspect, session_sync
 from web.database import store
@@ -306,7 +307,11 @@ class CLIBackend(AgentBackend):
             context.append(f"Utilisateur courant, auteur des messages : {user_email}")
             # Why: seules les conversations ouvertes avant celle-ci — la liste ne change pas d'un tour à l'autre, et
             # le cache du prompt tient.
-            titles = store.list_titles_before(user_email, conversation_id, limit=15)
+            try:
+                titles = await asyncio.to_thread(store.list_titles_before, user_email, conversation_id, limit=15)
+            except SQLAlchemyError:
+                logger.warning("Titres des conversations récentes illisibles", exc_info=True)
+                titles = []
             if titles:
                 context.append("\nConversations récentes de l'utilisateur (date, lien, titre) :")
                 context += [f"- {opened:%Y-%m-%d}  /c/{cid}  {title or 'Sans titre'}" for opened, cid, title in titles]
@@ -596,6 +601,7 @@ class CLIBackend(AgentBackend):
                             type="tool_use",
                             content={
                                 "tool": block.get("name"),
+                                "id": block.get("id"),
                                 "input": block.get("input"),
                             },
                             raw=event,
@@ -641,8 +647,11 @@ class CLIBackend(AgentBackend):
                     return [
                         AgentMessage(
                             type="tool_result",
+                            # Why: l'appel et l'issue se lisent avant la sortie, que l'historique ne lit qu'en partie.
                             content={
                                 "tool": block.get("tool_use_id", "")[:8],
+                                "tool_use_id": block.get("tool_use_id"),
+                                "is_error": bool(block.get("is_error")),
                                 "output": result_content,
                             },
                             raw=event,

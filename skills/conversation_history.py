@@ -5,6 +5,8 @@ import json
 import re
 import sys
 
+from sqlalchemy.exc import OperationalError
+
 from web import audit_marks, config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
@@ -47,14 +49,29 @@ def print_messages(messages) -> None:
         if message.type == "tool_use":
             try:
                 content = json.dumps(json.loads(content).get("input"), ensure_ascii=False)
-            except ValueError:
+            except ValueError, AttributeError:
                 content = content[:6000]
         elif message.type == "tool_result":
             content = content[:1500]
+        # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre.
+        content = re.sub(r"(?m)^(?=--- #)", "│ ", content)
         label, corrections = audit_note(marks[message.id])
         print(
             f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}{label}{corrections}\n{content}"
         )
+
+
+def outcome(output: str | None) -> str:
+    """L'issue d'un appel d'outil d'après le début de sa sortie ; inconnue quand aucune sortie n'est sûrement la sienne."""
+    if output is None:
+        return " [issue inconnue]"
+    # Why: l'issue dite par le CLI fait foi ; les sorties écrites avant qu'elle soit gardée se jugent aux deux seules
+    # traces qui, mesurées sur des sorties réelles, désignent neuf fois sur dix un échec.
+    told = re.search(r'"is_error": (true|false)', output[:200])
+    failed = (
+        told.group(1) == "true" if told else re.search(r"Exit code [1-9]|Traceback \(most recent call last\)", output)
+    )
+    return " [échec]" if failed else " [ok]"
 
 
 def search(text: str, types: tuple[str, ...], user_email: str) -> None:
@@ -81,12 +98,7 @@ def search(text: str, types: tuple[str, ...], user_email: str) -> None:
         )
         for hit in found:
             detail = details[hit.id]
-            status = ""
-            if hit.type == "tool_use":
-                failed = re.search(
-                    r"Traceback|Error|ERROR|Exit code [1-9]|does not exist|n'existe pas", detail.output or ""
-                )
-                status = " [échec]" if failed else " [ok]"
+            status = outcome(detail.output) if hit.type == "tool_use" else ""
             label, corrections = audit_note(marks[hit.id], indent="    ")
             snippet = " ".join(detail.snippet.split())
             print(f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status}{label} : {snippet}{corrections}")
@@ -99,7 +111,7 @@ def main() -> None:
     action.add_argument("--queries", metavar="TEXT", help="Past tool calls (SQL, API calls, files read), with outcome")
     action.add_argument("--read", metavar="LINK", help="Read the messages around a position (with --at)")
     action.add_argument("--show", metavar="LINK", help="Print the exchanges of a whole conversation")
-    parser.add_argument("--at", type=int, default=1, help="Message position given by --search or --queries")
+    parser.add_argument("--at", type=int, help="Message position given by --search or --queries")
     parser.add_argument("--span", type=int, default=4, help="Messages read before and after --at")
     args = parser.parse_args()
     text = args.search if args.search is not None else args.queries
@@ -112,8 +124,20 @@ def main() -> None:
         sys.exit(2)
 
     if text is not None:
-        search(text, EXCHANGES if args.search is not None else ("tool_use",), user_email)
+        try:
+            search(text, EXCHANGES if args.search is not None else ("tool_use",), user_email)
+        except OperationalError as error:
+            # 57014 : requête annulée, ici par le délai que le store fixe à la recherche.
+            if error.orig.pgcode != "57014":
+                raise
+            print(
+                "Recherche interrompue : elle a dépassé le délai accordé. L'historique n'a pas été lu : ne pas en "
+                "conclure qu'il ne contient rien sur le sujet. Relire plutôt une conversation de la liste avec --show."
+            )
+            sys.exit(1)
     elif args.read:
+        if args.at is None:
+            parser.error("--read needs --at, the position given by --search or --queries")
         conversation = cited_conversation(args.read)
         first, last = max(args.at - args.span, 1), args.at + args.span
         # Why: les appels d'outils et leurs sorties ne se relisent que dans ses propres conversations ; d'une

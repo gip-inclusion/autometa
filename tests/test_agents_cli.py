@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from web.agents import cli
 from web.agents.cli import API_DOWN_MESSAGE, CLIBackend, signal_name, transient_api_error, usage_limit_reset
@@ -54,13 +55,13 @@ def test_parse_assistant_mixed_blocks_keeps_order():
         "message": {
             "content": [
                 {"type": "text", "text": "Je lance la requête"},
-                {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
+                {"type": "tool_use", "id": "toolu_0123456789", "name": "Bash", "input": {"command": "ls"}},
             ]
         },
     }
     messages = parse(event)
     assert [m.type for m in messages] == ["assistant", "tool_use"]
-    assert messages[1].content == {"tool": "Bash", "input": {"command": "ls"}}
+    assert messages[1].content == {"tool": "Bash", "id": "toolu_0123456789", "input": {"command": "ls"}}
 
 
 @pytest.mark.parametrize("tool_key", ["tool", "name"])
@@ -79,15 +80,18 @@ def test_parse_top_level_tool_result():
     assert messages[0].content == {"tool": "Read", "output": "data"}
 
 
-def test_parse_user_tool_result_block_truncates_id():
-    event = {
-        "type": "user",
-        "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_0123456789", "content": "result"}]},
-    }
-    messages = parse(event)
+@pytest.mark.parametrize(("flag", "is_error"), [({}, False), ({"is_error": True}, True)], ids=["abouti", "en-échec"])
+def test_parse_user_tool_result_block_keeps_the_call_it_answers_and_its_outcome(flag, is_error):
+    block = {"type": "tool_result", "tool_use_id": "toolu_0123456789", "content": "result", **flag}
+    messages = parse({"type": "user", "message": {"content": [block]}})
     assert len(messages) == 1
     assert messages[0].type == "tool_result"
-    assert messages[0].content == {"tool": "toolu_01", "output": "result"}
+    assert messages[0].content == {
+        "tool": "toolu_01",
+        "tool_use_id": "toolu_0123456789",
+        "is_error": is_error,
+        "output": "result",
+    }
 
 
 @pytest.mark.parametrize(
@@ -759,3 +763,14 @@ def test_cancel_marks_the_conversation_as_cancelled_by_us(mocker):
 @pytest.mark.parametrize(("number", "name"), [(9, "SIGKILL"), (15, "SIGTERM"), (200, "inconnu")])
 def test_signal_name(number, name):
     assert signal_name(number) == name
+
+
+def test_a_turn_runs_without_the_titles_when_they_cannot_be_read(stub_config, mocker):
+    stub_config('echo \'{"type": "result", "subtype": "success"}\'')
+    mocker.patch(
+        "web.agents.cli.store.list_titles_before", side_effect=OperationalError("select", {}, Exception("db down"))
+    )
+
+    messages = collect_messages(make_backend(), user_email="alice@example.org")
+
+    assert [m.content for m in messages] == ["Completed: success"]

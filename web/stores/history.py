@@ -1,6 +1,6 @@
 """Recherche de passages et relecture dans les messages des conversations."""
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, select, text
 
 from web.db import get_db
 from web.models import Conversation as ConvModel
@@ -8,12 +8,13 @@ from web.models import Message as MsgModel
 
 # Why: sans index plein texte sur `messages`, les vecteurs se calculent à la demande, sur les seuls messages d'une
 # personne. Le classement est BM25 (k1 = 1,2 ; b = 0,75) sur ses messages ; l'âge retire ensuite jusqu'à la moitié du
-# score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace.
+# score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace. La taille
+# d'un message y est son nombre de lexèmes distincts (`length(tsvector)`), pas son nombre de mots.
 RANKED_PASSAGES = text("""
     with docs as materialized (
         select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french', m.content) as tsv
         from messages m join conversations c on c.id = m.conversation_id
-        where c.user_id = :user_id and (c.conv_type = 'exploration' or c.conv_type is null)
+        where c.user_id = :user_id and c.conv_type = 'exploration'
           and c.id is distinct from :exclude_id and m.type = any(:types)
     ),
     terms as (
@@ -39,16 +40,34 @@ RANKED_PASSAGES = text("""
     limit :limit
 """)
 
-PASSAGE_DETAILS = text("""
+# Why: un appel écrit avec son identifiant va avec la sortie qui le cite. Avant, rien ne les liait, et les sorties
+# d'appels lancés ensemble arrivent dans l'ordre où ils finissent : seul un appel suivi aussitôt d'une sortie, sans
+# autre appel juste avant lui, en a une qui est sûrement la sienne.
+PASSAGE_DETAILS = text(r"""
     select m.id,
            (select count(*) from messages p where p.conversation_id = m.conversation_id and p.id <= m.id) as position,
            ts_headline('french', m.content, to_tsquery('french', :query),
                        'StartSel=«, StopSel=», MaxWords=48, MinWords=24') as snippet,
-           (select left(r.content, 600) from messages r
-            where r.conversation_id = m.conversation_id and r.id > m.id and r.type = 'tool_result'
-            order by r.id limit 1) as output
-    from messages m where m.id = any(:ids)
+           case
+               when call.id is not null then (
+                   select left(r.content, 600) from messages r
+                   where r.conversation_id = m.conversation_id and r.id > m.id and r.type = 'tool_result'
+                     and position('"tool_use_id": "' || call.id || '"' in left(r.content, 200)) > 0
+                   order by r.id limit 1)
+               when before.type is distinct from 'tool_use' and after.type = 'tool_result' then left(after.content, 600)
+           end as output
+    from messages m
+    cross join lateral (select substring(m.content from '^\{"tool": "[^"]*", "id": "([^"]+)"') as id) call
+    left join lateral (
+        select p.type from messages p where p.conversation_id = m.conversation_id and p.id < m.id
+        order by p.id desc limit 1) before on true
+    left join lateral (
+        select n.type, n.content from messages n where n.conversation_id = m.conversation_id and n.id > m.id
+        order by n.id limit 1) after on true
+    where m.id = any(:ids)
 """)
+
+STATEMENT_TIMEOUT = text("set local statement_timeout = '5s'")
 
 
 class HistoryMixin:
@@ -57,14 +76,16 @@ class HistoryMixin:
     ) -> list:
         """Messages de la personne contenant au moins un des mots, les mieux classés d'abord."""
         with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
             return session.execute(
                 RANKED_PASSAGES,
                 {"words": words, "user_id": user_id, "types": list(types), "exclude_id": exclude_id, "limit": limit},
             ).all()
 
     def passage_details(self, message_ids: list[int], words: list[str]) -> dict:
-        """Par message : sa position dans la conversation, un extrait autour des mots, le début de la sortie qui le suit."""
+        """Par message : sa position dans la conversation, un extrait autour des mots, le début de la sortie d'un appel."""
         with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
             rows = session.execute(PASSAGE_DETAILS, {"ids": message_ids, "query": " | ".join(words)}).all()
         return {row.id: row for row in rows}
 
@@ -94,7 +115,7 @@ class HistoryMixin:
             select(ConvModel.created_at, ConvModel.id, ConvModel.title)
             .where(
                 ConvModel.user_id == user_id,
-                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+                ConvModel.conv_type == "exploration",
                 ConvModel.created_at < opened,
             )
             .order_by(ConvModel.created_at.desc())
