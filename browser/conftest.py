@@ -79,7 +79,8 @@ def page_as(browser: Browser, browser_context_args: dict) -> Iterator[Callable[[
     opened = []
 
     def _page_as(email: str) -> Page:
-        opened.append(browser.new_context(**browser_context_args, extra_http_headers=signed_in(email)["headers"]))
+        headers = browser_context_args.get("extra_http_headers", {}) | signed_in(email)["headers"]
+        opened.append(browser.new_context(**browser_context_args | {"extra_http_headers": headers}))
         return opened[-1].new_page()
 
     yield _page_as
