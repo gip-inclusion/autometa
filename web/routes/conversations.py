@@ -633,7 +633,9 @@ async def stream_conversation(
             pills = "".join(pill.render(pill=action) for action in shown["pills"])
             return [_sse_event("blocks", {**shown, "blocks": blocks, "pills": pills})]
 
-        shown_queue: list[str] | None = None
+        # Why: qui écrit reçoit sa file même vide, pour effacer celle d'une page restée ouverte ; qui lit seulement
+        # n'en reçoit une que s'il y a laissé un message.
+        shown_queue: list[str] | None = None if access.can_write(conv, user_email) else []
         shown_returned: set[str] = set()
 
         async def queue_changes() -> list[str]:

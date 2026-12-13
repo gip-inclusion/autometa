@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from tests.identity import signed_in
+
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
@@ -636,7 +638,7 @@ def _queued_stream(client, conv_id, *queued, flush, email="test@example.com"):
     for text in queued:
         store.queue_message(conv_id, text)
     thread = _end_turn(conv_id, flush=flush)
-    response = client.get(f"/api/conversations/{conv_id}/stream", headers={"X-Forwarded-Email": email})
+    response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
     thread.join()
     summary = {
         "queue": lambda data: [e["content"] for e in data["queue"]],
@@ -680,6 +682,23 @@ def test_a_reader_never_sees_the_queue(app, client, conversation):
     events = _queued_stream(client, conversation.id, "q1", flush=False, email="reader@example.com")
 
     assert events == [("blocks", ["Hello agent"]), ("done", None)]
+
+
+def test_someone_else_who_writes_sees_their_own_waiting_message_and_never_the_owner_s(app, client, conversation):
+    from web.database import store
+
+    store.update_conversation(conversation.id, access="open")
+    store.queue_message(conversation.id, "de quelqu'un d'autre", "writer@example.com")
+
+    events = _queued_stream(client, conversation.id, "q1", flush=False, email="writer@example.com")
+
+    assert events == [
+        ("blocks", ["Hello agent"]),
+        ("queue", ["de quelqu'un d'autre"]),
+        ("queue", []),
+        ("returned", ["de quelqu'un d'autre"]),
+        ("done", None),
+    ]
 
 
 def test_a_waiting_message_comes_with_the_html_of_its_bubble(app, client, conversation, monkeypatch):
