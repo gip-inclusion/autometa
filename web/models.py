@@ -146,7 +146,7 @@ class Turn(Base):
     conversation_id: Mapped[str] = mapped_column(
         Text, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
     )
-    user_email: Mapped[str | None] = mapped_column(Text)
+    user_email: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     question_id: Mapped[int | None] = mapped_column(Integer)
     prompt: Mapped[str | None] = mapped_column(Text)
     trace_headers: Mapped[dict | None] = mapped_column(JSONB)
