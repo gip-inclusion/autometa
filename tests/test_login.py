@@ -172,6 +172,16 @@ def test_an_address_the_entry_rule_does_not_admit_is_refused_and_gets_no_session
     seen.assert_not_called()
 
 
+def test_a_refused_login_closes_the_session_that_was_open_in_this_browser(app_mode, client):
+    sign_in(client, MEMBER)
+    assert client.get(STATUS).status_code == 200
+
+    assert sign_in(client, OUTSIDER).status_code == 403
+
+    assert client.get(STATUS).status_code == 401
+    assert "autometa_session" not in client.cookies
+
+
 @pytest.mark.parametrize(
     ("faults", "status"),
     [
