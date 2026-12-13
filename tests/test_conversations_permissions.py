@@ -23,9 +23,6 @@ WRITES = [
     pytest.param("PATCH", API, {"json": {"title": "pirate"}}, "exploration", id="titre"),
     pytest.param("POST", API + "/generate-title", {}, "exploration", id="titre régénéré"),
     pytest.param("POST", API + "/messages", {"json": {"content": "q"}}, "exploration", id="envoyer"),
-    pytest.param(
-        "POST", API + "/messages", {"json": {"content": "q", "queue": True}}, "exploration", id="mettre en attente"
-    ),
     pytest.param("POST", API + "/cancel", {}, "exploration", id="annuler"),
     pytest.param("PUT", API + "/tags", {"json": {"tags": []}}, "exploration", id="tags"),
     pytest.param("POST", API + "/files", {"files": {"file": ("a.txt", b"x")}}, "exploration", id="joindre un fichier"),

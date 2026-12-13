@@ -233,6 +233,15 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     }
 
 
+@router.get("/{conv_id}/turn", dependencies=[can("read", "conversation")])
+def turn_state(conv_id: str):
+    """Si un tour tourne et quelle est la dernière question : ce qu'une page sans flux demande pour savoir s'en ouvrir un."""
+    conv = store.get_conversation(conv_id, include_messages=False)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    return {"running": conv.needs_response, "question": store.last_user_message_id(conv_id)}
+
+
 @router.get("/{conv_id}/messages/{message_id}/value", dependencies=[can("read", "conversation")])
 def message_value(
     conv_id: str,
@@ -421,12 +430,24 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     content = data["content"]
 
-    if data.get("queue") and conv.conv_type != "knowledge":
-        # Why: le plafond est celui des messages de la page ; les mentions venues de Slack n'y comptent pas.
-        waiting = page_entries(conv.pending_messages, "waiting", user_email, conv.user_id)
-        # Why: les messages d'un groupe, sauf le dernier, passent par le rattrapage, plafonné à 30 000 caractères ;
-        # au-delà, le texte de l'utilisateur serait coupé sans qu'il le sache.
-        if sum(len(e["content"]) for e in waiting) + len(content) > 20_000:
+    # Why: le plafond est celui des messages de la page ; les mentions venues de Slack n'y comptent pas. Les messages
+    # d'un groupe, sauf le dernier, passent par le rattrapage, plafonné à 30 000 caractères ; au-delà, le texte de
+    # l'utilisateur serait coupé sans qu'il le sache.
+    waiting = page_entries(conv.pending_messages, "waiting", user_email, conv.user_id)
+    full = sum(len(e["content"]) for e in waiting) + len(content) > 20_000
+    queues = conv.conv_type != "knowledge" and not full
+    is_first_message = len(conv.messages) == 0
+    # Why: un envoi part ou attend, que la page ait su ou non qu'un tour tournait : le serveur seul le sait. Le
+    # tour a pu s'ouvrir ou finir entre deux essais, d'où le second essai de mise en attente.
+    queue = store.queue_message(conv_id, content, user_email) if queues else None
+    user_msg = store.start_turn(conv_id, content, user_email) if queue is None else None
+    if queue is None and user_msg is None and queues:
+        queue = store.queue_message(conv_id, content, user_email)
+    if queue is not None:
+        await runner.notify(conv_id, "queue")
+        return {"status": "queued", "queue": queue}
+    if user_msg is None:
+        if full and conv.conv_type != "knowledge":
             return JSONResponse(
                 {
                     "error": "Trop de messages en attente : attendez la fin de la réponse pour en ajouter.",
@@ -434,14 +455,6 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
                 },
                 status_code=409,
             )
-        queue = store.queue_message(conv_id, content, user_email)
-        if queue is not None:
-            await runner.notify(conv_id, "queue")
-            return {"status": "queued", "queue": queue}
-
-    is_first_message = len(conv.messages) == 0
-    user_msg = store.start_turn(conv_id, content, user_email)
-    if user_msg is None:
         return JSONResponse(TURN_RUNNING, status_code=409)
     if conv.origin == "slack":
         # Why: la conversation vient d'être verrouillée pour Slack ; le suivi écarte les mentions qui attendaient.

@@ -36,9 +36,8 @@ def running_conversation(*queued: str, conv_type: str = "exploration"):
 
 
 def send_later(client, conv_id, content):
-    return client.post(
-        f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": content, "queue": True}
-    )
+    """Un envoi comme un autre : c'est le serveur qui sait si un tour tourne, pas la page."""
+    return client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": content})
 
 
 def test_a_message_sent_during_a_turn_waits(client, runner):
@@ -61,6 +60,17 @@ def test_a_message_sent_later_on_an_idle_conversation_starts_a_turn(client, runn
     assert r.json()["status"] == "started"
     runner.submit.assert_awaited_once()
     assert store.pending_messages(conv.id) == []
+
+
+def test_a_page_without_a_stream_learns_that_a_turn_runs_and_which_question_is_the_last(client, runner):
+    conv = store.create_conversation(user_id=ALICE)
+    store.update_conversation(conv.id, access=access.OPEN)
+
+    idle = client.get(f"/api/conversations/{conv.id}/turn", headers=headers(BOB)).json()
+    question = store.start_turn(conv.id, "q0")
+    running = client.get(f"/api/conversations/{conv.id}/turn", headers=headers(BOB)).json()
+
+    assert (idle, running) == ({"running": False, "question": 0}, {"running": True, "question": question.id})
 
 
 def test_the_queue_holds_at_most_20000_characters(client, runner):
@@ -142,9 +152,7 @@ def test_a_message_queued_by_someone_else_is_theirs_alone_to_see(client, runner)
     conv = running_conversation("d'Alice")
     store.update_conversation(conv.id, access=access.OPEN)
 
-    queued = client.post(
-        f"/api/conversations/{conv.id}/messages", headers=headers(BOB), json={"content": "de Bob", "queue": True}
-    )
+    queued = client.post(f"/api/conversations/{conv.id}/messages", headers=headers(BOB), json={"content": "de Bob"})
 
     assert [e["content"] for e in queued.json()["queue"]] == ["de Bob"]
     seen = {who: client.get(f"/api/conversations/{conv.id}", headers=headers(who)).json() for who in (ALICE, BOB)}
@@ -219,10 +227,9 @@ def test_writing_from_the_site_in_a_conversation_from_slack_locks_it_once_the_me
 def test_a_message_the_site_refuses_does_not_lock_a_conversation_from_slack(client, runner):
     conv_id = slack_conversation()
 
-    refused = client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": "du site"})
     missing = client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={})
 
-    assert (refused.status_code, missing.status_code) == (409, 400)
+    assert missing.status_code == 400
     assert store.get_conversation(conv_id).slack_locked is False
 
 

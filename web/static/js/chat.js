@@ -621,6 +621,7 @@ async function checkAuthStatus() {
 
 // Check auth status on page load
 document.addEventListener('DOMContentLoaded', checkAuthStatus);
+document.addEventListener('DOMContentLoaded', () => setInterval(watchWhileIdle, 5000));
 // Also check after htmx navigations
 document.body.addEventListener('htmx:afterSettle', (e) => {
   if (isMainSwap(e)) checkAuthStatus();
