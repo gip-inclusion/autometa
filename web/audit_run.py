@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 
 from lib import prompts
 from web import alerts, audit, config, scalingo
-from web.audit_import import VERIFICATION
+from web.audit import VERIFICATION
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditObservation, AuditRun
@@ -257,7 +257,8 @@ def audited(batch: dict, index: list[dict], work: Path, policy: Policy) -> audit
     members = [item for item in index if item["id"] in batch["conversations"]]
     (work / "lots" / batch["id"]).mkdir(parents=True, exist_ok=True)
     file = audit.write_batches(members, 1, work / "lots" / batch["id"])[0]["file"]
-    prompt = f"{prompts.text('audit_auditor')}\n\nTon lot : `{Path(file).relative_to(work)}`."
+    instructions = prompts.prompt("audit_auditor_run", rules=prompts.text("audit_auditor"))
+    prompt = f"{instructions}\n\nTon lot : `{Path(file).relative_to(work)}`."
     return ask(prompt, policy.auditor_model, audit.AuditOutput, work, policy.auditor_minutes)
 
 
@@ -391,26 +392,38 @@ def close(run_id: int) -> AuditRun:
 
 
 def resume(run: AuditRun, policy: Policy) -> AuditRun:
-    """Says in the channel that a run is taken up again; past the nights allowed, its batches left are given up."""
-    alerts.notify_alert_channel(
-        f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run.id}, il est repris."
-    )
+    """Takes a run up again, saying so when the night before was killed; past the nights allowed, its batches left are given up."""
+    # Why: a run left incomplete already said which batch failed; only a killed night has said nothing.
+    if run.status == "running":
+        alerts.notify_alert_channel(
+            f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run.id}, il est repris."
+        )
     with get_db() as session:
         stored = session.get(AuditRun, run.id, with_for_update=True)
+        # Why: if this night is killed in turn, the next one must find the run still running.
+        stored.status = "running"
         stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
         if stored.stats["resumes"] < policy.nights_per_run:
             session.flush()
             session.expunge(stored)
             return stored
+        # Why: a run killed before planning its batches names no conversation; its whole window goes unaudited.
+        stored.audited = bool(stored.batches)
         given_up = left(stored)
         stored.batches = [{**b, "status": "abandoned"} if b in given_up else b for b in stored.batches]
     run = close(run.id)
-    announce(run, policy)
+    announce(run)
     return run
 
 
-def announce(run: AuditRun, policy: Policy) -> None:
+def announce(run: AuditRun) -> None:
     """One message of counts in the alert channel, with the link to the page; no finding content."""
+    if not run.audited:
+        alerts.notify_alert_channel(
+            f":warning: Audit des conversations, run {run.id} : "
+            f"messages {run.after_message_id + 1} à {run.last_message_id} non audités."
+        )
+        return
     stats = run.stats
     counts = ", ".join(f"{stats['severities'][s]} {s}" for s in audit.SEVERITIES if stats["severities"].get(s))
     lines = [
@@ -425,10 +438,7 @@ def announce(run: AuditRun, policy: Policy) -> None:
         else []
     )
     lines += (
-        [
-            f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s) après "
-            f"{policy.nights_per_batch} nuits en échec, non auditée(s)."
-        ]
+        [f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s), non auditée(s)."]
         if stats["unaudited_conversations"]
         else []
     )
@@ -485,7 +495,7 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
         # Why: the transcripts hold everyone's conversations; they do not outlive the run.
         shutil.rmtree(root)
     run = close(run.id)
-    announce(run, policy)
+    announce(run)
     return run
 
 
