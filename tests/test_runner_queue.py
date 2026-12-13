@@ -115,6 +115,26 @@ def test_a_clean_end_submits_the_next_turn_under_the_name_of_the_next_author(moc
     assert (read.needs_response, read.pending_messages) == (False, [])
 
 
+def test_a_chained_turn_stopped_before_it_started_never_runs_and_the_next_question_runs_in_its_author_s_name(mocker):
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    conv_id = open_conversation(("de Bob", BOB))
+    runner, asked = make_runner(mocker, redis, AgentMessage(type="assistant", content="ok", raw={}))
+
+    async def scenario():
+        running = Running(store.take_turn("w"))
+        runner._running[running.turn.id] = running
+        await asyncio.wait_for(runner._run_turn(running), 5)
+        await runner.cancel(conv_id)
+        store.submit_turn(conv_id, store.start_turn(conv_id, "de Carol", CAROL).id, "de Carol")
+        return await play(runner)
+
+    asyncio.run(scenario())
+
+    assert asked == [("q0", ALICE), ("de Carol", CAROL)]
+    assert turns(conv_id) == [(ALICE, "clean"), (BOB, "stopped"), (CAROL, "clean")]
+    assert not store.get_conversation(conv_id).needs_response
+
+
 def test_a_clean_end_plays_another_person_s_slack_mention_in_their_name_and_signals_the_end_only_after_it(mocker):
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     conv_id = open_conversation()

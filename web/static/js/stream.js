@@ -358,6 +358,8 @@ function startStream({ quiet = false } = {}) {
   if (!currentConversationId) return;
 
   closeEventSource();
+  // Why: what this stream brings is known to the page; the watch at rest starts again from what it then finds.
+  watched.conversation = null;
 
   if (!quiet) {
     setTurnState('running');
