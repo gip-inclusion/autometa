@@ -19,14 +19,6 @@ from web.models import Agent, AgentDelivery, AgentProposal, AgentRun, JobTag, Me
 
 logger = logging.getLogger(__name__)
 
-# Why: only an explicit yes confirms (« oui », « je confirme », « lance-le »); a later message that asks,
-# hesitates, adds a condition or makes another request does not.
-YES = re.compile(
-    r"\s*(oui|yes|ok|okay|d'accord|je confirme|confirmé|c'est bon|vas-y|go|\w+-l(?:e|a|es))\b"
-    r"(?![^?]*\?)(?!.*\b(?:mais|sauf|non|pas)\b)",
-    re.IGNORECASE | re.DOTALL,
-)
-
 __all__ = [
     "plan",
     "apply",
@@ -105,20 +97,21 @@ def lock(session: Session, slug: str) -> None:
     session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"agent:{slug}"))))
 
 
-def last_user_message(conversation_id: str) -> tuple[int, str]:
-    """The id and text of the latest user message of the conversation; (0, "") when there is none."""
-    with get_db() as session:
-        found = session.execute(
-            select(Message.id, Message.content)
-            .where(Message.conversation_id == conversation_id, func.coalesce(Message.type, Message.role) == "user")
-            .order_by(Message.id.desc())
-            .limit(1)
-        ).first()
-    return tuple(found) if found else (0, "")
+def user_messages(session: Session, conversation_id: str, after: int) -> tuple[int | None, int | None]:
+    """The first and the latest user message of the conversation after this one; (None, None) when there is none."""
+    return tuple(
+        session.execute(
+            select(func.min(Message.id), func.max(Message.id)).where(
+                Message.conversation_id == conversation_id,
+                func.coalesce(Message.type, Message.role) == "user",
+                Message.id > after,
+            )
+        ).one()
+    )
 
 
 def propose(session: Session, slug: str, action: str, payload: dict) -> AgentProposal:
-    """Record what is shown to the user, where and after which message; only a later message may confirm it."""
+    """Record what is shown to the user, where and after which message; only the turn that follows may confirm it."""
     conversation_id = config.agent_conversation_id()
     if not conversation_id:
         raise ValueError("une proposition se présente et se confirme dans une conversation")
@@ -130,7 +123,7 @@ def propose(session: Session, slug: str, action: str, payload: dict) -> AgentPro
         payload=payload | {"proposed_to": config.agent_user_email()},
         status="planned",
         conversation_id=conversation_id,
-        after_message_id=last_user_message(conversation_id)[0],
+        after_message_id=user_messages(session, conversation_id, 0)[1] or 0,
     )
     session.add(proposal)
     session.flush()
@@ -138,21 +131,34 @@ def propose(session: Session, slug: str, action: str, payload: dict) -> AgentPro
 
 
 def confirm(session: Session, proposal: AgentProposal) -> str:
-    """The confirming user's email, once the user's latest message, later than the proposal, says yes; the proposal is spent."""
-    # Why: a guard against a chat agent in a hurry, not a barrier: the conversation id and the email
-    # come from the chat agent's own environment, which it could change.
+    """The confirming user's email, once they answered in the turn right after the proposal; the proposal is spent."""
+    # Why: whether the answer is a yes is read by the chat agent, which calls this only then; the code checks
+    # what needs no understanding. A guard against a chat agent in a hurry, not a barrier: the conversation id
+    # and the email come from the chat agent's own environment, which it could change.
     conversation_id = config.agent_conversation_id()
     if conversation_id != proposal.conversation_id:
         raise PermissionError("la confirmation doit venir de la conversation où la proposition a été présentée")
-    message_id, text = last_user_message(conversation_id)
-    if message_id <= proposal.after_message_id:
+    first, latest = user_messages(session, conversation_id, proposal.after_message_id)
+    if first is None:
         raise PermissionError("aucune confirmation : attendre un message ultérieur de l'utilisateur")
     asked = proposal.payload.get("proposed_to")
     if asked and asked.lower() != (config.agent_user_email() or "").lower():
         raise PermissionError("seule la personne à qui la proposition a été faite peut la confirmer")
-    if not YES.match(text.replace("’", "'")):
+    # Why: a proposal left unanswered, refused or followed by another subject must not stay confirmable; the
+    # agent has answered since when one of its messages sits between the first reply and the latest.
+    answered_since = session.scalar(
+        select(Message.id)
+        .where(
+            Message.conversation_id == conversation_id,
+            func.coalesce(Message.type, Message.role) == "assistant",
+            Message.id > first,
+            Message.id < latest,
+        )
+        .limit(1)
+    )
+    if answered_since is not None:
         raise PermissionError(
-            "aucune confirmation : le dernier message de l'utilisateur n'est pas un oui explicite (« oui », « je confirme »)"
+            "proposition périmée : elle se confirme au tour qui suit, pas après ; la proposer à nouveau"
         )
     decided_by = config.agent_user_email() or "inconnu"
     spent = session.scalar(
