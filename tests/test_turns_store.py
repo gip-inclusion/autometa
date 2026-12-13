@@ -238,18 +238,16 @@ def test_a_conversation_running_without_a_turn_row_is_still_freed():
     assert returned(conv.id) == ["q1"]
 
 
-def test_the_follower_opens_the_turn_of_the_first_person_waiting_ready_to_run():
+def test_a_clean_end_opens_the_turn_of_another_person_s_slack_mention_ready_to_run_in_their_name():
     conv = store.create_conversation(user_id=ALICE, slack_thread=("C1", "2.0"))
     store.update_conversation(conv.id, access="open")
     store.start_turn(conv.id, "q0", ALICE, from_slack=True)
     store.queue_message(conv.id, "q1", slack='{"messages": []}', author=BOB, slack_user="U2")
-    store.close_turn(conv.id, CLEAN)
 
-    opened = store.next_turn(conv.id)
+    opened = store.close_turn(conv.id, CLEAN).next
 
     assert (opened.user, opened.from_slack) == (BOB, True)
     assert store.take_turn("w").id == opened.id
-    assert store.next_turn(conv.id) is None
 
 
 def test_replaying_a_question_opens_a_turn_for_it_unless_one_runs():

@@ -58,7 +58,6 @@ def test_a_request_from_slack_is_written_by_who_asked_whether_it_starts_a_turn_o
     store.start_turn(conv_id, "d'Alice", alice, from_slack=True)
     store.queue_message(conv_id, "de Bob", slack="{}", author=bob, slack_user="U2")
     store.close_turn(conv_id, CLEAN)
-    store.next_turn(conv_id)
 
     assert [a for a in authors(conv_id) if a[1]] == [("d'Alice", alice), ("de Bob", bob)]
 

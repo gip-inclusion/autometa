@@ -759,14 +759,6 @@ class ConversationsMixin:
             turn.question_id = question.id
             return question
 
-    def next_turn(self, conv_id: str) -> Optional[Turn]:
-        """Ouvre, si rien ne tourne, le tour de la première personne en attente, prêt à jouer."""
-        with get_db() as session:
-            c = lock_conversation(session, conv_id)
-            group = head_run(c) if c else []
-            turn = claim_turn(session, c, group[0].get("author")) if group else None
-            return depart(session, c, turn, group) if turn else None
-
     def restart_turn(self, conv_id: str, question_id: int, author: str | None) -> bool | None:
         """Ouvre un tour pour rejouer la question d'`author` ; faux si un tour y tourne, None s'il ne peut plus écrire."""
         with get_db() as session:
@@ -783,11 +775,11 @@ class ConversationsMixin:
     def queue_message(
         self, conv_id: str, content: str, author: str | None = None, **slack: str
     ) -> Optional[list[dict]]:
-        """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si rien ne tourne ni n'attend."""
+        """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si aucun tour ne tourne."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            # Why: une mention arrivée entre deux tours attend derrière celles qui attendent déjà, sans les doubler.
-            if not c or not (c.needs_response or (slack and with_status(c.pending_messages or [], "waiting"))):
+            # Why: seule la fin d'un tour fait partir la file ; sans tour en cours, un message attendrait pour toujours.
+            if not c or not c.needs_response:
                 return None
             if not access.can_write(c, author or c.user_id):
                 return None
@@ -828,9 +820,9 @@ class ConversationsMixin:
             handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
             c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
             group = head_run(c) if flush else []
-            # Why: le tour d'une mention a son message à poser dans le fil : c'est le suivi Slack qui l'ouvre
-            # (`next_turn`), sauf la mention de la personne dont le tour finit, que ce suivi accompagne déjà.
-            if group and (author_of(c, group[0]) == author_of(c) or not any(e.get("slack") for e in group)):
+            # Why: un seul endroit ouvre le tour suivant, du site comme de Slack ; le suivi Slack n'a plus qu'à
+            # poser dans le fil le message du tour qu'il voit s'ouvrir.
+            if group:
                 c.turn_user = group[0].get("author")
                 following = begin_turn(session, c, group[0].get("author"), turn and turn.trace_headers)
                 return Closed(turn and turn.id, depart(session, c, following, group))

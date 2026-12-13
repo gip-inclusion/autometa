@@ -138,8 +138,7 @@ class Store:
 
     def queue_message(self, conv_id, content, author=None, **slack):
         conv = self.convs[conv_id]
-        waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
-        if not (conv.needs_response or (slack and waiting)) or self.shut_out(conv_id, author):
+        if not conv.needs_response or self.shut_out(conv_id, author):
             return None
         self.take_back(conv_id, author, bool(slack))
         mention = {"author": author, **slack} if author else slack
@@ -168,24 +167,17 @@ class Store:
             return None
         self.opening.pop(conv_id, None)
         group = self.head_run(conv_id) if outcome == CLEAN else []
-        mine = group and self.author_of(conv_id, group[0]) == self.author_of(conv_id)
-        if group and (mine or not any(e.get("slack") for e in group)):
+        if group:
             self.update_conversation(conv_id, turn_user=group[0].get("author"))
             return Closed(None, self.depart(conv_id, group))
         if not group:
-            returned = [{**e, "status": "returned"} for e in conv.pending_messages]
+            kept = [e for e in conv.pending_messages if outcome == CLEAN and e.get("slack")]
+            returned = [e if e in kept else {**e, "status": "returned"} for e in conv.pending_messages]
             self.update_conversation(conv_id, pending_messages=returned)
         self.update_conversation(conv_id, needs_response=False)
         if note:
             self.add_message(conv_id, "assistant", note)
         return Closed(None)
-
-    def next_turn(self, conv_id):
-        group = self.head_run(conv_id) if conv_id in self.convs else []
-        if not group or self.convs[conv_id].needs_response:
-            return None
-        self.update_conversation(conv_id, needs_response=True, turn_user=group[0].get("author"))
-        return self.depart(conv_id, group)
 
     def turned_away(self, conv_id):
         conv = self.convs[conv_id]

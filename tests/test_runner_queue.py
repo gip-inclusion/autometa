@@ -115,6 +115,21 @@ def test_a_clean_end_submits_the_next_turn_under_the_name_of_the_next_author(moc
     assert (read.needs_response, read.pending_messages) == (False, [])
 
 
+def test_a_clean_end_plays_another_person_s_slack_mention_in_their_name_and_signals_the_end_only_after_it(mocker):
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    conv_id = open_conversation()
+    store.queue_message(conv_id, "de Bob", slack='{"messages": []}', author=BOB, slack_user="U2")
+    store.queue_message(conv_id, "d'Alice", ALICE)
+    runner, asked = make_runner(mocker, redis, AgentMessage(type="assistant", content="ok", raw={}))
+    ended = mocker.spy(runner, "notify_done")
+
+    submitted = asyncio.run(play(runner))
+
+    assert submitted == [("de Bob", BOB), ("d'Alice", ALICE)]
+    assert turns(conv_id) == [(ALICE, "clean"), (BOB, "clean"), (ALICE, "clean")]
+    ended.assert_awaited_once_with(conv_id, store.last_user_message_id(conv_id))
+
+
 @pytest.mark.parametrize(
     ("event", "outcome"),
     [

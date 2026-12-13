@@ -388,16 +388,7 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                     question, note = latest, await asyncio.to_thread(turn_note, conv_id, latest)
                     continue
                 if not conv.needs_response:
-                    # Why: les demandes d'une autre personne que celle du tour fini attendent encore ; leur tour
-                    # s'ouvre ici, à leur nom, prêt à jouer : un processus le prend de lui-même, ce suivi le lui signale.
-                    started = await asyncio.to_thread(store.next_turn, conv_id)
-                    if not started:
-                        break
-                    runner.wake()
-                    ts = await moved_on(web, conv_id, question, ts, started.question_id, renew)
-                    question = started.question_id
-                    note = await asyncio.to_thread(turn_note, conv_id, question)
-                    continue
+                    break
                 ts = ts or conv.slack_message_ts
                 moved = heard is not None and heard["data"] == "update"
                 if moved and conv.slack_message_ts and time.monotonic() - changed >= 4 and time.monotonic() >= quiet:
@@ -518,8 +509,7 @@ async def resume(web: WebClient) -> None:
 
 async def sweep(web: WebClient) -> None:
     """Au démarrage puis chaque minute : reprend les tours en cours, les messages restés sur un verbe, les demandes."""
-    # Why: après le tour d'une autre personne, le message en attente de la propriétaire ou la mention d'un tiers ne
-    # partent que si un suivi ouvre leur tour ; un suivi arrêté ne doit laisser personne attendre un redémarrage.
+    # Why: un suivi arrêté laisserait le message d'un tour sur un verbe, sans sa réponse.
     while True:
         await resume(web)
         await asyncio.sleep(60)
@@ -633,7 +623,8 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     identity = who["email"]
     conv_id, created = (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity)
     conv = store.get_conversation(conv_id, include_messages=False)
-    waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
+    # Why: sans tour en cours rien n'attend son tour ; ce qui reste en file est à écarter, pas à doubler.
+    waiting = [e for e in conv.pending_messages if e["status"] == "waiting"] if conv.needs_response else []
     # Why: une relance d'une autre personne entre dans la conversation de la première sous son nom et son adresse,
     # que Slack certifie, pas sous un nom d'affichage qu'elle choisit.
     shown = request if who["email"] == (conv.user_id or "").lower() else f"{who['name']} ({who['email']}) : {request}"
@@ -648,7 +639,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     mention = {"slack": kept, "author": identity, "slack_user": asker}
     # Why: une demande n'en double pas d'autres : elle attend derrière le tour en cours et celles qui attendent.
     queued = None
-    if conv.needs_response or waiting:
+    if conv.needs_response:
         # Why: comme sur la page, des demandes en attente trop longues seraient coupées au rattrapage sans le dire.
         if sum(len(e["content"]) for e in waiting) + len(content) > 20_000:
             whisper(web, channel, asker, thread_ts, "Trop de demandes attendent déjà la fin de la réponse en cours.")

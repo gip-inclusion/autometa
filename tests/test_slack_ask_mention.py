@@ -8,7 +8,7 @@ import pytest
 from slack_sdk.errors import SlackApiError
 
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, OWNER, PEOPLE, instance, refused, reply, slack
-from web import slack_ask
+from web import access, slack_ask
 from web.stores.turns import CLEAN, FAILED
 
 THREAD = "1700000000.000100"
@@ -279,20 +279,18 @@ def test_each_turn_is_submitted_under_the_identity_of_who_asked(mocker, world):
     assert [turn.user for turn in world.store.turns] == [OWNER, "louis@ailleurs.example"]
 
 
-def test_a_mention_arriving_between_two_turns_waits_behind_those_already_waiting(mocker, world):
+def test_a_mention_arriving_while_nothing_runs_starts_its_turn_even_behind_one_still_to_turn_away(mocker, world):
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
+    world.store.update_conversation(conv_id, access=access.SHARED)
     world.store.close_turn(conv_id, CLEAN)
 
-    begun = slack_ask.begin(web, EVENT | {"user": "U5", "ts": "1700000402.000100", "text": "de Noa"})
+    begun = slack_ask.begin(web, EVENT | {"ts": "1700000402.000100", "text": "de Camille"})
 
-    assert begun == (conv_id, None, "noa@inclusion.gouv.fr")
-    assert [(e["author"], e["slack_user"]) for e in world.store.pending_messages(conv_id)] == [
-        ("louis@ailleurs.example", "U2"),
-        ("noa@inclusion.gouv.fr", "U5"),
-    ]
-    assert world.store.get_conversation(conv_id).needs_response is False
+    assert (begun[0], begun[2]) == (conv_id, OWNER) and begun[1] is not None
+    assert world.store.get_conversation(conv_id).needs_response is True
+    assert [e["author"] for e in world.store.pending_messages(conv_id)] == ["louis@ailleurs.example"]
 
 
 @pytest.mark.parametrize(("user", "runs"), [("U1", True), ("U5", False)], ids=["the owner", "someone else"])

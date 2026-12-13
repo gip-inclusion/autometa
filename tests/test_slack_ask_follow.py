@@ -419,7 +419,7 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
         (conv_id, "louis@ailleurs.example")
     ]
     assert world.store.turns[-1].prompt == "Louis D. (louis@ailleurs.example) : et par région ?"
-    world.runner.wake.assert_called_once_with()
+    world.runner.wake.assert_not_called()
     assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
         (LIVE, "Réponse à Camille."),
         ("1700000902.0", "Réponse à Louis."),
@@ -471,18 +471,18 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
     world.runner.wake.assert_not_called()
 
 
-def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker, world, caplog):
+def test_a_failure_while_taking_up_the_next_turn_does_not_stop_the_follower(mocker, world, caplog):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
-    real, calls = world.store.next_turn, []
+    real, calls = world.store.last_user_message_id, []
 
     def flaky(conv):
         calls.append(conv)
-        if len(calls) == 1:
+        if len(calls) == 2:
             raise slack_ask.SQLAlchemyError("base")
         return real(conv)
 
-    mocker.patch.object(world.store, "next_turn", side_effect=flaky)
+    mocker.patch.object(world.store, "last_user_message_id", side_effect=flaky)
     first = lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None  # noqa: E731
     second = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) and None  # noqa: E731
 
@@ -491,7 +491,6 @@ def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker
     assert "panne, nouvel essai dans 10 s" in caplog.text
     assert texts(web)[-1] == "Réponse à Louis."
     assert [turn.user for turn in world.store.turns[1:]] == ["louis@ailleurs.example"]
-    world.runner.wake.assert_called_once_with()
 
 
 def test_the_final_answer_waits_in_the_coroutine_and_keeps_the_followers_lock_alive(mocker, world):
