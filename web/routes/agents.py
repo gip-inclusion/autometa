@@ -38,10 +38,6 @@ def same_origin(request: Request) -> None:
     raise HTTPException(status_code=403, detail="requête venue d'une autre origine")
 
 
-def may_review(user_email: str, owner_email: str) -> bool:
-    return user_email == owner_email or access.is_admin(user_email)
-
-
 def modes(agent: Agent) -> list[str]:
     return sorted({c["mode"] for c in agent.config["destinations"]})
 
@@ -56,7 +52,7 @@ def review_queue(user_email: str) -> list[dict]:
             .order_by(AgentDelivery.id)
         ).all()
         return [
-            {**agent_delivery.as_dict(d), "agent": a.slug, "may_review": may_review(user_email, a.owner_email)}
+            {**agent_delivery.as_dict(d), "agent": a.slug, "may_review": access.agent_owner_or_admin(a, user_email)}
             for d, a in rows
         ]
 
@@ -128,7 +124,7 @@ def agent_page(slug: Slug, request: Request, user_email: str = Depends(get_curre
                 "deliveries": [
                     {
                         **agent_delivery.as_dict(d),
-                        "may_review": agent.status == "active" and may_review(user_email, agent.owner_email),
+                        "may_review": agent.status == "active" and access.agent_owner_or_admin(agent, user_email),
                     }
                     for d in deliveries
                 ],

@@ -174,7 +174,7 @@ def flag_conversation(
     conv = store.get_conversation(conv_id, include_messages=False)
     if conv is None:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if conv.flag_user_id is not None and conv.flag_user_id != user_email and not access.is_admin(user_email):
+    if not access.flagger_or_admin(conv, user_email):
         return JSONResponse({"error": "Already flagged by another user"}, status_code=409)
     is_new_flag = conv.flagged_at is None
     store.flag_conversation(conv_id, user_email, reason)
