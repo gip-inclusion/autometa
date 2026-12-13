@@ -47,8 +47,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(Text, primary_key=True, info=EMAIL)
     name: Mapped[str | None] = mapped_column(Text)
     slack_id: Mapped[str | None] = mapped_column(Text, unique=True)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Why: vides pour une personne qu'on connaît sans qu'elle soit jamais venue (ajoutée depuis un fil Slack).
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Conversation(Base):

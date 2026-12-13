@@ -39,6 +39,7 @@ def seen(email: str | None, name: str | None = None, slack_id: str | None = None
             row.on_conflict_do_update(
                 index_elements=[User.email],
                 set_={
+                    "first_seen_at": func.coalesce(User.first_seen_at, now),
                     "last_seen_at": now,
                     "name": func.coalesce(row.excluded.name, User.name),
                     "slack_id": func.coalesce(row.excluded.slack_id, User.slack_id),
@@ -46,6 +47,14 @@ def seen(email: str | None, name: str | None = None, slack_id: str | None = None
             )
         )
     noted[known] = time.monotonic() + 3600
+
+
+def heard_of(email: str, name: str | None = None, slack_id: str | None = None) -> None:
+    """Note une personne qu'on apprend sans qu'elle soit venue : sans date de visite, et sans rien changer à qui est déjà là."""
+    email = email.lower()
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        with get_db() as session:
+            session.execute(insert(User).values(email=email, name=name, slack_id=slack_id).on_conflict_do_nothing())
 
 
 def email_columns() -> list[Column]:
@@ -61,8 +70,8 @@ def rename(old: str, new: str) -> dict[str, int]:
         if left and kept and left is not kept:
             # Why: la personne est déjà revenue sous sa nouvelle adresse ; les deux lignes n'en font plus qu'une.
             slack_id = kept.slack_id or left.slack_id
-            kept.first_seen_at = min(kept.first_seen_at, left.first_seen_at)
-            kept.last_seen_at = max(kept.last_seen_at, left.last_seen_at)
+            kept.first_seen_at = min(filter(None, (kept.first_seen_at, left.first_seen_at)), default=None)
+            kept.last_seen_at = max(filter(None, (kept.last_seen_at, left.last_seen_at)), default=None)
             kept.name = kept.name or left.name
             session.delete(left)
             session.flush()
