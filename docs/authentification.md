@@ -35,6 +35,27 @@ Toute lecture d'identité passe par `web/identity.py`.
 - **Nom.** Le nom du jeton d'identité est écrit dans `users` à la connexion (`web.users.seen`).
 - **Déconnexion.** Elle ferme la session d'Autometa, pas celle du fournisseur d'identité.
 
+## Écritures : la garde d'origine
+
+Dans les deux modes, une requête `POST`, `PUT`, `PATCH` ou `DELETE` n'est admise que si elle vient
+d'une page de l'application (`web/origin.py`, un middleware : il couvre toutes les routes, les
+montages et les adresses sans route). Le cookie de session, comme celui du proxy, part aussi avec
+une requête écrite par un autre site du même domaine : `SameSite=Lax` ne l'arrête pas.
+
+| La requête porte | Décision |
+|---|---|
+| `Sec-Fetch-Site: same-origin` | admise |
+| `Sec-Fetch-Site` d'une autre valeur (`same-site`, `cross-site`, `none`) | refusée, 403 |
+| pas de `Sec-Fetch-Site`, un `Origin` égal à `Host` | admise |
+| pas de `Sec-Fetch-Site`, un autre `Origin` | refusée, 403 |
+| ni l'un ni l'autre, ni `Cookie` ni `Authorization` (un appelant hors navigateur) | admise |
+| ni l'un ni l'autre, avec `Cookie` ou `Authorization` | refusée, 403 |
+
+Seule exception : `POST /api/query` accepte aussi un `Origin` de `CORS_ALLOWED_ORIGINS`. Un script qui
+appelle l'application avec un cookie ou un `Authorization` envoie `Origin` (l'adresse de
+l'application). Dans les tests, tout `TestClient` parle comme une page de l'application
+(`tests/conftest.py`) ; un test de contrefaçon écrit ses propres en-têtes.
+
 ## Variables
 
 Le mode `app` reprend les réglages d'oauth2-proxy sous leurs noms : passer d'un mode à l'autre ne

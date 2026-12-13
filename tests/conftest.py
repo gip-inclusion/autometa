@@ -3,6 +3,7 @@
 import importlib
 import os
 import socket
+from functools import partialmethod
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
@@ -36,6 +37,11 @@ os.environ.setdefault("PUBLIC_DASHBOARDS_BUCKET_STAGING", "test-staging-bucket")
 os.environ.setdefault("PUBLIC_DASHBOARDS_BUCKET_PROD", "test-prod-bucket")
 
 import pytest
+from starlette.testclient import TestClient
+
+# Why: la garde d'origine refuse une écriture qui ne vient pas d'une page de l'application ; tout client de
+# test parle comme une telle page, et un test de contrefaçon écrit ses propres en-têtes.
+TestClient.__init__ = partialmethod(TestClient.__init__, headers={"Sec-Fetch-Site": "same-origin"})
 
 
 # Create the test database if it doesn't exist (uses the original URL to connect)
@@ -142,8 +148,6 @@ def app(_db):
 
 @pytest.fixture
 def client(app):
-    from starlette.testclient import TestClient
-
     return TestClient(app)
 
 

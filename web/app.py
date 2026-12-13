@@ -19,7 +19,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from lib import failure_detection
 from lib.variants import KEY_RE, list_variants
 
-from . import config, csp, identity, memory_introspect, slack_listener, sync_to_s3
+from . import config, csp, identity, memory_introspect, origin, slack_listener, sync_to_s3
 from . import s3 as s3_module
 from .conversation_embeddings.query_embedding import prepare_embedding_model
 from .deps import get_current_user, templates
@@ -119,6 +119,8 @@ app = FastAPI(
 instrument_app(app)
 app.add_exception_handler(identity.LoginRequired, identity.refuse)
 
+# Why: un middleware, pas une dépendance : il couvre aussi les montages et les adresses sans route.
+app.middleware("http")(origin.middleware)
 app.middleware("http")(request_id_middleware)
 app.middleware("http")(csp.csp_middleware)
 

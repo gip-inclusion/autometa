@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from starlette.testclient import TestClient
 
 from web.config import ADMIN_USERS
 from web.database import store
@@ -225,6 +226,43 @@ def test_send_message_persists_and_submits(client, submit_mock):
     assert updated.needs_response
     assert updated.session_id
     assert [m.content for m in updated.messages] == ["salut"]
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [
+        {"Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Origin": "https://statistiques.example.org"},
+    ],
+    ids=["site frère", "autre site", "Origin étranger sans Sec-Fetch-Site"],
+)
+def test_a_message_forged_from_another_site_is_refused_and_nothing_is_written(app, submit_mock, forged):
+    conv = store.create_conversation(user_id=ALICE)
+    browser = TestClient(app, headers={"Cookie": "_oauth2_proxy=session", "Content-Type": "text/plain"})
+
+    r = browser.post(
+        f"/api/conversations/{conv.id}/messages", headers=headers() | forged, content='{"content": "salut"}'
+    )
+
+    assert (r.status_code, r.json()) == (403, {"detail": "requête venue d'une autre origine"})
+    submit_mock.assert_not_called()
+    updated = store.get_conversation(conv.id, include_messages=True)
+    assert (updated.messages, updated.needs_response) == ([], False)
+
+
+def test_the_same_message_sent_by_the_page_is_written(app, submit_mock):
+    conv = store.create_conversation(user_id=ALICE)
+    browser = TestClient(app, headers={"Cookie": "_oauth2_proxy=session", "Content-Type": "text/plain"})
+
+    r = browser.post(
+        f"/api/conversations/{conv.id}/messages",
+        headers=headers() | {"Sec-Fetch-Site": "same-origin"},
+        content='{"content": "salut"}',
+    )
+
+    assert r.status_code == 200
+    assert [m.content for m in store.get_conversation(conv.id, include_messages=True).messages] == ["salut"]
 
 
 @pytest.mark.parametrize(
