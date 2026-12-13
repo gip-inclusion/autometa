@@ -5,11 +5,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from skills import conversation_history as history
+from web.agents.cli import CLIBackend
 from web.database import store
 from web.db import get_db
 from web.models import Conversation, Message
+from web.runner import _serialize_tool_event
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("app")]
 
@@ -129,7 +132,7 @@ def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, caps
     assert "#2 " not in calls
 
 
-def result(output, call_id=None, is_error=False):
+def result(output, call_id=None, is_error=None):
     """Une sortie d'outil comme l'application l'écrit ; avec l'appel auquel elle répond depuis qu'il est gardé."""
     told = {"tool_use_id": call_id, "is_error": is_error} if call_id else {}
     return json.dumps({"tool": "toolu_01", **told, "output": output})
@@ -159,7 +162,7 @@ def test_queries_takes_the_outcome_the_cli_gave_for_the_call_whatever_the_order_
     conv = conversation(ALICE, "Bonjour")
     message(conv.id, "tool_use", "select alpha from orientations", call_id="toolu_01AAAAAAAAAAAA")
     message(conv.id, "tool_use", "select beta from orientations", call_id="toolu_01BBBBBBBBBBBB")
-    message(conv.id, "tool_result", result("Traceback (most recent call last) : cité", "toolu_01BBBBBBBBBBBB"))
+    message(conv.id, "tool_result", result("Traceback (most recent call last) : cité", "toolu_01BBBBBBBBBBBB", False))
     message(conv.id, "tool_result", result("colonne inconnue", "toolu_01AAAAAAAAAAAA", is_error=True))
 
     run(monkeypatch, "--queries", "alpha")
@@ -168,20 +171,78 @@ def test_queries_takes_the_outcome_the_cli_gave_for_the_call_whatever_the_order_
     assert " tool_use [ok] : " in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    "then",
-    [[], [("tool_use", "select 2"), ("tool_result", result("12 lignes")), ("tool_result", result("Exit code 1"))]],
-    ids=["sans-sortie", "lancé-avec-un-autre"],
-)
-def test_queries_gives_no_outcome_for_a_call_whose_output_cannot_be_told(monkeypatch, capsys, then):
+def test_queries_judges_by_its_output_a_call_whose_outcome_the_cli_did_not_give(monkeypatch, capsys):
     conv = conversation(ALICE, "Bonjour")
-    message(conv.id, "tool_use", "select count(*) from orientations")
-    for kind, content in then:
+    message(conv.id, "tool_use", "select count(*) from orientations", call_id="toolu_01AAAAAAAAAAAA")
+    message(conv.id, "tool_result", result("Exit code 1", "toolu_01AAAAAAAAAAAA"))
+
+    run(monkeypatch, "--queries", "orientations")
+
+    assert " tool_use [échec] : " in capsys.readouterr().out
+
+
+OK, FAILED = ("tool_result", result("12 lignes")), ("tool_result", result("Exit code 1"))
+ASKED, OTHER = ("tool_use", "select count(*) from orientations"), ("tool_use", "select 2")
+UNTOLD = {
+    "sans-sortie": [ASKED],
+    "lancé-avant-un-autre": [ASKED, OTHER, OK, FAILED],
+    "lancé-après-un-autre": [OTHER, ASKED, OK, FAILED],
+    "lancé-après-un-autre-resté-sans-sortie": [OTHER, ASKED, OK],
+    "lancé-après-un-autre-et-une-phrase": [OTHER, ("assistant", "Et aussi."), ASKED, OK, FAILED],
+}
+
+
+@pytest.mark.parametrize("messages", UNTOLD.values(), ids=UNTOLD.keys())
+def test_queries_gives_no_outcome_for_a_call_whose_output_cannot_be_told(monkeypatch, capsys, messages):
+    conv = conversation(ALICE, "Bonjour")
+    for kind, content in messages:
         message(conv.id, kind, content)
 
     run(monkeypatch, "--queries", "orientations")
 
     assert " tool_use [issue inconnue] : " in capsys.readouterr().out
+
+
+def test_queries_pairs_the_calls_of_a_turn_as_the_application_writes_them(monkeypatch, capsys):
+    conv = conversation(ALICE, "Bonjour")
+    calls = {"toolu_01AAAAAAAAAAAA": "select alpha from orientations", "toolu_01BBBBBBBBBBBB": "select beta from t"}
+    blocks = [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": c}} for i, c in calls.items()]
+    answers = [
+        {"type": "tool_result", "tool_use_id": "toolu_01BBBBBBBBBBBB", "content": "12 lignes"},
+        {"type": "tool_result", "tool_use_id": "toolu_01AAAAAAAAAAAA", "content": "refusé", "is_error": True},
+    ]
+    events = [{"type": "assistant", "message": {"content": blocks}}]
+    events += [{"type": "user", "message": {"content": [answer]}} for answer in answers]
+    for event in events:
+        for parsed in CLIBackend()._parse_events(event):
+            store.add_message(conv.id, parsed.type, _serialize_tool_event(parsed, conv.id, ALICE))
+
+    run(monkeypatch, "--queries", "alpha")
+    failed = capsys.readouterr().out
+    run(monkeypatch, "--queries", "beta")
+
+    assert " tool_use [échec] : " in failed
+    assert " tool_use [ok] : " in capsys.readouterr().out
+    assert "toolu_" not in failed
+
+
+@pytest.mark.parametrize("read", ["search_passages", "passage_details"])
+def test_each_history_query_is_stopped_when_it_runs_too_long(mocker, read):
+    conv = conversation(ALICE, "Bonjour")
+    with get_db() as session:
+        ids = session.scalars(
+            text(
+                "insert into messages (conversation_id, type, role, content, timestamp) "
+                "select :id, 'assistant', 'assistant', repeat('candidatures orientées vers une structure ', 200) || g, "
+                "now() from generate_series(1, 3000) g returning id"
+            ),
+            {"id": conv.id},
+        ).all()
+    mocker.patch("web.stores.history.STATEMENT_TIMEOUT", text("set local statement_timeout = '1ms'"))
+    arguments = {"search_passages": (["candidatures"], ALICE, ("assistant",)), "passage_details": (ids, ["structure"])}
+
+    with pytest.raises(OperationalError):
+        getattr(store, read)(*arguments[read])
 
 
 def test_a_search_that_runs_too_long_is_stopped_and_says_the_history_was_not_read(monkeypatch, capsys, mocker):
