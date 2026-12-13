@@ -757,9 +757,13 @@ class ConversationsMixin:
             sent, asked, from_slack = leave(session, c, group)
             return sent[-1].id, asked, group[0].get("author") or c.user_id, from_slack
 
-    def restart_turn(self, conv_id: str, author: str | None = None) -> bool:
-        """Passe la conversation en cours, au nom de `author`, pour rejouer sa question ; faux si un tour y tourne déjà."""
+    def restart_turn(self, conv_id: str, author: str | None) -> bool | None:
+        """Passe la conversation en cours pour rejouer la question d'`author` ; faux si un tour y tourne, None s'il ne peut plus écrire."""
         with get_db() as session:
+            c = lock_conversation(session, conv_id)
+            # Why: le réglage a pu changer depuis que la route l'a lu ; il est jugé ici, sous le verrou.
+            if c and not access.can_write(c, author):
+                return None
             return claim_turn(session, conv_id, author)
 
     def queue_message(

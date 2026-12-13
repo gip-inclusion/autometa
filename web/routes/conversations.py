@@ -555,7 +555,13 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         )
     # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
     author = last_user_msg.author_email or conv.user_id
-    if not store.restart_turn(conv_id, author):
+    claimed = store.restart_turn(conv_id, author)
+    if claimed is None:
+        return JSONResponse(
+            {"error": "La personne qui a posé cette question ne peut plus écrire dans cette conversation."},
+            status_code=409,
+        )
+    if not claimed:
         return JSONResponse(TURN_RUNNING, status_code=409)
     await runner.submit(conv_id, last_user_msg.content, history, author, session_id=conv.session_id)
 

@@ -59,7 +59,8 @@ La copie d'une conversation `restricted` est `restricted` elle aussi ; toute aut
 
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
 conversation d'un autre. Sa relance rejoue la dernière question au nom de la personne qui l'a posée, ou de la
-propriétaire quand son auteur n'est pas connu.
+propriétaire quand son auteur n'est pas connu. Elle est refusée quand cette personne ne peut plus écrire dans la
+conversation : le réglage a changé depuis sa question, ou la conversation est la copie d'une autre personne.
 
 Une conversation venue de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site.
 Dès que sa propriétaire y écrit depuis le site, ou en change le réglage, l'écriture lui est réservée ; elle peut la
