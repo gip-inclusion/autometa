@@ -2953,6 +2953,33 @@ body.has-sidebar {
   opacity: 1;
 }
 
+.sidebar-session {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem 1rem 0;
+  border-top: 1px solid rgba(0, 0, 0, 0.1);
+  font-size: 0.8125rem;
+}
+
+.sidebar-session-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bs-gray-700);
+}
+
+.sidebar-session-logout {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--bs-primary);
+  text-decoration: underline;
+}
+
 /* ==========================================================================
    Filter Bar
    ========================================================================== */

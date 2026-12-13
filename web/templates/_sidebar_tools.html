@@ -17,3 +17,10 @@
   </li>
   {% endfor %}
 </ul>
+{% set me = session_user(request) %}
+{% if me %}
+<form method="post" action="/logout" class="sidebar-session">
+  <span class="sidebar-session-name" title="{{ me.email }}">{{ me.name or me.email }}</span>
+  <button type="submit" class="sidebar-session-logout">Se déconnecter</button>
+</form>
+{% endif %}

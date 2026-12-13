@@ -410,6 +410,8 @@ function startStream({ quiet = false } = {}) {
   source.onerror = whileShown(async () => {
     closeEventSource();
     brought?.();
+    // Why: an EventSource does not say why it failed. A plain request does: refused, it reloads the page (utils.js).
+    fetch('/api/conversations/running').catch(() => {});
 
     if (retryCount >= MAX_RETRIES) {
       if (turnState === 'idle') return;
