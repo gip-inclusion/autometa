@@ -124,6 +124,34 @@ class Message(Base):
     )
 
 
+class Turn(Base):
+    __tablename__ = "turns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_email: Mapped[str | None] = mapped_column(Text)
+    question_id: Mapped[int | None] = mapped_column(Integer)
+    prompt: Mapped[str | None] = mapped_column(Text)
+    trace_headers: Mapped[dict | None] = mapped_column(JSONB)
+    # opening (réservé, demande à venir), pending (prêt à jouer), running, done
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str | None] = mapped_column(Text)
+    worker: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        # Why: un seul tour ouvert par conversation, garanti par la base et non par la mémoire d'un processus.
+        Index("uq_turns_open", "conversation_id", unique=True, postgresql_where=text("status <> 'done'")),
+        Index("idx_turns_open_status", "status", "id", postgresql_where=text("status <> 'done'")),
+        Index("idx_turns_conversation", "conversation_id", "id"),
+    )
+
+
 class Report(Base):
     __tablename__ = "reports"
 

@@ -10,6 +10,7 @@ from playwright.sync_api import Page, Route, expect
 
 from lib.answer_html import render_answer
 from web.database import store
+from web.stores.turns import FAILED
 
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("fake_agent")]
 
@@ -187,7 +188,7 @@ def test_an_answer_still_being_written_runs_none_of_its_html_and_draws_no_chart(
         )
     ) == {"hidden"}
     expect(growing.locator(".permalink-btn, [data-anchor]")).to_have_count(0)
-    store.end_turn(conversation, flush=False)
+    store.close_turn(conversation, FAILED)
 
 
 def test_a_chart_label_runs_nothing(page: Page, visit: Callable[[str], None], ask: Callable[[str], None]):

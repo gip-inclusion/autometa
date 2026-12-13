@@ -10,6 +10,7 @@ from sqlalchemy.exc import ProgrammingError
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, Signals, instance, refused, reply, slack
 from tests.test_slack_ask_mention import EVENT, THREAD
 from web import complexity, slack_ask, slack_excerpts
+from web.stores.turns import CLEAN, FAILED
 
 LIVE = "1700000901.0"
 
@@ -30,7 +31,7 @@ def answered(world, conv_id, *messages, flush=False):
     """L'agent écrit ces messages, puis le tour se clôt."""
     for kind, content in messages:
         world.store.add_message(conv_id, kind, content)
-    return world.store.end_turn(conv_id, flush)
+    world.store.close_turn(conv_id, CLEAN if flush else FAILED)
 
 
 def followed(world, web, conv_id, *heard):
@@ -266,7 +267,7 @@ def test_a_mention_arriving_while_the_answer_leaves_keeps_its_own_living_message
         if given["text"] == "Première réponse.":
             slack_ask.begin(web, late)
             world.store.add_message(conv_id, "assistant", "Seconde réponse.")
-            world.store.end_turn(conv_id, False)
+            world.store.close_turn(conv_id, FAILED)
 
     web.chat_update.side_effect = update
 
@@ -414,10 +415,11 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
 
     followed(world, web, conv_id, first, second)
 
-    world.runner.submit.assert_awaited_once()
-    submitted = world.runner.submit.await_args.args
-    assert (submitted[0], submitted[3]) == (conv_id, "louis@ailleurs.example")
-    assert submitted[1] == "Louis D. (louis@ailleurs.example) : et par région ?"
+    assert [(turn.conversation_id, turn.prompt, turn.user) for turn in world.store.turns[1:]] == [
+        (conv_id, "Louis D. (louis@ailleurs.example) : et par région ?", "louis@ailleurs.example")
+    ]
+    assert world.store.turns[-1].from_slack is True
+    world.runner.wake.assert_called_once_with()
     assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
         (LIVE, "Réponse à Camille."),
         ("1700000902.0", "Réponse à Louis."),
@@ -435,7 +437,7 @@ def test_queued_requests_leave_one_person_at_a_time_in_order_of_arrival(mocker, 
 
     followed(world, web, conv_id, *ends)
 
-    assert [(call.args[1], call.args[3]) for call in world.runner.submit.await_args_list] == [
+    assert [(turn.prompt, turn.user) for turn in world.store.turns[1:]] == [
         ("Louis D. (louis@ailleurs.example) : Louis 2", "louis@ailleurs.example"),
         ("Noa (noa@inclusion.gouv.fr) : Noa", "noa@inclusion.gouv.fr"),
     ]
@@ -461,21 +463,8 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
     ]
     asked = [content for _, kind, content in world.store.messages[conv_id] if kind == "user"]
     assert asked[1:] == ["de Camille, par Slack", "de Camille, sur le site"]
-    world.runner.submit.assert_not_awaited()
-
-
-def test_a_request_whose_turn_cannot_be_submitted_gives_its_turn_back_and_is_said_not_to_have_left(mocker, world):
-    world.store.owners = {"louis@ailleurs.example"}
-    web, conv_id, _ = started(mocker, world)
-    slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100"})
-    world.runner.submit.side_effect = ConnectionError("redis")
-
-    followed(world, web, conv_id, lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None)
-
-    assert world.store.get_conversation(conv_id).needs_response is False
-    assert slack_ask.following == {}
-    assert any("Redemandez-moi" in call.kwargs["text"] for call in web.chat_postMessage.call_args_list)
-    assert texts(web)[-1] == "La demande n'a pas abouti."
+    assert "louis@ailleurs.example" not in [turn.user for turn in world.store.turns]
+    world.runner.wake.assert_not_called()
 
 
 def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker, world, caplog):
@@ -498,7 +487,8 @@ def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker
 
     assert "panne, nouvel essai dans 10 s" in caplog.text
     assert texts(web)[-1] == "Réponse à Louis."
-    world.runner.submit.assert_awaited_once()
+    assert [turn.user for turn in world.store.turns[1:]] == ["louis@ailleurs.example"]
+    world.runner.wake.assert_called_once_with()
 
 
 def test_the_final_answer_waits_in_the_coroutine_and_keeps_the_followers_lock_alive(mocker, world):
