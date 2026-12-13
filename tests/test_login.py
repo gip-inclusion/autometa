@@ -22,7 +22,8 @@ from web.routes import login
 
 MEMBER, LISTED, OUTSIDER, LOOKALIKE = IDP_ACCOUNTS
 STATUS = "/api/auth/status"
-PUBLIC = {("GET", "/login"), ("GET", "/oauth2/callback"), ("POST", "/logout"), ("GET", "/logout")}
+LOGIN_ROUTES = {("GET", "/login"), ("GET", "/oauth2/callback"), ("POST", "/logout"), ("GET", "/logout")}
+PUBLIC = LOGIN_ROUTES | {("OPTIONS", "/api/query")}
 
 
 @pytest.fixture
@@ -69,7 +70,7 @@ def gated_routes() -> list[tuple[str, str]]:
     )
 
 
-def test_every_route_names_one_rule_and_only_the_login_routes_are_open_to_everyone():
+def test_every_route_names_one_rule_and_only_the_login_routes_and_the_cors_preflight_are_open_to_everyone():
     routes = [route for route in app.routes if isinstance(route, APIRoute)]
     mounts = [route for route in app.routes if isinstance(route, Mount)]
 
@@ -133,6 +134,26 @@ def test_a_page_asked_by_a_browser_is_sent_to_login_with_its_address(app_mode, c
     assert response.headers["location"] == "/login?next=%2Fc%2Fabc%3Fx%3D1"
 
 
+@pytest.mark.parametrize("mode", ["proxy", "app"])
+@pytest.mark.parametrize(
+    ("origin", "allowed"), [("https://tableaux.example.org", True), ("https://ailleurs.example.org", False)]
+)
+def test_the_cors_preflight_of_the_query_route_is_answered_without_a_session(mocker, client, mode, origin, allowed):
+    mocker.patch.object(config, "AUTH_MODE", mode)
+    mocker.patch("web.routes.query.CORS_ALLOWED_ORIGINS", {"https://tableaux.example.org"})
+    asked = {"Origin": origin, "Access-Control-Request-Method": "POST", "Sec-Fetch-Site": "cross-site"}
+
+    response = client.options("/api/query", headers=asked)
+
+    assert response.status_code == 204
+    assert response.headers.get("Access-Control-Allow-Origin") == (origin if allowed else None)
+    assert response.headers.get("Access-Control-Allow-Credentials") == ("true" if allowed else None)
+
+
+def test_in_app_mode_the_query_itself_still_asks_for_a_session(app_mode, client):
+    assert client.post("/api/query", json={"source": "matomo"}).status_code == 401
+
+
 def test_login_goes_to_the_provider_with_state_nonce_and_pkce(app_mode, client):
     asked = parse_qs(urlsplit(to_provider(client)).query)
 
@@ -178,6 +199,7 @@ def test_the_session_cookie_is_kept_from_scripts_and_from_other_sites(app_mode, 
         pytest.param(MEMBER, {"email_verified": "false"}, id="adresse non vérifiée, dite en texte"),
         pytest.param(MEMBER, {"email": None}, id="jeton sans adresse"),
         pytest.param(MEMBER, {"email": "inclusion.gouv.fr"}, id="adresse sans arobase"),
+        pytest.param(MEMBER, {"email": "eve@example.org@inclusion.gouv.fr"}, id="adresse à deux arobases"),
     ],
 )
 def test_an_address_the_entry_rule_does_not_admit_is_refused_and_gets_no_session(app_mode, client, seen, email, claims):
@@ -190,6 +212,16 @@ def test_an_address_the_entry_rule_does_not_admit_is_refused_and_gets_no_session
     assert "autometa_session" not in client.cookies
     assert client.get(STATUS).status_code == 401
     seen.assert_not_called()
+
+
+def test_a_refused_login_closes_the_session_that_was_open_in_this_browser(app_mode, client):
+    sign_in(client, MEMBER)
+    assert client.get(STATUS).status_code == 200
+
+    assert sign_in(client, OUTSIDER).status_code == 403
+
+    assert client.get(STATUS).status_code == 401
+    assert "autometa_session" not in client.cookies
 
 
 @pytest.mark.parametrize(
@@ -299,7 +331,7 @@ def test_a_provider_that_does_not_answer_gives_a_page_not_a_crash(app_mode, mock
     assert "Connexion indisponible" in response.text
 
 
-@pytest.mark.parametrize(("method", "path"), sorted(PUBLIC))
+@pytest.mark.parametrize(("method", "path"), sorted(LOGIN_ROUTES))
 def test_behind_the_proxy_the_login_routes_do_not_exist(client, method, path):
     assert client.request(method, path).status_code == 404
 
@@ -316,7 +348,7 @@ def test_behind_the_proxy_identity_is_the_forwarded_header_and_no_cookie_is_set(
     assert identity.log_user(request_with({"X-Forwarded-User": "alice"})) == "alice"
 
 
-def test_behind_the_proxy_a_session_cookie_gives_no_identity(mocker, client):
+def test_behind_the_proxy_a_session_cookie_gives_no_identity(mocker, client, seen):
     mocker.patch.object(config, "AUTH_MODE", "app")
     cookie = signed_in_as(MEMBER)
     mocker.patch.object(config, "AUTH_MODE", "proxy")
@@ -324,4 +356,5 @@ def test_behind_the_proxy_a_session_cookie_gives_no_identity(mocker, client):
     request = Request({"type": "http", "headers": [], "session": {"user": {"email": MEMBER, "expires": 9e12}}})
 
     assert identity.email(request) == "admin@localhost"
-    assert client.get("/static/favicon.svg", headers=cookie).status_code == 200
+    assert client.get("/openapi.json", headers=cookie).status_code == 200
+    seen.assert_called_once_with("admin@localhost")

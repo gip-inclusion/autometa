@@ -32,7 +32,7 @@ def to_local(dt):
 
 
 def format_day(dt) -> str:
-    """Le jour d'une date, en toutes lettres : « lundi 14 décembre 2026 »."""
+    """Le jour d'une date, en toutes lettres et en français."""
     months = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
     return f"{_DAY_NAMES[dt.weekday()]} {dt.day}{'er' if dt.day == 1 else ''} {months[dt.month - 1]} {dt.year}"
 

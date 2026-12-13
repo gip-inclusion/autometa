@@ -52,12 +52,15 @@ def signed_in_state(browser: Browser) -> dict | None:
 @pytest.fixture(scope="session")
 def browser_context_args(browser_context_args, signed_in_state):
     """Le seul point d'entrée « connecté en tant que » des parcours : la session d'Autometa, ou le secret du proxy."""
+    # Why: le client de requêtes de Playwright (page.request) n'envoie ni Sec-Fetch-Site ni Origin ; il prépare
+    # et nettoie les données au nom de la page, donc sous son origine. Le navigateur, lui, pose déjà la sienne.
+    args = {**browser_context_args, "extra_http_headers": {"Origin": BASE_URL.rstrip("/")}}
     if signed_in_state:
-        return {**browser_context_args, "storage_state": signed_in_state}
+        return {**args, "storage_state": signed_in_state}
     if not HTTP_CREDENTIALS:
-        return browser_context_args
+        return args
     username, _, password = HTTP_CREDENTIALS.partition(":")
-    return {**browser_context_args, "http_credentials": {"username": username, "password": password}}
+    return {**args, "http_credentials": {"username": username, "password": password}}
 
 
 @pytest.fixture

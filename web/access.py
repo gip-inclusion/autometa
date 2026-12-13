@@ -103,4 +103,5 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("read", "source"): signed_in,
     ("read", "tag_manager"): signed_in,
     ("run", "query"): signed_in,
+    ("preflight", "query"): everyone,
 }

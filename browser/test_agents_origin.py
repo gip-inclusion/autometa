@@ -17,6 +17,6 @@ def test_an_origin_matching_the_host_passes_the_guard_without_sec_fetch_site(
     page: Page, base_url, same_host, status, body
 ):
     """Why: le client de requêtes de Playwright n'envoie pas Sec-Fetch-Site ; le corps distingue la garde d'un refus du proxy."""
-    headers = {"Origin": base_url.rstrip("/")} if same_host else {}
+    headers = {"Origin": base_url.rstrip("/") if same_host else "https://ailleurs.example.org"}
     response = page.request.post("/api/agents/deliveries/999999999/approve", headers=headers)
     assert (response.status, response.json()) == (status, body)
