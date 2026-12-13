@@ -5,7 +5,7 @@ import re
 import pytest
 
 from tests.identity import signed_in
-from web import access
+from web import access, sharing
 from web.can import REFUSED
 from web.database import store
 from web.db import get_db
@@ -231,12 +231,14 @@ def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_e
     assert outside.submit.await_args.args[3] == replayed_as
 
 
-def asked(owner: str, author: str, level: str) -> str:
+def asked(owner: str, author: str, level: str, removed: bool = False) -> str:
     """Une conversation de `owner` au réglage `level`, dont la dernière question, de `author`, attend sa réponse."""
     conv = store.create_conversation(user_id=owner)
     store.update_conversation(conv.id, access=access.OPEN)
     store.start_turn(conv.id, "sans réponse", author)
     store.update_conversation(conv.id, needs_response=False, access=level)
+    if removed:
+        sharing.remove_member(conv.id, owner, author)
     return conv.id
 
 
@@ -248,8 +250,8 @@ def copied_by_someone_else() -> str:
 @pytest.mark.parametrize(
     "stuck",
     [
-        pytest.param(lambda: asked(OWNER, OTHER, access.SHARED), id="l'écriture réservée à nouveau"),
-        pytest.param(lambda: asked(OWNER, OTHER, access.RESTRICTED), id="la conversation devenue privée"),
+        pytest.param(lambda: asked(OWNER, OTHER, access.SHARED, removed=True), id="retirée, écriture réservée"),
+        pytest.param(lambda: asked(OWNER, OTHER, access.RESTRICTED, removed=True), id="retirée, conversation privée"),
         pytest.param(copied_by_someone_else, id="la copie d'une autre personne"),
     ],
 )
@@ -268,7 +270,13 @@ def test_an_admin_s_relaunch_is_refused_when_the_question_s_author_can_no_longer
 
 @pytest.mark.parametrize(
     "author, level",
-    [(OWNER, access.SHARED), (OWNER, access.RESTRICTED), (OTHER, access.OPEN)],
+    [
+        (OWNER, access.SHARED),
+        (OWNER, access.RESTRICTED),
+        (OTHER, access.OPEN),
+        pytest.param(OTHER, access.SHARED, id="membre pour y avoir écrit, écriture réservée depuis"),
+        pytest.param(OTHER, access.RESTRICTED, id="membre pour y avoir écrit, conversation privée depuis"),
+    ],
 )
 def test_an_admin_s_relaunch_replays_the_question_of_whoever_can_still_write(client, outside, author, level):
     conv_id = asked(OWNER, author, level)
