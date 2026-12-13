@@ -391,12 +391,16 @@ def close(run_id: int) -> AuditRun:
 
 
 def resume(run: AuditRun, policy: Policy) -> AuditRun:
-    """Says in the channel that a run is taken up again; past the nights allowed, its batches left are given up."""
-    alerts.notify_alert_channel(
-        f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run.id}, il est repris."
-    )
+    """Takes a run up again, saying so when the night before was killed; past the nights allowed, its batches left are given up."""
+    # Why: a run left incomplete already said which batch failed; only a killed night has said nothing.
+    if run.status == "running":
+        alerts.notify_alert_channel(
+            f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run.id}, il est repris."
+        )
     with get_db() as session:
         stored = session.get(AuditRun, run.id, with_for_update=True)
+        # Why: if this night is killed in turn, the next one must find the run still running.
+        stored.status = "running"
         stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
         if stored.stats["resumes"] < policy.nights_per_run:
             session.flush()

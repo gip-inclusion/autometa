@@ -354,24 +354,30 @@ def resumed_lines(posted) -> list[str]:
     return [call.args[0] for call in posted.call_args_list if "est repris" in call.args[0]]
 
 
-def test_a_night_that_takes_up_an_unfinished_run_says_so_before_working(mocker):
+@pytest.mark.parametrize(("status", "said"), [("running", True), ("incomplete", False)])
+def test_a_night_says_it_takes_up_a_run_only_when_the_night_before_was_killed(mocker, status, said):
     start_after()
     make_conversation("aaa")
     models = Models(mocker)
     with get_db() as session:
-        session.add(AuditRun(kind="daily", status="incomplete", after_message_id=0, last_message_id=2))
+        run = AuditRun(kind="daily", status=status, after_message_id=0, last_message_id=2)
+        session.add(run)
         session.flush()
-        run_id = session.scalar(select(AuditRun.id).where(AuditRun.status == "incomplete"))
+        run_id = run.id
     mocker.patch("web.audit_run.write_material", side_effect=KeyError("aaa"))
 
     with pytest.raises(KeyError):
         audit_run.nightly(POLICY)
 
-    (line,) = resumed_lines(models.posted)
-    assert f"run {run_id}, il est repris" in line
-    assert "aaa" not in line
+    lines = resumed_lines(models.posted)
+    assert lines == (
+        [f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run_id}, il est repris."]
+        if said
+        else []
+    )
     with get_db() as session:
-        assert session.get(AuditRun, run_id).stats["resumes"] == 1
+        stored = session.get(AuditRun, run_id)
+        assert (stored.status, stored.stats["resumes"]) == ("running", 1)
 
 
 def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudited_and_the_next_window_opens(mocker):
