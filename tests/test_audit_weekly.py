@@ -408,7 +408,7 @@ def criteria_models(mocker, candidates: list[dict], refuted_by=()):
 def proposed() -> list[tuple]:
     with get_db() as session:
         rows = session.scalars(select(AuditCriterion).where(AuditCriterion.status == "proposed"))
-        return [(c.code, c.family, c.definition, c.detection, c.pattern) for c in rows]
+        return [(c.code, c.family, c.definition, c.detection, c.pattern, c.personal_data) for c in rows]
 
 
 def candidate(observations: list[int], **changes) -> dict:
@@ -429,7 +429,7 @@ def test_a_defect_seen_in_two_conversations_that_survives_both_refuters_is_propo
     counts = audit_weekly.propose_criteria(policy)
 
     assert counts == {"observations": 2, "candidates": 1, "proposed": 1}
-    assert proposed() == [("G48", "G. Sécurité", "Message intermédiaire en anglais", "lecture", None)]
+    assert proposed() == [("G48", "G. Sécurité", "Message intermédiaire en anglais", "lecture", None, True)]
     assert asked == [
         ("Candidates", policy.grouper_model),
         ("Refutations", policy.verifier_model),
@@ -461,5 +461,5 @@ def test_a_pattern_a_model_wrote_is_kept_only_if_it_is_one(mocker, pattern, kept
 
     audit_weekly.propose_criteria()
 
-    ((_, _, _, detection, stored),) = proposed()
+    ((_, _, _, detection, stored, _),) = proposed()
     assert (detection, stored) == (("regex", pattern) if kept else ("lecture", None))

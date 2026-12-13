@@ -253,6 +253,8 @@ def propose_criteria(policy: Policy = Policy()) -> dict:
                     message_types=["assistant", "tool_use", "tool_result"] if pattern else [],
                     pattern=pattern,
                     status="proposed",
+                    # Why: no one has yet read what a new criterion catches; until an admin does, it is told to no one.
+                    personal_data=True,
                     added_at=utcnow().date().isoformat(),
                     added_by="audit hebdomadaire",
                 )
