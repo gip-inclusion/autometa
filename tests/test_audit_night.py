@@ -63,3 +63,19 @@ def test_a_monday_night_that_crashes_still_tries_the_weekly_pass_then_fails(mock
 
     assert done == ["weekly"]
     assert "RuntimeError" in posted.call_args.args[0]
+
+
+@pytest.mark.parametrize(("arguments", "weekday"), [(["--only-weekly"], 3), ([], 0)])
+def test_a_weekly_pass_that_crashes_says_so_in_the_channel_without_any_content(mocker, arguments, weekday):
+    mocker.patch("sys.argv", ["audit_night", *arguments])
+    mocker.patch("web.audit_night.audit_run.nightly", return_value=None)
+    mocker.patch("web.audit_night.audit_weekly.weekly", side_effect=KeyError("postgresql://app:hunter2secret@db"))
+    mocker.patch("web.audit_night.utcnow", return_value=mocker.Mock(weekday=lambda: weekday))
+    posted = mocker.patch("web.audit_night.alerts.notify_alert_channel")
+
+    with pytest.raises(KeyError):
+        audit_night.main()
+
+    (message,) = posted.call_args.args
+    assert "passe hebdomadaire a échoué (KeyError)" in message
+    assert "hunter2secret" not in message
