@@ -596,6 +596,7 @@ class CLIBackend(AgentBackend):
                             type="tool_use",
                             content={
                                 "tool": block.get("name"),
+                                "id": block.get("id"),
                                 "input": block.get("input"),
                             },
                             raw=event,
@@ -641,8 +642,11 @@ class CLIBackend(AgentBackend):
                     return [
                         AgentMessage(
                             type="tool_result",
+                            # Why: l'appel et l'issue se lisent avant la sortie, que l'historique ne lit qu'en partie.
                             content={
                                 "tool": block.get("tool_use_id", "")[:8],
+                                "tool_use_id": block.get("tool_use_id"),
+                                "is_error": bool(block.get("is_error")),
                                 "output": result_content,
                             },
                             raw=event,

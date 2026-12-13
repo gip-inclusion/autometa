@@ -54,13 +54,13 @@ def test_parse_assistant_mixed_blocks_keeps_order():
         "message": {
             "content": [
                 {"type": "text", "text": "Je lance la requête"},
-                {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
+                {"type": "tool_use", "id": "toolu_0123456789", "name": "Bash", "input": {"command": "ls"}},
             ]
         },
     }
     messages = parse(event)
     assert [m.type for m in messages] == ["assistant", "tool_use"]
-    assert messages[1].content == {"tool": "Bash", "input": {"command": "ls"}}
+    assert messages[1].content == {"tool": "Bash", "id": "toolu_0123456789", "input": {"command": "ls"}}
 
 
 @pytest.mark.parametrize("tool_key", ["tool", "name"])
@@ -79,15 +79,18 @@ def test_parse_top_level_tool_result():
     assert messages[0].content == {"tool": "Read", "output": "data"}
 
 
-def test_parse_user_tool_result_block_truncates_id():
-    event = {
-        "type": "user",
-        "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_0123456789", "content": "result"}]},
-    }
-    messages = parse(event)
+@pytest.mark.parametrize(("flag", "is_error"), [({}, False), ({"is_error": True}, True)], ids=["abouti", "en-échec"])
+def test_parse_user_tool_result_block_keeps_the_call_it_answers_and_its_outcome(flag, is_error):
+    block = {"type": "tool_result", "tool_use_id": "toolu_0123456789", "content": "result", **flag}
+    messages = parse({"type": "user", "message": {"content": [block]}})
     assert len(messages) == 1
     assert messages[0].type == "tool_result"
-    assert messages[0].content == {"tool": "toolu_01", "output": "result"}
+    assert messages[0].content == {
+        "tool": "toolu_01",
+        "tool_use_id": "toolu_0123456789",
+        "is_error": is_error,
+        "output": "result",
+    }
 
 
 @pytest.mark.parametrize(
