@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from tests.module_copy import module_copy
 from web.agents import cli
 from web.agents.cli import API_DOWN_MESSAGE, CLIBackend, signal_name, transient_api_error, usage_limit_reset
 from web.environment import Environment
@@ -421,7 +422,7 @@ def _emit_assistant(text):
 
 
 def test_send_message_retries_transient_error_then_succeeds(stub_config, mocker):
-    mocker.patch("web.agents.cli.asyncio.sleep", mocker.AsyncMock())
+    module_copy(mocker, cli, "asyncio", sleep=mocker.AsyncMock())
     stub_config(
         "n=$(cat attempts 2>/dev/null || echo 0); n=$((n+1)); echo $n > attempts\n"
         'if [ "$n" -eq 1 ]; then\n'
@@ -439,7 +440,7 @@ def test_send_message_retries_transient_error_then_succeeds(stub_config, mocker)
 
 
 def test_send_message_exhausts_retries_yields_api_down_message(stub_config, mocker):
-    mocker.patch("web.agents.cli.asyncio.sleep", mocker.AsyncMock())
+    module_copy(mocker, cli, "asyncio", sleep=mocker.AsyncMock())
     mocker.patch("web.agents.cli.config.CLI_TRANSIENT_MAX_RETRIES", 1)
     stub_config(f"{_emit_assistant('API Error: 529 Overloaded')}\nexit 1")
     messages = collect_messages(make_backend())
