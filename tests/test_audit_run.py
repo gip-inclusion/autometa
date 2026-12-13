@@ -308,6 +308,24 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
 
 
+def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
+    start_after()
+    make_conversation("fine")
+    _, hard = make_conversation("hard")
+    models = Models(mocker, found=[finding("hard", hard)], failing={"hard"})
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1, nights_per_batch=2)
+    first = audit_run.nightly(policy)
+    _, later = make_conversation("later")
+
+    second = audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.get(AuditRun, first.id)
+        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
+    assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
+    assert "1 conversation(s) abandonnée(s) après 2 nuits en échec" in models.posted.call_args_list[-2].args[0]
+
+
 def test_a_run_another_process_is_working_on_is_left_alone(mocker):
     start_after()
     make_conversation("aaa")

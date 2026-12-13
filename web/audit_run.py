@@ -52,6 +52,8 @@ class Policy:
     batches_per_night: int = 8
     auditors_at_once: int = 2
     attempts_per_batch: int = 2
+    # Why: a conversation that always defeats the auditor must not stop the audit; it is named as unaudited instead.
+    nights_per_batch: int = 3
     auditor_minutes: int = 40
     verifier_minutes: int = 20
     # Why: inserts commit out of order; a few minutes let the ones in progress land below the watermark.
@@ -329,7 +331,7 @@ def settle_batch(run_id: int, batch_id: str, **changes) -> None:
 
 
 def process(run: AuditRun, batch: dict, index: list[dict], authors: dict, dates: dict, work: Path, policy: Policy):
-    """One batch from audit to record; a batch that keeps failing is left for the next night."""
+    """One batch from audit to record; a batch that keeps failing waits for the next night, then is given up."""
     for attempt in range(1, policy.attempts_per_batch + 1):
         try:
             output = audited(batch, index, work, policy)
@@ -343,13 +345,20 @@ def process(run: AuditRun, batch: dict, index: list[dict], authors: dict, dates:
             session.add_all(AuditObservation(run_id=run.id, **audit.masked(o).model_dump()) for o in output.off_grid)
         settle_batch(run.id, batch["id"], status="done", refuted=len(refuted), unverified=len(unverified), **counts)
         return
+    if batch["attempts"] + policy.attempts_per_batch >= policy.attempts_per_batch * policy.nights_per_batch:
+        settle_batch(run.id, batch["id"], status="abandoned")
+
+
+def left(run: AuditRun) -> list[dict]:
+    """The batches still to audit: neither done nor given up."""
+    return [b for b in run.batches if b["status"] not in ("done", "abandoned")]
 
 
 def close(run_id: int) -> AuditRun:
-    """A run with every batch done is closed and moves the watermark; otherwise it waits for the next night."""
+    """A run whose batches are all done or given up is closed and moves the watermark; otherwise it waits."""
     with get_db() as session:
         run = session.get(AuditRun, run_id)
-        failed = [b["id"] for b in run.batches if b["status"] != "done"]
+        failed = [b["id"] for b in left(run)]
         severities = dict(
             session.execute(
                 select(AuditFinding.severity, func.count())
@@ -361,6 +370,9 @@ def close(run_id: int) -> AuditRun:
             **run.stats,
             "severities": severities,
             "failed_batches": failed,
+            "unaudited_conversations": [
+                c for b in run.batches if b["status"] == "abandoned" for c in b["conversations"]
+            ],
             **{key: sum(b.get(key, 0) for b in run.batches) for key in ("attached", "refuted", "unverified")},
         }
         run.status = "incomplete" if failed else "closed"
@@ -371,7 +383,7 @@ def close(run_id: int) -> AuditRun:
         return run
 
 
-def announce(run: AuditRun) -> None:
+def announce(run: AuditRun, policy: Policy) -> None:
     """One message of counts in the alert channel, with the link to the page; no finding content."""
     stats = run.stats
     counts = ", ".join(f"{stats['severities'][s]} {s}" for s in audit.SEVERITIES if stats["severities"].get(s))
@@ -386,16 +398,34 @@ def announce(run: AuditRun) -> None:
         if stats["failed_batches"]
         else []
     )
+    lines += (
+        [
+            f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s) après "
+            f"{policy.nights_per_batch} nuits en échec, non auditée(s)."
+        ]
+        if stats["unaudited_conversations"]
+        else []
+    )
     alerts.notify_alert_channel(" ".join(lines) + f" {config.PROD_URL}/audit/findings?run={run.id}")
 
 
 def nightly(policy: Policy = Policy(), after: int | None = None, last: int | None = None) -> AuditRun | None:
-    """Finishes the run a previous night left, or audits the messages since the watermark."""
+    """Finishes the run a previous night left, then audits the messages since the watermark."""
     read = reader(policy)
-    run = unfinished_run(policy) or open_run(read, policy, after, last)
+    resumed = unfinished_run(policy)
+    if resumed is not None:
+        resumed = audit_window(read, resumed, policy)
+        if resumed.status != "closed":
+            return resumed
+    run = open_run(read, policy, after, last)
     if run is None:
         logger.info("audit: nothing new since the last run")
-        return None
+        return resumed
+    return audit_window(read, run, policy)
+
+
+def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
+    """Audits the batches of one run still to do, closes it if it can and says so in the channel."""
     root = Path(tempfile.mkdtemp(prefix=f"audit-{run.id}-"))
     work = root / "work"
     work.mkdir()
@@ -409,14 +439,13 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
                 stored.batches, stored.status = batches, "running"
                 stored.stats = {"conversations": len(index), "messages": len(dates)}
             run.batches = batches
-        pending = [b for b in run.batches if b["status"] != "done"]
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
-            list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), pending))
+            list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), left(run)))
     finally:
         # Why: the transcripts hold everyone's conversations; they do not outlive the run.
         shutil.rmtree(root)
     run = close(run.id)
-    announce(run)
+    announce(run, policy)
     return run
 
 
