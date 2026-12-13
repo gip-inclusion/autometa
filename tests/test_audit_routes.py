@@ -220,6 +220,32 @@ def test_runs_show_their_window_and_say_when_it_was_not_audited(get):
     assert html.count("aucun incident") == 1
 
 
+def test_a_run_names_the_conversations_it_left_unaudited_and_how_often_it_was_taken_up(get):
+    with get_db() as session:
+        session.add(
+            AuditRun(
+                id=1,
+                kind="daily",
+                status="closed",
+                after_message_id=100,
+                last_message_id=199,
+                batches=[
+                    {"id": "b1", "status": "done", "conversations": ["aaa11111"]},
+                    {"id": "b2", "status": "abandoned", "conversations": ["bbb22222", "ccc33333"]},
+                ],
+                stats={"resumes": 2, "unaudited_conversations": ["bbb22222", "ccc33333"]},
+            )
+        )
+
+    html = get("/audit/runs").text
+
+    assert "repris 2 fois" in html
+    assert "1 lot abandonné" in html
+    assert "2 conversations non auditées" in html
+    assert all(f'<a href="/c/{c}">{c}</a>' in html for c in ("bbb22222", "ccc33333"))
+    assert 'href="/c/aaa11111"' not in html
+
+
 def test_issues_are_ranked_like_a_medal_table(get):
     make_run()
     for code, severities in {"S1": ["GRAVE"] * 3, "S2": ["CRITIQUE"], "S3": ["CRITIQUE", "MINEUR"], "S4": []}.items():
