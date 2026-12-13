@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from web.agents import cli
 from web.agents.cli import API_DOWN_MESSAGE, CLIBackend, signal_name, transient_api_error, usage_limit_reset
@@ -762,3 +763,14 @@ def test_cancel_marks_the_conversation_as_cancelled_by_us(mocker):
 @pytest.mark.parametrize(("number", "name"), [(9, "SIGKILL"), (15, "SIGTERM"), (200, "inconnu")])
 def test_signal_name(number, name):
     assert signal_name(number) == name
+
+
+def test_a_turn_runs_without_the_titles_when_they_cannot_be_read(stub_config, mocker):
+    stub_config('echo \'{"type": "result", "subtype": "success"}\'')
+    mocker.patch(
+        "web.agents.cli.store.list_titles_before", side_effect=OperationalError("select", {}, Exception("db down"))
+    )
+
+    messages = collect_messages(make_backend(), user_email="alice@example.org")
+
+    assert [m.content for m in messages] == ["Completed: success"]
