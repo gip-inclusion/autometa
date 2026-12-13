@@ -556,9 +556,11 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
             {"error": "Une conversation venue de Slack ne se relance pas : redemander depuis Slack ou le site."},
             status_code=409,
         )
-    if not store.restart_turn(conv_id):
+    # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
+    author = last_user_msg.author_email or conv.user_id
+    if not store.restart_turn(conv_id, author):
         return JSONResponse(TURN_RUNNING, status_code=409)
-    await runner.submit(conv_id, last_user_msg.content, history, conv.user_id, session_id=conv.session_id)
+    await runner.submit(conv_id, last_user_msg.content, history, author, session_id=conv.session_id)
 
     return {"status": "relaunched", "after_id": last_user_msg.id}
 

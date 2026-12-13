@@ -6,7 +6,9 @@ from tests.identity import signed_in
 from web import access
 from web.can import REFUSED
 from web.database import store
+from web.db import get_db
 from web.helpers import new_conv_id
+from web.models import Message
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -196,6 +198,25 @@ def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_na
     assert [(m.type, m.author_email) for m in kept.messages] == [("user", OTHER)]
     assert (kept.turn_user, kept.user_id) == (OTHER, OWNER)
     assert outside.submit.await_args.args[3] == OTHER
+
+
+@pytest.mark.parametrize("known, replayed_as", [(True, OTHER), (False, OWNER)])
+def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_else_the_owner_s(
+    client, outside, known, replayed_as
+):
+    conv = store.create_conversation(user_id=OWNER)
+    store.update_conversation(conv.id, access=access.OPEN)
+    question = store.start_turn(conv.id, "sans réponse", OTHER)
+    store.update_conversation(conv.id, needs_response=False, turn_user=None)
+    if not known:
+        with get_db() as session:
+            session.get(Message, question.id).author_email = None
+
+    r = client.post(f"/api/conversations/{conv.id}/relaunch", **signed_in(ADMIN))
+
+    assert r.status_code == 200
+    assert store.get_conversation(conv.id).turn_user == replayed_as
+    assert outside.submit.await_args.args[3] == replayed_as
 
 
 REPORT = {"title": "Rapport", "content": "contenu"}
