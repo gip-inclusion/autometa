@@ -81,15 +81,18 @@ def test_a_clean_end_submits_the_waiting_messages_of_the_one_person_under_her_na
 
 
 @pytest.mark.parametrize(
-    "queued",
-    [[("de Bob", BOB)], [("de Carol", CAROL), ("de Bob", BOB)], [("Bob 1", BOB), ("Bob 2", BOB), ("d'Alice", ALICE)]],
+    ("queued", "turns"),
+    [
+        ([("de Bob", BOB)], [("de Bob", BOB)]),
+        ([("de Carol", CAROL), ("de Bob", BOB)], [("de Carol", CAROL), ("de Bob", BOB)]),
+        ([("Bob 1", BOB), ("Bob 2", BOB), ("d'Alice", ALICE)], [("Bob 2", BOB), ("d'Alice", ALICE)]),
+    ],
     ids=["deux personnes", "trois personnes", "deux messages d'une personne"],
 )
-def test_a_clean_end_submits_the_next_turn_under_the_name_of_the_next_author(mocker, queued):
+def test_a_clean_end_submits_the_next_turn_under_the_name_of_the_next_author(mocker, queued, turns):
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     conv_id = open_conversation(*queued)
     runner, asked = make_runner(mocker, redis, AgentMessage(type="assistant", content="ok", raw={}))
-    turns = [queued[i] for i in range(len(queued)) if i + 1 == len(queued) or queued[i + 1][1] != queued[i][1]]
 
     submitted = asyncio.run(play(runner, redis, conv_id, "q0", ALICE))
 
