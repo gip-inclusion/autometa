@@ -11,9 +11,8 @@ from sqlalchemy import select
 from lib.dashboards import DashboardNotFound, update_dashboard
 from lib.taxonomy import FACETS_BY_NAME, apply_toggle, load_vocabulary, normalize_tag_name, ordered_facets
 from lib.variants import list_variants
-from web import s3
+from web import access, s3
 from web.concurrency import run_in_thread
-from web.config import ADMIN_USERS
 from web.cron import DASHBOARD_BATCH, cadence, get_last_runs, next_cron_run
 from web.database import store
 from web.db import get_db
@@ -271,7 +270,7 @@ def dashboard_detail(slug: Slug, request: Request, user_email: str = Depends(get
             "last_run": last_run,
             "next_run_label": next_run_label,
             "is_pinned": is_pinned,
-            "is_admin": user_email in ADMIN_USERS,
+            "is_admin": access.is_admin(user_email),
             **tag_editor_context(slug, dashboard["tags"]),
             **data,
         },

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from lib import agent_config, agent_delivery
-from web.config import ADMIN_USERS
+from web import access
 from web.db import get_db
 from web.deps import get_current_user, templates
 from web.models import Agent, AgentDelivery, AgentRun
@@ -38,7 +38,7 @@ def same_origin(request: Request) -> None:
 
 
 def may_review(user_email: str, owner_email: str) -> bool:
-    return user_email == owner_email or user_email in ADMIN_USERS
+    return user_email == owner_email or access.is_admin(user_email)
 
 
 def modes(agent: Agent) -> list[str]:

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from markupsafe import Markup
 
 from lib import ascii_text, notion
-from web.config import ADMIN_USERS
+from web import access
 from web.database import get_db, store
 from web.deps import get_current_user, templates
 from web.models import Report
@@ -117,7 +117,7 @@ def render_report_content(raw_content: str) -> tuple[dict, Markup]:
 
 @html_router.post("/api/apps/{slug}/pin")
 async def pin_app(slug: str, request: Request, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     apps = {a["slug"]: a for a in store.list_dashboards()}
@@ -134,7 +134,7 @@ async def pin_app(slug: str, request: Request, user_email: str = Depends(get_cur
 
 @html_router.delete("/api/apps/{slug}/pin")
 def unpin_app(slug: str, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     store.unpin_item("app", slug)
@@ -302,7 +302,7 @@ def publish_to_notion(report_id: int):
 
 @api_router.post("/{report_id}/pin")
 async def pin_report(report_id: int, request: Request, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     report = store.get_report(report_id)
@@ -318,7 +318,7 @@ async def pin_report(report_id: int, request: Request, user_email: str = Depends
 
 @api_router.delete("/{report_id}/pin")
 def unpin_report(report_id: int, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     store.unpin_item("report", str(report_id))

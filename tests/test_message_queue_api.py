@@ -194,7 +194,7 @@ def test_queueing_from_the_site_answers_with_the_site_messages_and_counts_only_t
 
 
 def test_a_conversation_from_slack_is_not_relaunched_even_by_an_admin(client, runner, mocker):
-    mocker.patch("web.routes.conversations.config.ADMIN_USERS", [ALICE])
+    mocker.patch("web.config.ADMIN_USERS", [ALICE])
     conv_id = slack_conversation(running=False)
     store.start_turn(conv_id, "de Bob", BOB)
     store.end_turn(conv_id, flush=False)

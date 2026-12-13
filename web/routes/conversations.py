@@ -13,10 +13,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import config, conversation_actions, conversation_html, llm
+from web import access, config, conversation_actions, conversation_html, llm
 from web.alerts import notify_alert_channel
 from web.concurrency import run_in_thread
-from web.config import ADMIN_USERS
 from web.conversation_embeddings.query_embedding import embed_query, is_embedding_model_ready
 from web.database import page_entries, store
 from web.db import get_db
@@ -139,7 +138,7 @@ def conversation_dashboards(conv_id: str, user_email: str = Depends(get_current_
 
 @router.get("/flagged")
 def list_flagged(user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     convs = store.list_flagged_conversations()
@@ -169,7 +168,7 @@ def _render_flag_button(request: Request, conv_id: str, user_email: str):
         {
             "current_conv": current_conv,
             "user_email": user_email,
-            "is_admin": user_email in ADMIN_USERS,
+            "is_admin": access.is_admin(user_email),
         },
     )
 
@@ -184,7 +183,7 @@ def flag_conversation(
     conv = store.get_conversation(conv_id, include_messages=False)
     if conv is None:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if conv.flag_user_id is not None and conv.flag_user_id != user_email and user_email not in ADMIN_USERS:
+    if conv.flag_user_id is not None and conv.flag_user_id != user_email and not access.is_admin(user_email):
         return JSONResponse({"error": "Already flagged by another user"}, status_code=409)
     is_new_flag = conv.flagged_at is None
     store.flag_conversation(conv_id, user_email, reason)
@@ -211,7 +210,7 @@ def delete_flag(conv_id: str, request: Request, user_email: str = Depends(get_cu
     conv = store.get_conversation(conv_id, include_messages=False)
     if conv is None:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if conv.flag_user_id is not None and user_email not in ADMIN_USERS and conv.flag_user_id != user_email:
+    if conv.flag_user_id is not None and not access.is_admin(user_email) and conv.flag_user_id != user_email:
         return JSONResponse({"error": "Permission denied"}, status_code=403)
     store.unflag_conversation(conv_id)
     return _render_flag_button(request, conv_id, user_email)
@@ -287,7 +286,7 @@ def delete_conversation(conv_id: str, user_email: str = Depends(get_current_user
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
-    is_admin = user_email in ADMIN_USERS
+    is_admin = access.is_admin(user_email)
     is_owner = conv.user_id == user_email
     if not is_admin and not is_owner:
         return JSONResponse({"error": "Permission denied"}, status_code=403)
@@ -299,7 +298,7 @@ def delete_conversation(conv_id: str, user_email: str = Depends(get_current_user
 
 @router.post("/{conv_id}/pin")
 async def pin_conversation(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     conv = store.get_conversation(conv_id, include_messages=False)
@@ -317,7 +316,7 @@ async def pin_conversation(conv_id: str, request: Request, user_email: str = Dep
 
 @router.delete("/{conv_id}/pin")
 def unpin_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     if store.unpin_conversation(conv_id):
@@ -549,7 +548,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 @router.post("/{conv_id}/relaunch")
 async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Admin-only: relaunch a stuck conversation by re-sending the last user message."""
-    if user_email not in config.ADMIN_USERS:
+    if not access.is_admin(user_email):
         return JSONResponse({"error": "Admin only"}, status_code=403)
 
     conv = store.get_conversation(conv_id)

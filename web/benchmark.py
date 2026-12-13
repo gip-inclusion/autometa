@@ -11,7 +11,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from lib.tool_taxonomy import classify_tool
 
-from . import config
+from . import access
 from .agents import get_agent
 from .database import store
 from .deps import get_current_user
@@ -169,7 +169,7 @@ async def benchmark_conversation(
     runs: int = Query(default=3, ge=1, le=10),
     user_email: str = Depends(get_current_user),
 ):
-    if user_email not in config.ADMIN_USERS:
+    if not access.is_admin(user_email):
         return PlainTextResponse("Admin only", status_code=403)
 
     conv = store.get_conversation(conv_id, include_messages=True)

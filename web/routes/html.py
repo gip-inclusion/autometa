@@ -14,8 +14,7 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import conversation_html, helpers, slack_ask
-from web.config import ADMIN_USERS
+from web import access, conversation_html, helpers, slack_ask
 from web.database import store
 from web.deps import get_current_user, templates
 from web.helpers import (
@@ -92,7 +91,7 @@ def get_sidebar_data(user_email: str | None, request: Request):
     return {
         "conversations": conversations,
         "running_ids": running_ids,
-        "is_admin": user_email in ADMIN_USERS,
+        "is_admin": access.is_admin(user_email),
         "user_email": user_email,
         "pinned_conversations": pinned_conversations,
         "is_htmx_request": request.headers.get("HX-Request") == "true",
@@ -548,7 +547,7 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
     # Admin can relaunch shared conversations stuck on a user message
     can_relaunch = (
         is_shared
-        and user_email in ADMIN_USERS
+        and access.is_admin(user_email)
         and not current_conv.needs_response
         and store.get_last_message_role(conv_id) == "user"
     )
@@ -653,7 +652,3 @@ def knowledge_file(
             **data,
         },
     )
-
-
-def is_admin(user_email: str | None) -> bool:
-    return user_email in ADMIN_USERS

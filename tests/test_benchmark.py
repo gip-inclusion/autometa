@@ -164,7 +164,6 @@ def test_yield_summary_table_includes_totals():
 
 @pytest.fixture
 def benchmark_app_and_client(mocker):
-    mocker.patch("web.benchmark.config")
     mocker.patch("web.benchmark.store")
 
     from fastapi import FastAPI
@@ -178,32 +177,30 @@ def benchmark_app_and_client(mocker):
     return app, TestClient(app), get_current_user
 
 
-def test_benchmark_route_403_for_non_admin(benchmark_app_and_client):
+def test_benchmark_route_403_for_non_admin(benchmark_app_and_client, mocker):
     app, client, dep = benchmark_app_and_client
-    from web.benchmark import config
-
-    config.ADMIN_USERS = ["boss@test.com"]
+    mocker.patch("web.config.ADMIN_USERS", ["boss@test.com"])
     app.dependency_overrides[dep] = lambda: "nobody@test.com"
     resp = client.get("/benchmark/some-id")
     assert resp.status_code == 403
 
 
-def test_benchmark_route_404_for_missing_conversation(benchmark_app_and_client):
+def test_benchmark_route_404_for_missing_conversation(benchmark_app_and_client, mocker):
     app, client, dep = benchmark_app_and_client
-    from web.benchmark import config, store
+    from web.benchmark import store
 
-    config.ADMIN_USERS = ["admin@test.com"]
+    mocker.patch("web.config.ADMIN_USERS", ["admin@test.com"])
     app.dependency_overrides[dep] = lambda: "admin@test.com"
     store.get_conversation.return_value = None
     resp = client.get("/benchmark/nonexistent")
     assert resp.status_code == 404
 
 
-def test_benchmark_route_400_for_no_user_messages(benchmark_app_and_client):
+def test_benchmark_route_400_for_no_user_messages(benchmark_app_and_client, mocker):
     app, client, dep = benchmark_app_and_client
-    from web.benchmark import config, store
+    from web.benchmark import store
 
-    config.ADMIN_USERS = ["admin@test.com"]
+    mocker.patch("web.config.ADMIN_USERS", ["admin@test.com"])
     app.dependency_overrides[dep] = lambda: "admin@test.com"
     conv = Conversation(id="c1", messages=[_msg("assistant", "hi", T0)])
     store.get_conversation.return_value = conv
