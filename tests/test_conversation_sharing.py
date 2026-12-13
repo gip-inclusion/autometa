@@ -14,6 +14,7 @@ from web.db import get_db
 from web.helpers import utcnow
 from web.models import AgentProposal, Conversation, User
 from web.stores.conversations import insert_message
+from web.stores.turns import CLEAN
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -297,7 +298,7 @@ def test_a_proposal_made_while_a_message_of_the_person_was_waiting_is_to_be_made
     store.start_turn(conv_id, "ajoute la bonne Camille", OWNER)
     store.queue_message(conv_id, "oui", author=waiting)
     proposal = proposed(conversation_sharing.change, "add", people=[CAMILLE_R])["proposal"]
-    store.end_turn(conv_id, flush=True)
+    store.close_turn(conv_id, CLEAN)
     if waiting != OWNER:
         store.add_message(conv_id, "assistant", "Réponse à l'autre personne.")
         turn.says("oui")
@@ -460,22 +461,19 @@ def test_the_setting_is_proposed_with_what_it_is_and_what_it_would_be_then_set_a
     assert state(conv_id)[0] == access.OPEN
 
 
-@pytest.mark.parametrize("offered", [False, True])
-def test_private_is_set_once_the_sharing_rule_offers_it_and_refused_until_then(mocker, offered):
-    conv_id = conversation()
+def test_private_is_set_after_a_yes_as_the_share_panel_sets_it_and_an_unknown_setting_is_refused(mocker):
+    conv_id = conversation(GUEST)
     turn = Turn(mocker, conv_id)
     turn.says("rends cette conversation privée")
-    if offered:
-        mocker.patch("web.sharing.LEVELS", (access.RESTRICTED, access.SHARED, access.OPEN))
+    forget = mocker.spy(sharing, "forget_elsewhere")
 
-    if not offered:
-        assert "réglage inconnu" in refused(conversation_sharing.change, "set", level="prive")
-        assert "réglage inconnu" in refused(conversation_sharing.change, "set", level="public")
-        return
+    assert "réglage inconnu" in refused(conversation_sharing.change, "set", level="public")
     shown = proposed(conversation_sharing.change, "set", level="prive")
     turn.says("oui")
+
     assert conversation_sharing.confirm(shown["proposal"])["setting"] == "Privé"
-    assert state(conv_id)[0] == access.RESTRICTED
+    assert state(conv_id) == (access.RESTRICTED, {GUEST})
+    forget.assert_called_once_with(conv_id)
 
 
 def test_a_member_is_removed_after_a_yes_and_the_thread_says_so(mocker):
@@ -733,7 +731,7 @@ def test_the_command_prints_a_proposal_then_what_was_done_and_says_a_refusal_wit
     assert [m["email"] for m in json.loads(capsys.readouterr().out)["members"]] == [OWNER, ZOE]
 
     with pytest.raises(SystemExit):
-        cli.main(["set", "prive"])
+        cli.main(["set", "public"])
     capsys.readouterr()
     turn.email.return_value = OTHER
     assert cli.main(["set", "ouvert"]) == 1
