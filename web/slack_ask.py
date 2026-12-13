@@ -20,7 +20,6 @@ from web import (
     complexity,
     config,
     conversation_html,
-    identity,
     slack_charts,
     slack_context,
     slack_excerpts,
@@ -44,9 +43,7 @@ VERBS = (
     *("regarde", "réfléchit", "mouline", "explore", "inspecte", "investigue"),
     *("tourbillonne", "fouille", "épluche", "recoupe", "décortique", "creuse"),
 )
-REFUSAL = (
-    "Je ne peux pas vous répondre ici pour l'instant : ouvrez Autometa une première fois ({}), puis redemandez-moi."
-)
+REFUSAL = "Je ne peux pas vous répondre ici : Autometa ne répond qu'aux membres de cet espace Slack."
 PRIVATE = "{} : l'agent n'a accès qu'aux messages qui mentionnent explicitement Autometa{}."
 SHORTCUT = "ask_autometa"
 LOCKED = "Cette conversation se poursuit dans Autometa : {}/c/{}"
@@ -71,9 +68,8 @@ def introduce(web: WebClient) -> None:
 
 
 def admitted(who: dict) -> bool:
-    """Vrai pour un membre que la règle d'entrée admet, ou qui a déjà une conversation dans Autometa."""
-    email = who["email"]
-    return who["member"] and bool(email) and (identity.allowed(email) or store.owns_conversations(email))
+    """Vrai pour un membre à part entière de l'espace Slack dont l'adresse est connue, quel que soit son domaine."""
+    return who["member"] and bool(who["email"])
 
 
 def readable(web: WebClient, text: str) -> str:
@@ -632,7 +628,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         logger.info("Demandeur Slack %s inconnu de Slack : %s", asker, error.response.get("error"))
         who = None
     if not who or not admitted(who):
-        whisper(web, channel, asker, event.get("thread_ts"), REFUSAL.format(config.BASE_URL))
+        whisper(web, channel, asker, event.get("thread_ts"), REFUSAL)
         logger.info("Demande Slack refusée : %s n'est pas admis", asker)
         return None
     users.seen(who["email"], who["real_name"], asker)

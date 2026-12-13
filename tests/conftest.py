@@ -154,7 +154,7 @@ def client(app):
 IDP_CLIENT_ID, IDP_CLIENT_SECRET = "autometa-test", "test-client-secret"
 IDP_REDIRECT = "http://testserver/oauth2/callback"
 IDP_PASSWORD = "mot-de-passe-de-test"
-# Dans l'ordre : du domaine, d'un autre domaine, d'un domaine qui ressemble.
+# Dans l'ordre : du domaine, d'un autre domaine, d'un domaine qui ressemble ; le fournisseur les connecte tous.
 IDP_ACCOUNTS = {
     "alice@inclusion.gouv.fr": (IDP_PASSWORD, "Alice Martin"),
     "mallory@example.org": (IDP_PASSWORD, "Mallory"),
@@ -201,7 +201,6 @@ def app_mode(mocker, idp):
     mocker.patch.object(config, "OIDC_CLIENT_ID", IDP_CLIENT_ID)
     mocker.patch.object(config, "OIDC_CLIENT_SECRET", IDP_CLIENT_SECRET)
     mocker.patch.object(config, "OIDC_REDIRECT_URL", IDP_REDIRECT)
-    mocker.patch.object(config, "ALLOWED_EMAIL_DOMAINS", {"inclusion.gouv.fr"})
     login.provider.cache_clear()
     yield provider
     login.provider.cache_clear()

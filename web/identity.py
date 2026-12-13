@@ -21,16 +21,16 @@ def public(endpoint: Callable) -> Callable:
     return endpoint
 
 
-def allowed(email: str) -> bool:
-    """La règle d'entrée, pour la connexion comme pour Slack : une adresse d'un domaine admis."""
-    local, _, domain = email.lower().rpartition("@")
-    return bool(local) and "@" not in local and domain in config.ALLOWED_EMAIL_DOMAINS
+def well_formed(email: str) -> bool:
+    """Vrai pour une adresse d'un seul arobase, avec quelque chose de chaque côté."""
+    local, _, domain = email.rpartition("@")
+    return bool(local and domain) and "@" not in local
 
 
 def signed_in(session: dict) -> dict | None:
-    """La personne d'une session, tant que celle-ci n'a pas expiré et que son adresse est toujours admise."""
+    """La personne d'une session, tant que celle-ci n'a pas expiré."""
     user = session.get("user")
-    if user and user["expires"] > time.time() and allowed(user["email"]):
+    if user and user["expires"] > time.time():
         return user
     return None
 

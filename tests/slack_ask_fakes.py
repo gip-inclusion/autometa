@@ -20,6 +20,7 @@ PEOPLE = {
     "U5": {"real_name": "Noa", "profile": {"email": "noa@inclusion.gouv.fr", "display_name": "Noa"}},
     "U6": {"real_name": "Admin", "profile": {"email": "admin@inclusion.gouv.fr", "display_name": "Admin"}},
     "U7": {"real_name": "Voisine", "team_id": "T0OTHER", "profile": {"email": "voisine@inclusion.gouv.fr"}},
+    "U8": {"real_name": "Partie", "deleted": True, "profile": {"email": "partie@inclusion.gouv.fr"}},
     BOT: {"real_name": "Autometa", "is_bot": True, "profile": {}},
 }
 
@@ -57,11 +58,8 @@ def slack(mocker, replies=(), info=None):
 class Store:
     """Le magasin en mémoire : une conversation par fil, ses messages, sa file, son tour, comme le vrai."""
 
-    def __init__(self, owners=()):
-        self.convs, self.messages, self.owners, self.ids = {}, {}, set(owners), iter(range(1, 1000))
-
-    def owns_conversations(self, user_id):
-        return user_id in self.owners
+    def __init__(self):
+        self.convs, self.messages, self.ids = {}, {}, iter(range(1, 1000))
 
     def slack_conversation(self, channel, thread_ts):
         found = [c.id for c in self.convs.values() if (c.slack_channel, c.slack_thread_ts) == (channel, thread_ts)]

@@ -114,20 +114,6 @@ OIDC_CLIENT_SECRET = os.getenv("OAUTH2_PROXY_CLIENT_SECRET", "")
 # Why: derrière le routeur l'application se voit en http ; l'adresse de retour ne se déduit pas de la requête.
 OIDC_REDIRECT_URL = os.getenv("OAUTH2_PROXY_REDIRECT_URL", "")
 
-# La règle d'entrée : un domaine admis (égalité stricte, comme oauth2-proxy), rien d'autre.
-ALLOWED_EMAIL_DOMAINS = {
-    domain.strip().lower()
-    for domain in os.getenv("OAUTH2_PROXY_EMAIL_DOMAINS", "inclusion.gouv.fr").split(",")
-    if domain.strip()
-}
-# Why: oauth2-proxy lit « * » comme tout domaine et « .domaine » comme ses sous-domaines ; ici ils n'admettraient
-# personne, sans rien dire.
-if wide := sorted(domain for domain in ALLOWED_EMAIL_DOMAINS if domain.startswith((".", "*"))):
-    raise ValueError(
-        f"OAUTH2_PROXY_EMAIL_DOMAINS contient « {', '.join(wide)} » : seuls des domaines exacts sont admis, "
-        "ni « * » ni « .domaine ». Écrire chaque domaine en entier."
-    )
-
 # Signe le cookie de session. Why: propre à l'application, jamais le secret du cookie du proxy.
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 # Why: un jour, sans prolongation : une personne retirée du fournisseur d'identité n'entre plus le lendemain
