@@ -84,11 +84,26 @@ def test_tests_speak_as_a_page_of_the_application_unless_they_say_otherwise():
 )
 def test_the_query_route_takes_a_write_from_an_origin_of_its_cors_list_only(mocker, client, origin, status):
     mocker.patch.object(config, "CORS_ALLOWED_ORIGINS", {ALLOWED_ORIGIN})
-    mocker.patch("web.routes.query.CORS_ALLOWED_ORIGINS", {ALLOWED_ORIGIN})
 
     response = client.post("/api/query", content="{}", headers={"Origin": origin, "Sec-Fetch-Site": "cross-site"})
 
     assert response.status_code == status
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({"Origin": "http://testserver"}, id="Origin égal à Host"),
+        pytest.param({"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}, id="page de l'application"),
+    ],
+)
+def test_the_query_route_takes_a_write_of_the_application_whose_own_origin_is_not_listed(mocker, client, headers):
+    mocker.patch.object(config, "CORS_ALLOWED_ORIGINS", {ALLOWED_ORIGIN})
+
+    response = client.post("/api/query", content="{}", headers=headers)
+
+    assert (response.status_code, response.json()) == (400, {"error": "JSON body required"})
+    assert "access-control-allow-origin" not in response.headers
 
 
 def test_an_origin_of_the_cors_list_writes_nowhere_but_on_the_query_route(mocker, client):
