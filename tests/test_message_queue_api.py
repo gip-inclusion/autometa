@@ -5,6 +5,7 @@ import pytest
 from tests.identity import signed_in
 from web import access, users
 from web.database import store
+from web.stores.turns import CLEAN, FAILED, STOPPED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -35,9 +36,8 @@ def running_conversation(*queued: str, conv_type: str = "exploration"):
 
 
 def send_later(client, conv_id, content):
-    return client.post(
-        f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": content, "queue": True}
-    )
+    """Un envoi comme un autre : c'est le serveur qui sait si un tour tourne, pas la page."""
+    return client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": content})
 
 
 def test_a_message_sent_during_a_turn_waits(client, runner):
@@ -60,6 +60,17 @@ def test_a_message_sent_later_on_an_idle_conversation_starts_a_turn(client, runn
     assert r.json()["status"] == "started"
     runner.submit.assert_awaited_once()
     assert store.pending_messages(conv.id) == []
+
+
+def test_a_page_without_a_stream_learns_that_a_turn_runs_and_which_question_is_the_last(client, runner):
+    conv = store.create_conversation(user_id=ALICE)
+    store.update_conversation(conv.id, access=access.OPEN)
+
+    idle = client.get(f"/api/conversations/{conv.id}/turn", headers=headers(BOB)).json()
+    question = store.start_turn(conv.id, "q0")
+    running = client.get(f"/api/conversations/{conv.id}/turn", headers=headers(BOB)).json()
+
+    assert (idle, running) == ({"running": False, "question": 0}, {"running": True, "question": question.id})
 
 
 def test_the_queue_holds_at_most_20000_characters(client, runner):
@@ -86,7 +97,7 @@ def test_taking_a_message_back_hands_its_text(client, runner, returned):
     conv = running_conversation("q1")
     entry_id = store.pending_messages(conv.id)[0]["id"]
     if returned:
-        store.end_turn(conv.id, flush=False)
+        store.close_turn(conv.id, FAILED)
 
     r = client.delete(f"/api/conversations/{conv.id}/queue/{entry_id}", headers=headers())
 
@@ -98,7 +109,7 @@ def test_taking_a_message_back_hands_its_text(client, runner, returned):
 def test_a_message_already_sent_cannot_be_taken_back(client, runner):
     conv = running_conversation("q1")
     entry_id = store.pending_messages(conv.id)[0]["id"]
-    store.end_turn(conv.id, flush=True)
+    store.close_turn(conv.id, CLEAN)
 
     r = client.delete(f"/api/conversations/{conv.id}/queue/{entry_id}", headers=headers())
 
@@ -108,7 +119,7 @@ def test_a_message_already_sent_cannot_be_taken_back(client, runner):
 
 def test_acknowledged_returned_messages_are_handed_out_once_then_forgotten(client, runner):
     conv = running_conversation("q1")
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     entry_id = store.pending_messages(conv.id)[0]["id"]
     url = f"/api/conversations/{conv.id}/queue/returned/ack"
 
@@ -126,7 +137,7 @@ def test_acknowledged_returned_messages_are_handed_out_once_then_forgotten(clien
 def test_only_its_author_takes_a_waiting_message_back(client, runner, method, path):
     conv = running_conversation("q1")
     store.update_conversation(conv.id, access=access.OPEN)
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     entry_id = store.pending_messages(conv.id)[0]["id"]
 
     url = f"/api/conversations/{conv.id}{path.format(entry=entry_id)}"
@@ -141,9 +152,7 @@ def test_a_message_queued_by_someone_else_is_theirs_alone_to_see(client, runner)
     conv = running_conversation("d'Alice")
     store.update_conversation(conv.id, access=access.OPEN)
 
-    queued = client.post(
-        f"/api/conversations/{conv.id}/messages", headers=headers(BOB), json={"content": "de Bob", "queue": True}
-    )
+    queued = client.post(f"/api/conversations/{conv.id}/messages", headers=headers(BOB), json={"content": "de Bob"})
 
     assert [e["content"] for e in queued.json()["queue"]] == ["de Bob"]
     seen = {who: client.get(f"/api/conversations/{conv.id}", headers=headers(who)).json() for who in (ALICE, BOB)}
@@ -178,7 +187,7 @@ def test_everyone_reading_learns_who_else_has_messages_waiting_and_how_many_neve
 @pytest.mark.parametrize(("email", "visible"), [(ALICE, True), (BOB, False)], ids=["propriétaire", "lecteur"])
 def test_only_the_owner_sees_the_queue(client, runner, email, visible):
     conv = running_conversation("q1", "q2")
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     store.update_conversation(conv.id, needs_response=True)
     store.queue_message(conv.id, "q3")
 
@@ -218,10 +227,9 @@ def test_writing_from_the_site_in_a_conversation_from_slack_locks_it_once_the_me
 def test_a_message_the_site_refuses_does_not_lock_a_conversation_from_slack(client, runner):
     conv_id = slack_conversation()
 
-    refused = client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": "du site"})
     missing = client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={})
 
-    assert (refused.status_code, missing.status_code) == (409, 400)
+    assert missing.status_code == 400
     assert store.get_conversation(conv_id).slack_locked is False
 
 
@@ -240,7 +248,7 @@ def test_a_conversation_from_slack_is_not_relaunched_even_by_an_admin(client, ru
     mocker.patch("web.config.ADMIN_USERS", [ALICE])
     conv_id = slack_conversation(running=False)
     store.start_turn(conv_id, "de Bob", BOB)
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
 
     relaunched = client.post(f"/api/conversations/{conv_id}/relaunch", headers=headers())
 
@@ -255,7 +263,7 @@ def test_the_page_of_a_conversation_from_slack_never_shows_or_hands_back_the_men
     store.queue_message(conv_id, "de Slack", slack="{}", author=BOB, slack_user="U2")
     send_later(client, conv_id, "du site")
 
-    runner.cancel = mocker.AsyncMock(side_effect=lambda conv: store.end_turn(conv, flush=False))
+    runner.cancel = mocker.AsyncMock(side_effect=lambda conv: store.close_turn(conv, STOPPED))
 
     shown = client.get(f"/api/conversations/{conv_id}", headers=headers()).json()
     stopped = client.post(f"/api/conversations/{conv_id}/cancel", headers=headers()).json()

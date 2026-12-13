@@ -11,6 +11,7 @@ from web import users
 from web.database import store
 from web.db import get_db
 from web.models import Message, User
+from web.stores.turns import CLEAN, FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -56,8 +57,7 @@ def test_a_request_from_slack_is_written_by_who_asked_whether_it_starts_a_turn_o
 
     store.start_turn(conv_id, "d'Alice", alice, from_slack=True)
     store.queue_message(conv_id, "de Bob", slack="{}", author=bob, slack_user="U2")
-    store.end_turn(conv_id, True)
-    store.next_turn(conv_id)
+    store.close_turn(conv_id, CLEAN)
 
     assert [a for a in authors(conv_id) if a[1]] == [("d'Alice", alice), (bob, bob), ("de Bob", bob)]
 
@@ -66,7 +66,7 @@ def test_a_copy_keeps_the_authors_of_the_messages_it_copies():
     alice, bob = someone("alice"), someone("bob")
     conv = store.create_conversation(user_id=alice)
     store.start_turn(conv.id, "d'Alice")
-    store.end_turn(conv.id, False)
+    store.close_turn(conv.id, FAILED)
 
     copy = store.fork_conversation(conv.id, bob)
     store.start_turn(copy.id, "de Bob")
@@ -80,7 +80,7 @@ def test_the_backfill_gives_each_question_its_author_and_makes_a_person_of_each_
     plain = store.create_conversation(user_id=alice)
     store.start_turn(plain.id, "d'Alice")
     store.add_message(plain.id, "assistant", "réponse")
-    store.end_turn(plain.id, False)
+    store.close_turn(plain.id, FAILED)
     asked, _ = store.slack_thread_conversation("C0AUTHORS", f"{uuid.uuid4().int % 10**10}.000100", alice)
     for question in (
         "d'Alice par Slack",
@@ -91,7 +91,7 @@ def test_the_backfill_gives_each_question_its_author_and_makes_a_person_of_each_
         store.add_message(asked, "user", question)
     copy = store.fork_conversation(plain.id, bob)
     store.start_turn(copy.id, "de Bob dans sa copie")
-    store.end_turn(copy.id, False)
+    store.close_turn(copy.id, FAILED)
     copy_of_copy = store.fork_conversation(copy.id, chloe)
     gone = store.create_conversation(user_id=alice)
     store.add_message(gone.id, "user", "d'on ne sait plus qui")
@@ -124,7 +124,7 @@ def test_the_thread_details_give_each_shown_message_its_time_its_author_and_thei
     store.start_turn(conv_id, "d'Alice", alice, from_slack=True)
     store.add_message(conv_id, "tool_use", "{}")
     store.add_message(conv_id, "assistant", "réponse")
-    store.end_turn(conv_id, False)
+    store.close_turn(conv_id, FAILED)
     store.start_turn(conv_id, "de Bob", bob)
     shown = [m for m in store.get_conversation(conv_id).messages if m.type != "tool_use"]
 

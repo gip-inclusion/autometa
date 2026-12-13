@@ -91,7 +91,8 @@ autre personne.
 Une conversation venue d'un canal public de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site, et
 en devient membre. Dès que sa propriétaire y écrit depuis le site, elle passe à « Visible » ; elle peut la rouvrir.
 
-Un message écrit pendant un tour, le sien ou celui d'une autre personne, attend sa fin. Quand le tour finit
+Un message écrit pendant un tour, le sien ou celui d'une autre personne, attend sa fin, que la page ait su ou non
+qu'un tour tournait ; une page au repos apprend en quelques secondes qu'un tour a commencé. Quand le tour finit
 proprement, les messages en attente partent d'eux-mêmes dans l'ordre où ils ont été envoyés, un tour par personne,
 joué en son nom ; les autres lecteurs voient qui attend et combien de messages, jamais leur texte. Mettre un message
 en attente, c'est écrire : son auteur devient membre aussitôt, et refermer la conversation pendant qu'il attend ne
@@ -109,8 +110,9 @@ Une conversation `restricted` (« Privé ») n'est lue que par ses membres. Rien
 - **Par son lien** : une page de refus (403), qui ne dit ni son titre ni à qui elle est. Le bouton « Demander
   l'accès » envoie un message direct Slack à sa propriétaire, une fois par jour et par personne, en production
   seulement ; la propriétaire ajoute la personne par le panneau.
-- **Pendant un tour** : le flux s'arrête pour qui perd la lecture (la conversation devient privée, ou la personne
-  en est retirée). Sa page reste telle quelle ; son geste suivant la recharge sur le refus.
+- **Pendant un tour, ou page ouverte** : le flux s'arrête pour qui perd la lecture (la conversation devient
+  privée, ou la personne en est retirée), et sa page laisse place au refus : aussitôt pendant un tour, en quelques
+  secondes sinon.
 - **Hors du site** : un lien collé dans Slack reçoit une carte d'une ligne, un cadenas et « Conversation privée »,
   sans titre ni volet (une carte posée avant qu'elle devienne privée garde son extrait jusqu'à ce que quelqu'un
   l'actualise, comme les réponses déjà postées dans un fil) ; un signalement va au canal d'alerte

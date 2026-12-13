@@ -28,7 +28,7 @@ def listed(page: Page, conversation: str, query: str = ""):
     return page.locator(f'#main a[href="/c/{conversation}"]')
 
 
-def test_going_private_while_someone_watches_stops_their_page_and_leaves_them_the_refusal(
+def test_going_private_while_someone_watches_replaces_their_page_with_the_refusal(
     conversation: str, page: Page, page_as: Callable[[str], Page], known_person: Callable[..., Person]
 ):
     noa, sacha = known_person(), known_person("Sacha" + known_person().first_name[3:])
@@ -50,18 +50,12 @@ def test_going_private_while_someone_watches_stops_their_page_and_leaves_them_th
 
     open_panel(page)
     make_private(page)
-    # Why: le flux de qui regardait s'arrête au signal du réglage ; deux secondes laissent passer ce qui était en route.
-    watcher.wait_for_timeout(2000)
-    seen = watcher.locator("#chatOutput").inner_text()
+    # Why: le flux de qui regardait s'arrête au signal du réglage, et sa page laisse aussitôt place au refus.
+    expect(watcher.locator("main")).to_contain_text(REFUSED, timeout=10000)
+    expect(watcher.locator("body")).not_to_contain_text("Morceau")
+    assert re.search(rf"/c/{conversation}$", watcher.url)
     expect(member.locator(".event-final-answer").last).to_contain_text("Réponse factice : Détaille", timeout=30000)
     expect(page.locator(".event-final-answer").last).to_contain_text("Réponse factice : Détaille", timeout=30000)
-    assert watcher.locator("#chatOutput").inner_text() == seen
-    assert "Réponse factice : Détaille" not in seen
-    assert re.search(rf"/c/{conversation}$", watcher.url)
-
-    watcher.reload(wait_until="domcontentloaded")
-    expect(watcher.locator("main")).to_contain_text(REFUSED)
-    expect(watcher.locator("body")).not_to_contain_text("Morceau")
     watcher.locator("#requestAccess").click()
     # Why: hors production, personne ne reçoit de message Slack : la page le dit au lieu de « Demande envoyée. ».
     expect(watcher.locator("#accessRequested")).to_contain_text("La demande n'a pas pu être envoyée.")

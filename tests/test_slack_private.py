@@ -19,6 +19,7 @@ from web.db import get_db
 from web.models import Conversation, ConversationMember, User
 from web.stores.conversations import FROM_CHANNEL as FROM_CHANNEL_LINE
 from web.stores.conversations import MEMBER_LINES
+from web.stores.turns import FAILED
 
 LOUIS, NOA, ADMIN = "louis@ailleurs.example", "noa@inclusion.gouv.fr", "admin@inclusion.gouv.fr"
 PUBLIC = {"is_channel": True, "is_private": False}
@@ -178,7 +179,7 @@ def test_a_later_request_in_the_thread_is_taken_from_a_member_and_refused_to_who
     mocker, world
 ):
     web, conv = asked_in(mocker, world, ["U1", "U2", "U5"])
-    world.store.end_turn(conv.id, False)
+    world.store.close_turn(conv.id, FAILED)
     web.conversations_members.return_value = {"members": ["U1", "U2", "U5", "U6"]}
 
     newcomer = slack_ask.begin(web, EVENT | {"user": "U6", "ts": "1700000400.000100"})

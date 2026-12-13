@@ -657,6 +657,29 @@ def test_a_write_refused_to_a_reader_leaves_their_page_where_it_is(client, metho
     assert "HX-Redirect" not in refused.headers
 
 
+@pytest.mark.parametrize("email, told", [(OWNER, True), (MEMBER, True), (ADMIN, True), (OTHER, False)])
+def test_whether_a_turn_runs_in_a_private_conversation_is_told_to_who_reads_it_only(client, email, told):
+    conv_id = conversation()
+    store.start_turn(conv_id, "Question", OWNER)
+
+    state = client.get(API.format(conv_id) + "/turn", **signed_in(email))
+
+    assert (state.status_code, "running" in state.json(), "question" in state.json()) == (
+        (200, True, True) if told else (403, False, False)
+    )
+
+
+def test_a_member_removed_from_a_private_conversation_no_longer_learns_whether_a_turn_runs(client):
+    conv_id = conversation()
+    store.start_turn(conv_id, "Question", OWNER)
+    assert client.get(API.format(conv_id) + "/turn", **signed_in(MEMBER)).json()["running"]
+
+    sharing.remove_member(conv_id, OWNER, MEMBER)
+
+    state = client.get(API.format(conv_id) + "/turn", **signed_in(MEMBER))
+    assert (state.status_code, state.headers.get("HX-Refresh"), sorted(state.json())) == (403, "true", ["error"])
+
+
 def test_a_page_refused_to_a_reader_does_not_offer_to_ask_for_access(client):
     conv_id = conversation(access.SHARED)
 

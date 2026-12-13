@@ -16,6 +16,7 @@ STORED_ADDRESSES = [
     ("conversations", "user_id"),
     ("conversations", "flag_user_id"),
     ("conversations", "turn_user"),
+    ("turns", "user_email"),
     ("reports", "user_id"),
     ("dashboards", "first_author_email"),
     ("dashboard_publications", "published_by"),

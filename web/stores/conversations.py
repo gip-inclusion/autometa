@@ -4,8 +4,7 @@ import json
 import logging
 import uuid
 from collections import Counter
-from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from itertools import takewhile
 from typing import Optional
 
@@ -20,6 +19,7 @@ from web.models import ConversationMember as MemberModel
 from web.models import Message as MsgModel
 from web.models import PinnedItem as PinModel
 from web.models import Report as ReportModel
+from web.models import Turn as TurnModel
 from web.models import UploadedFile as FileModel
 from web.models import UsageEvent as UsageEventModel
 from web.models import User as UserModel
@@ -33,6 +33,7 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
+from web.stores.turns import CLEAN, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
@@ -105,15 +106,30 @@ def member_line(session, conv: ConvModel, type: str, email: str) -> None:
     session.flush()
 
 
-def claim_turn(session, conv_id: str, author: str | None = None) -> bool:
-    """Passe la conversation en cours, au nom de `author` ou de sa propriétaire, si aucun tour n'y tourne ; faux sinon."""
+def claim_turn(session, c: ConvModel, author: str | None = None) -> TurnModel | None:
+    """Ouvre un tour dans la conversation, au nom de `author` ou de sa propriétaire, si aucun n'y tourne ; None sinon."""
     claimed = session.execute(
         update(ConvModel)
-        .where(ConvModel.id == conv_id, ConvModel.needs_response == 0)
+        .where(ConvModel.id == c.id, ConvModel.needs_response == 0)
         .values(needs_response=1, turn_user=author, updated_at=utcnow())
         .returning(ConvModel.id)
     )
-    return claimed.first() is not None
+    if claimed.first() is None:
+        return None
+    return begin_turn(session, c, author)
+
+
+def begin_turn(session, c: ConvModel, author: str | None, trace_headers: dict | None = None) -> TurnModel:
+    """La ligne d'un tour qui s'ouvre : son identité est fixée ici, une fois, pour le runner comme pour l'audit."""
+    turn = TurnModel(
+        conversation_id=c.id,
+        user_email=author or c.user_id,
+        trace_headers=trace_headers,
+        status="opening",
+        created_at=utcnow(),
+    )
+    session.add(turn)
+    return turn
 
 
 def author_of(c: ConvModel, entry: dict | None = None) -> str:
@@ -151,6 +167,14 @@ def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str,
     thread = slack_context.merged(threads)
     insert_message(session, c, "slack_context", thread)
     return sent, slack_context.prompt(thread, sent[-1].content), True
+
+
+def depart(session, c: ConvModel, turn: TurnModel, group: list[dict]) -> Turn:
+    """Fait partir ces messages en attente dans ce tour, qui devient prêt à jouer."""
+    sent, asked, from_slack = leave(session, c, group)
+    turn.question_id, turn.prompt, turn.status = sent[-1].id, asked, "pending"
+    session.flush()
+    return Turn(turn.id, c.id, sent[-1].id, asked, turn.user_email, from_slack, turn.trace_headers)
 
 
 def lock_conversation(session, conv_id: str) -> Optional[ConvModel]:
@@ -509,24 +533,13 @@ class ConversationsMixin:
                 for c in models
             ]
 
-    def get_running_conversation_ids(self, user_id: Optional[str] = None, older_than_seconds: int = 0) -> list[str]:
+    def get_running_conversation_ids(self, user_id: Optional[str] = None) -> list[str]:
         with get_db() as session:
             query = select(ConvModel.id).where(ConvModel.needs_response == 1)
             if user_id:
                 # Why: NULL owner means legacy conversation visible to everyone (same rule as routes)
                 query = query.where(or_(ConvModel.user_id == user_id, ConvModel.user_id.is_(None)))
-            if older_than_seconds:
-                query = query.where(ConvModel.updated_at < utcnow() - timedelta(seconds=older_than_seconds))
             return list(session.scalars(query).all())
-
-    def clear_all_needs_response(self) -> list[str]:
-        """Clear needs_response for all conversations. Used on PM startup to unstick zombies."""
-        with get_db() as session:
-            models = session.scalars(select(ConvModel).where(ConvModel.needs_response == 1)).all()
-            ids = [c.id for c in models]
-            for c in models:
-                c.needs_response = 0
-            return ids
 
     def slack_thread_conversation(
         self, channel: str, thread_ts: str, user_id: str, private: bool = False
@@ -776,38 +789,35 @@ class ConversationsMixin:
         with get_db() as session:
             c = lock_conversation(session, conv_id)
             # Why: le réglage a pu changer depuis que la route l'a lu ; il est jugé ici, sous le verrou.
-            if not c or not access.can_write(c, author or c.user_id) or not claim_turn(session, conv_id, author):
+            turn = claim_turn(session, c, author) if c and access.can_write(c, author or c.user_id) else None
+            if turn is None:
                 return None
             take_back(c, author, from_slack)
-            return insert_message(session, c, "user", content, author)
+            question = insert_message(session, c, "user", content, author)
+            turn.question_id = question.id
+            return question
 
-    def next_turn(self, conv_id: str) -> Optional[tuple[int, str, str | None, bool]]:
-        """Ouvre, si rien ne tourne, le tour de la première personne en attente : question, demande, pour qui, de Slack ?"""
-        with get_db() as session:
-            c = lock_conversation(session, conv_id)
-            group = head_run(c) if c else []
-            if not group or not claim_turn(session, conv_id, group[0].get("author")):
-                return None
-            sent, asked, from_slack = leave(session, c, group)
-            return sent[-1].id, asked, group[0].get("author") or c.user_id, from_slack
-
-    def restart_turn(self, conv_id: str, author: str | None) -> bool | None:
-        """Passe la conversation en cours pour rejouer la question d'`author` ; faux si un tour y tourne, None s'il ne peut plus écrire."""
+    def restart_turn(self, conv_id: str, question_id: int, author: str | None) -> bool | None:
+        """Ouvre un tour pour rejouer la question d'`author` ; faux si un tour y tourne, None s'il ne peut plus écrire."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
             # Why: le réglage a pu changer depuis que la route l'a lu ; il est jugé ici, sous le verrou.
             if c and not access.can_write(c, author):
                 return None
-            return claim_turn(session, conv_id, author)
+            turn = claim_turn(session, c, author) if c else None
+            if turn is None:
+                return False
+            turn.question_id = question_id
+            return True
 
     def queue_message(
         self, conv_id: str, content: str, author: str | None = None, **slack: str
     ) -> Optional[list[dict]]:
-        """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si rien ne tourne ni n'attend."""
+        """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si aucun tour ne tourne."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            # Why: une mention arrivée entre deux tours attend derrière celles qui attendent déjà, sans les doubler.
-            if not c or not (c.needs_response or (slack and with_status(c.pending_messages or [], "waiting"))):
+            # Why: seule la fin d'un tour fait partir la file ; sans tour en cours, un message attendrait pour toujours.
+            if not c or not c.needs_response:
                 return None
             if not access.can_write(c, author or c.user_id):
                 return None
@@ -827,29 +837,42 @@ class ConversationsMixin:
             c.pending_messages = [*(c.pending_messages or []), entry]
             return page_entries(c.pending_messages, "waiting", author or c.user_id, c.user_id)
 
-    def end_turn(self, conv_id: str, flush: bool) -> list[Message]:
-        """Clôt le tour : avec `flush`, les messages en tête de file partent, le tour suivant est à leur auteur ; sinon tous sont rendus."""
+    def close_turn(
+        self, conv_id: str, outcome: str, turn_id: int | None = None, note: str | None = None
+    ) -> Optional[Closed]:
+        """Clôt le tour en cours, ou `turn_id` s'il l'est encore ; None si rien n'a été clos."""
+        # Why: une fin propre ouvre le tour des messages en tête de file, au nom de leur auteur ; toute autre rend
+        # chaque message à son auteur et laisse `note` dans le fil, dans la même transaction que la libération.
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            if not c:
-                return []
+            turn = open_turn(session, conv_id) if c else None
+            # Why: un tour déjà clos par un autre (Arrêter, le balayage) ne se clôt pas deux fois : celui qui
+            # arrive après ne doit ni libérer ni faire partir la file du tour qui a pu s'ouvrir depuis.
+            if not c or not (turn or c.needs_response) or (turn_id is not None and turn_id != (turn and turn.id)):
+                return None
+            if turn:
+                turn.status, turn.outcome, turn.ended_at, turn.prompt = "done", outcome, utcnow(), None
+                session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
+            flush = outcome == CLEAN
             # Why: une mention de qui ne peut plus écrire est écartée par le suivi Slack ; un message du site, non :
             # il revient à son auteur, sinon il attendrait pour toujours.
             kept = [e for e in waiting if e.get("slack") or e in sendable(c)] if flush else []
             handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
             c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
             group = head_run(c) if flush else []
-            # Why: le tour d'une mention a son message à poser dans le fil : c'est le suivi Slack qui l'ouvre
-            # (`next_turn`), sauf la mention de la personne dont le tour finit, que ce suivi accompagne déjà.
-            if group and (author_of(c, group[0]) == author_of(c) or not any(e.get("slack") for e in group)):
+            # Why: un seul endroit ouvre le tour suivant, du site comme de Slack ; le suivi Slack n'a plus qu'à
+            # poser dans le fil le message du tour qu'il voit s'ouvrir.
+            if group:
                 c.turn_user = group[0].get("author")
-                sent, asked, _ = leave(session, c, group)
-                return [*sent[:-1], replace(sent[-1], content=asked)]
+                following = begin_turn(session, c, group[0].get("author"), turn and turn.trace_headers)
+                return Closed(turn and turn.id, depart(session, c, following, group))
             c.needs_response = 0
             c.updated_at = utcnow()
-            return []
+            if note:
+                insert_message(session, c, "assistant", note)
+            return Closed(turn and turn.id)
 
     def take_queued(self, conv_id: str, entry_id: str, reader: str | None = None) -> Optional[str]:
         """Retire un message en attente ou rendu et donne son texte à `reader`, son auteur ; sans lui, à Slack."""
@@ -885,10 +908,10 @@ class ConversationsMixin:
             return session.scalar(select(ConvModel.pending_messages).where(ConvModel.id == conv_id)) or []
 
     def others_waiting(self, conv_id: str, reader: str | None) -> list[dict]:
-        """Les autres personnes dont des messages attendent, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
+        """Les autres personnes dont des messages partiront, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
-            counts = Counter(author_of(c, e) for e in with_status((c.pending_messages if c else None) or [], "waiting"))
+            counts = Counter(author_of(c, e) for e in (sendable(c) if c else []))
             counts.pop((reader or "").lower(), None)
             names = dict(
                 session.execute(select(UserModel.email, UserModel.name).where(UserModel.email.in_(counts))).all()

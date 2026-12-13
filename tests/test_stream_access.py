@@ -14,6 +14,7 @@ from web.database import store
 from web.redis_conn import get_redis
 from web.routes import conversations
 from web.runner import runner
+from web.stores.turns import FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -87,7 +88,7 @@ def streams(app, conv_id: str, readers: list[str], change, ends: bool = True) ->
             await change(client)
             if ends:
                 await say(conv_id, AFTER)
-                store.end_turn(conv_id, flush=False)
+                store.close_turn(conv_id, FAILED)
                 await runner.notify_done(conv_id, store.last_user_message_id(conv_id))
             return await asyncio.gather(*reading)
 
