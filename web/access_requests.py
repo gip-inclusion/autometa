@@ -22,6 +22,11 @@ def person(email: str) -> tuple[str | None, str | None]:
         return (known.name, known.slack_id) if known else (None, None)
 
 
+def inert(text: str) -> str:
+    """Un texte choisi par une personne tel que Slack n'y lit ni mention ni lien."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def send(conv, asker: str) -> bool:
     """Écrit à la propriétaire que `asker` demande l'accès ; faux si rien n'est parti."""
     token = config.SLACK_BOT_TOKEN
@@ -29,8 +34,8 @@ def send(conv, asker: str) -> bool:
         logger.info("Demande d'accès à la conversation %s non envoyée : cette instance n'écrit à personne", conv.id)
         return False
     name, asker_id = person(asker)
-    who = f"<@{asker_id}>" if asker_id else name or asker.partition("@")[0]
-    title = (conv.title or "Sans titre").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    who = f"<@{asker_id}>" if asker_id else inert(name or asker.partition("@")[0])
+    title = inert(conv.title or "Sans titre")
     text = (
         f"{who} demande l'accès à votre conversation privée « {title} ».\n"
         f"<{config.BASE_URL}/c/{conv.id}#partage|Ouvrir le partage> pour l'ajouter à ses membres."

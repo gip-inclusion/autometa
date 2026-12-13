@@ -217,6 +217,17 @@ def test_someone_not_signed_in_is_asked_to_sign_in_and_nobody_is_written_to(clie
     slack.post.assert_not_called()
 
 
+def test_a_name_cannot_slip_a_mention_or_a_link_into_the_message(client, slack):
+    conv_id = conversation()
+    users.seen(ASKER, "<!channel> <https://evil.example.org|Ouvrir le partage>")
+
+    ask(client, conv_id)
+
+    [(_, text)] = texts(slack)
+    assert text.startswith("&lt;!channel&gt; &lt;https://evil.example.org|Ouvrir le partage&gt; demande l'accès")
+    assert text.count("<") == 1
+
+
 def test_a_title_cannot_slip_a_mention_or_a_link_into_the_message(client, slack):
     conv_id = conversation(title="<!channel> & <https://evil.example.org|ici> <@U0BOSS>")
 
