@@ -321,6 +321,7 @@ def test_the_page_neither_sees_takes_nor_gets_back_a_mention_waiting_from_slack(
     waiting = page_entries(store.pending_messages(conv.id), "waiting", ALICE, ALICE)
     assert [e["content"] for e in waiting] == ["de la page"]
     assert page_entries(store.pending_messages(conv.id), "waiting", BOB, ALICE) == []
+    assert page_entries(store.pending_messages(conv.id), "waiting", None, None) == []
     assert store.take_queued(conv.id, mention, BOB) is None
     store.end_turn(conv.id, flush=False)
 
