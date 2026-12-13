@@ -103,8 +103,10 @@ def test_a_member_added_by_the_owner_writes_finds_the_conversation_then_leaves_i
     open_panel(page)
     add_through_the_field(page, noa)
     expect(page.locator("#convShareCount")).to_have_text("· 2")
+    expect(page.locator(".event-member_joined")).to_have_text(f"{noa.name} a rejoint la conversation.")
 
     member.reload(wait_until="domcontentloaded")
+    expect(member.locator(".event-member_joined")).to_have_text(f"{noa.name} a rejoint la conversation.")
     member.locator("#chatInput").fill("Question d'un membre")
     member.locator("#chatSendBtn").click()
     expect(member.locator(".event-final-answer").last).to_contain_text(
@@ -125,6 +127,8 @@ def test_a_member_added_by_the_owner_writes_finds_the_conversation_then_leaves_i
     expect(member.locator(f'#sidebar-shared a[href="/c/{conversation}"]')).to_have_count(0)
     member.goto("/conversations?show=shared", wait_until="domcontentloaded")
     expect(member.locator(f'#main a[href="/c/{conversation}"]')).to_have_count(0)
+    page.reload(wait_until="domcontentloaded")
+    expect(page.locator(".event-member_left")).to_have_text(f"{noa.name} ne fait plus partie de la conversation.")
 
 
 def test_the_owner_removes_a_member_with_the_cross(

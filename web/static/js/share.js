@@ -112,7 +112,10 @@ document.body.addEventListener('htmx:beforeSwap', (e) => {
   shareFieldFocused = document.activeElement?.id === 'convShareAdd';
 });
 document.body.addEventListener('htmx:afterSwap', (e) => {
-  if (e.detail.target?.id !== 'convShare' || !sharePanelOpen) return;
+  if (e.detail.target?.id !== 'convShare') return;
+  // Why: a member added or removed leaves a line in the thread; a page at rest asks for it, a running turn brings it.
+  if (turnState === 'idle') startStream({ quiet: true });
+  if (!sharePanelOpen) return;
   document.getElementById('convSharePanel')?.showPopover();
   if (shareFieldFocused) document.getElementById('convShareAdd')?.focus();
 });
