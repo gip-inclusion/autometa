@@ -19,12 +19,19 @@ from web.stores.conversations import join
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
-@pytest.fixture(autouse=True)
-def fresh():
+def empty() -> None:
     users.noted.clear()
     with get_db() as session:
         session.query(User).delete()
         session.query(UserFavorite).delete()
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    empty()
+    yield
+    # Why: les fichiers suivants lisent la table users entière ; une ligne laissée ici y deviendrait une personne.
+    empty()
 
 
 def known(email: str):
