@@ -37,6 +37,13 @@ def test_default_answer_echoes_the_message():
     assert [(e.type, e.content) for e in collect("bonjour")] == [("assistant", "Réponse factice : bonjour")]
 
 
+def test_who_makes_the_answer_name_the_user_the_turn_runs_as():
+    async def run():
+        return [e async for e in FakeBackend().send_message("c1", "[who] bonjour", [], user_email="a@example.com")]
+
+    assert [e.content for e in asyncio.run(run())] == ["Réponse factice : [who] bonjour (au nom de a@example.com)"]
+
+
 def test_limit_resets_in_the_future():
     (event,) = collect("[limit]")
     assert datetime.fromisoformat(event.raw["reset"]) > datetime.now(timezone.utc)

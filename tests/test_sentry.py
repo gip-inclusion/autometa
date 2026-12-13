@@ -1,7 +1,6 @@
 """Tests for web/sentry.py — Sentry SDK initialization and helpers."""
 
 import asyncio
-import json
 
 import fakeredis.aioredis
 import pytest
@@ -140,15 +139,9 @@ def test_before_send_transaction_drops_when_no_dsn(monkeypatch):
 def test_runner_submit_includes_trace_headers(mocker):
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     mocker.patch("web.runner.get_redis", return_value=fake_redis)
-    mocker.patch("web.runner.get_agent")
     mocker.patch("web.runner.inject_trace_headers", return_value={"sentry-trace": "abc-123"})
+    submit_turn = mocker.patch("web.runner.store.submit_turn", return_value=True)
 
-    runner = TaskRunner()
+    assert asyncio.run(TaskRunner().submit("conv-1", 7, "hello"))
 
-    async def _run():
-        await runner.submit("conv-1", "hello", [], user_email="test@test.com")
-        payload_str = await fake_redis.lpop("autometa:tasks")
-        payload = json.loads(payload_str)
-        assert payload["trace_headers"]["sentry-trace"] == "abc-123"
-
-    asyncio.run(_run())
+    assert submit_turn.call_args.args[:4] == ("conv-1", 7, "hello", {"sentry-trace": "abc-123"})
