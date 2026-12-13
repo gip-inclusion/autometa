@@ -515,6 +515,12 @@ def test_the_final_answer_waits_in_the_coroutine_and_keeps_the_followers_lock_al
     slack_ask.time.sleep.assert_not_called()
 
 
+def test_a_wait_elsewhere_in_the_process_is_none_of_the_waits_of_slack_ask():
+    asyncio.run(asyncio.sleep(0))
+
+    assert slack_ask.asyncio.sleep.await_count == 0
+
+
 class Stop(BaseException):
     """Arrête la ronde, que rien d'autre ne termine."""
 
