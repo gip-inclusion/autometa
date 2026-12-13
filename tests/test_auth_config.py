@@ -15,10 +15,10 @@ APP_SETTINGS = {
 }
 
 
-def read_config(expression: str, **env: str) -> subprocess.CompletedProcess:
+def read_config(expression: str, setup: str = "from web import config", **env: str) -> subprocess.CompletedProcess:
     """Importe web.config dans un processus neuf, avec ce seul environnement."""
     return subprocess.run(
-        [sys.executable, "-c", f"from web import config; print(({expression}))"],
+        [sys.executable, "-c", f"{setup}; print(({expression}))"],
         capture_output=True,
         text=True,
         env={"PATH": "/usr/bin:/bin", "DEFAULT_USER": "admin@localhost", "ADMIN_USERS": "a@example.org", **env},
@@ -56,24 +56,30 @@ def test_the_application_refuses_to_start_on_a_mode_it_cannot_serve(env):
 
 
 @pytest.mark.parametrize(
-    ("env", "domains", "emails"),
+    ("env", "domains"),
     [
-        ({}, ["inclusion.gouv.fr"], []),
-        (
-            {
-                "OAUTH2_PROXY_EMAIL_DOMAINS": "Inclusion.gouv.fr, autre.example",
-                "OAUTH2_ALLOWED_EMAILS": " A@x.example ,",
-            },
-            ["autre.example", "inclusion.gouv.fr"],
-            ["a@x.example"],
-        ),
+        ({}, ["inclusion.gouv.fr"]),
+        ({"OAUTH2_PROXY_EMAIL_DOMAINS": "Inclusion.gouv.fr, autre.example"}, ["autre.example", "inclusion.gouv.fr"]),
     ],
-    ids=["par défaut", "domaines et adresses du proxy"],
+    ids=["par défaut", "domaines du proxy"],
 )
-def test_the_entry_rule_reads_the_domains_and_the_addresses_the_proxy_admits(env, domains, emails):
-    result = read_config("sorted(config.ALLOWED_EMAIL_DOMAINS), sorted(config.ALLOWED_EMAILS)", **env)
+def test_the_entry_rule_reads_the_domains_the_proxy_admits(env, domains):
+    result = read_config("sorted(config.ALLOWED_EMAIL_DOMAINS)", **env)
 
-    assert result.stdout == f"({domains}, {emails})\n"
+    assert result.stdout == f"{domains}\n"
+
+
+def test_an_address_outside_the_domains_stays_out_at_login_and_from_slack_even_listed_in_the_environment():
+    outsider, member = "invitee@ailleurs.example", "alice@inclusion.gouv.fr"
+    result = read_config(
+        f"identity.allowed({member!r}), identity.allowed({outsider!r}), "
+        f"identity.signed_in({{'user': {{'email': {outsider!r}, 'expires': 9e12}}}}), "
+        f"slack_ask.admitted({{'email': {outsider!r}, 'member': True}})",
+        setup="from web import identity, slack_ask; slack_ask.store.owns_conversations = lambda email: False",
+        OAUTH2_ALLOWED_EMAILS=outsider,
+    )
+
+    assert result.stdout == "(True, False, None, False)\n"
 
 
 @pytest.mark.parametrize("mode", [{}, APP_SETTINGS], ids=["mode proxy", "mode app"])
