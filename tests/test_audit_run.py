@@ -382,18 +382,31 @@ def test_a_model_call_that_fails_or_answers_out_of_shape_is_an_error(mocker, tmp
         audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
 
-def test_a_new_finding_in_a_resolved_issue_reopens_it(mocker):
+def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(mocker):
     start_after()
     _, answer = make_conversation("aaa")
     with get_db() as session:
-        session.add(AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="resolved"))
+        issue = AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="resolved")
+        session.add(issue)
+        session.flush()
+        earlier = finding("old", 0, severity="MINEUR")
+        session.add(
+            AuditFinding(
+                **earlier,
+                run_id=session.scalar(select(AuditRun.id)),
+                verification="unverified",
+                origin="audit",
+                status="resolved",
+                issue_id=issue.id,
+            )
+        )
     Models(mocker, found=[finding("aaa", answer, severity="MINEUR", issue="S3")])
 
     audit_run.nightly(POLICY)
 
     with get_db() as session:
         assert session.scalar(select(AuditIssue.status)) == "to_triage"
-        assert session.scalar(select(AuditFinding.status)) == "to_triage"
+        assert session.scalars(select(AuditFinding.status)).all() == ["to_triage", "to_triage"]
 
 
 @pytest.mark.parametrize(

@@ -366,12 +366,14 @@ def status_in(issue_status: str | None, severity: str) -> str:
 
 
 def reopen(session, issue_ids: set[int]) -> None:
-    """A resolved issue that gets a new finding is back to triage: that is a regression."""
-    session.execute(
+    """A resolved issue that gets a new finding is back to triage with all its findings: that is a regression."""
+    reopened = session.scalars(
         update(AuditIssue)
         .where(AuditIssue.id.in_(issue_ids), AuditIssue.status == "resolved")
         .values(status="to_triage")
-    )
+        .returning(AuditIssue.id)
+    ).all()
+    session.execute(update(AuditFinding).where(AuditFinding.issue_id.in_(reopened)).values(status="to_triage"))
 
 
 def settle_batch(run_id: int, batch_id: str, **changes) -> None:
