@@ -7,7 +7,7 @@ import httpx
 from redis.exceptions import RedisError
 
 from lib import slack
-from web import config, users
+from web import config
 from web.db import get_db
 from web.models import User
 from web.redis_conn import get_redis
@@ -40,7 +40,6 @@ def send(conv, asker: str) -> bool:
         if not owner_id:
             logger.info("Demande d'accès à la conversation %s non envoyée : propriétaire inconnue de Slack", conv.id)
             return False
-        users.seen(conv.user_id, slack_id=owner_id)
         return bool(slack.post_message(token, owner_id, text))
     except (httpx.HTTPError, ValueError) as error:
         logger.warning("Demande d'accès à la conversation %s non envoyée : %s", conv.id, error)
