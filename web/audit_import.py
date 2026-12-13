@@ -20,9 +20,17 @@ def moment(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def flagged(session, entries: list[dict], flag: str) -> set[str]:
+    """The criteria that carry the flag in a file or already in the table: an import never takes a flag off."""
+    stored = session.scalars(select(AuditCriterion.code).where(getattr(AuditCriterion, flag)))
+    return {c["code"] for c in entries if c.get(flag)} | set(stored)
+
+
 def import_criteria(session, folder: Path) -> int:
     """The shared grid, then the local criteria that amend it."""
-    criteria = {c["code"]: c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])}
+    entries = [c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])]
+    personal = flagged(session, entries, "personal_data")
+    criteria = {c["code"]: c for c in entries}
     for criterion in map(Criterion.model_validate, criteria.values()):
         session.merge(
             AuditCriterion(
@@ -33,7 +41,7 @@ def import_criteria(session, folder: Path) -> int:
                 message_types=criterion.on,
                 pattern=criterion.pattern,
                 status=CRITERION_STATUS[criterion.status],
-                personal_data=criterion.personal_data,
+                personal_data=criterion.code in personal,
                 added_at=criterion.added_at,
                 added_by=criterion.added_by,
             )
