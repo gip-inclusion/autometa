@@ -51,14 +51,6 @@ def log_user(request: Request) -> str | None:
     return request.headers.get("X-Forwarded-User")
 
 
-def require_user(request: Request) -> None:
-    """La porte de toutes les routes de l'application : fermée en mode app, sauf route marquée `public`."""
-    if config.AUTH_MODE != "app" or getattr(request.scope.get("endpoint"), "public", False):
-        return
-    if not signed_in(request.session):
-        raise LoginRequired
-
-
 def refuse(request: Request, exc: LoginRequired) -> Response:
     """Une page demandée par un navigateur part vers la connexion ; tout le reste reçoit un 401."""
     if request.method == "GET" and "text/html" in request.headers.get("accept", ""):

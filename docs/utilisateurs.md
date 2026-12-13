@@ -48,13 +48,12 @@ Chaque conversation porte un réglage, `conversations.access` :
 | `open` | tout le monde | tout le monde |
 | `restricted` | sa propriétaire, les admins | sa propriétaire |
 
-La règle vit dans `web/access.py`, sous deux formes qui disent la même chose : des fonctions sur une conversation
-en main, et un filtre SQL pour les listes. Les gestes d'écriture y passent, depuis le site comme depuis Slack ;
-valider et abandonner une édition de fiche n'ont pas encore de contrôle. À un geste d'écriture, une conversation
-qu'on ne peut pas lire répond comme une conversation qui n'existe pas.
+La règle vit dans `web/access.py` (voir « Qui peut faire quoi » plus bas). Les gestes d'écriture y passent,
+depuis le site comme depuis Slack, et la lecture d'une conversation aussi : sa page, son flux, ses pièces jointes,
+sa copie. Les listes et les recherches ne la suivent pas encore.
 
 Sa propriétaire ouvre une conversation, ou en réserve à nouveau l'écriture, depuis le menu de la conversation.
-`restricted` existe dans la règle, mais la page ne la propose pas : les lectures ne la suivent pas encore.
+`restricted` existe dans la règle, mais la page ne la propose pas : les listes ne la suivent pas encore.
 
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
 conversation d'un autre.
@@ -65,3 +64,28 @@ rouvrir.
 
 Dans une conversation ouverte, un message écrit pendant le tour d'une autre personne attend la fin de ce tour, puis
 revient dans la barre de saisie de son auteur, qui le renvoie.
+
+## Qui peut faire quoi
+
+Tout se lit dans `web/access.py` : une table `RULES` dont chaque ligne associe un geste sur une chose à qui peut le
+faire.
+
+| Qui | Sens |
+|---|---|
+| `everyone` | sans session : les seules pages de connexion |
+| `signed_in` | toute personne connectée |
+| une condition (`can_write`, `owner_or_admin`, `admin`…) | la personne, et pour certaines l'objet |
+
+- **Chaque route nomme une ligne**, sur sa propre ligne de déclaration : `dependencies=[can("write", "conversation")]`
+  (`web/can.py`). La règle est jugée avant le code de la route.
+- **Une route qui ne nomme aucune ligne ne répond à personne**, et `tests/test_login.py` échoue ; une ligne que
+  plus aucune route ne nomme le fait échouer aussi.
+- **Un refus est un 403** qui dit « vous n'avez pas accès », sans dire à qui est l'objet. Une chose qui n'existe pas
+  reste « introuvable » : c'est la route qui le dit.
+- **`signed_in` sur un geste qui écrit ou supprime est une dette visible** : supprimer un rapport, lancer une
+  tâche planifiée, publier un tableau de bord sont ouverts à toute personne connectée. Changer une ligne de la
+  table suffit à les resserrer.
+- Le magasin et Slack, qui jugent hors de toute requête, appellent les mêmes fonctions (`access.can_write`…).
+- Les listes filtrent au lieu de refuser : `access.readable_by` est la forme SQL de `can_read`, qu'aucune liste
+  n'applique encore.
+
