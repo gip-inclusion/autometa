@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 from starlette.testclient import TestClient
 
-from tests.signed_in import signed_in_as
+from tests.identity import signed_in_as
 from tests.test_login import MEMBER, sign_in
 from web.database import store
 from web.db import get_db

@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse, Response
 from joserfc.errors import JoseError
 
 from web import config, identity, users
+from web.can import can
 from web.deps import templates
 from web.helpers import sanitize_for_log
 
@@ -57,7 +58,7 @@ def unreachable(request: Request) -> Response:
     )
 
 
-@router.get("/login")
+@router.get("/login", dependencies=[can("enter", "site")])
 @identity.public
 async def login(request: Request, wanted: str = Query("/", alias="next")):
     # Why: seule une adresse de ce site est suivie au retour ; « //hôte », « /\hôte » ou un caractère
@@ -71,7 +72,7 @@ async def login(request: Request, wanted: str = Query("/", alias="next")):
         return unreachable(request)
 
 
-@router.get("/oauth2/callback")
+@router.get("/oauth2/callback", dependencies=[can("enter", "site")])
 @identity.public
 async def callback(request: Request):
     wanted = request.session.pop("next", "/")
@@ -114,14 +115,14 @@ async def callback(request: Request):
     return RedirectResponse(wanted, status_code=303)
 
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[can("enter", "site")])
 @identity.public
 def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/logout", status_code=303)
 
 
-@router.get("/logout")
+@router.get("/logout", dependencies=[can("enter", "site")])
 @identity.public
 def logged_out(request: Request):
     return message(

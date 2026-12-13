@@ -15,8 +15,8 @@ from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 from tests.conftest import IDP_ACCOUNTS, IDP_CLIENT_ID, IDP_PASSWORD, IDP_REDIRECT
-from tests.signed_in import session_cookie, signed_in_as
-from web import config, identity
+from tests.identity import session_cookie, signed_in_as
+from web import access, can, config, identity
 from web.app import app
 from web.routes import login
 
@@ -69,14 +69,34 @@ def gated_routes() -> list[tuple[str, str]]:
     )
 
 
-def test_every_route_is_behind_the_gate_and_only_the_login_routes_are_public():
+def test_every_route_names_one_rule_and_only_the_login_routes_are_open_to_everyone():
     routes = [route for route in app.routes if isinstance(route, APIRoute)]
     mounts = [route for route in app.routes if isinstance(route, Mount)]
+    open_to_everyone = {
+        (method, route.path)
+        for route in routes
+        for method in route.methods
+        if access.RULES[can.declared(route)[0]] is access.everyone
+    }
 
     assert {type(route) for route in app.routes} == {APIRoute, Mount}
-    assert all(any(d.call is identity.require_user for d in route.dependant.dependencies) for route in routes)
-    assert {(m, r.path) for r in routes for m in r.methods if getattr(r.endpoint, "public", False)} == PUBLIC
+    assert [route.path for route in routes if len(can.declared(route)) != 1] == []
+    assert open_to_everyone == PUBLIC
     assert all(isinstance(mount.app, identity.SessionOnly) for mount in mounts)
+
+
+def test_every_line_of_the_table_is_named_by_a_route():
+    named = {pair for route in app.routes if isinstance(route, APIRoute) for pair in can.declared(route)}
+
+    assert set(access.RULES) - named == set()
+
+
+def test_a_route_that_names_no_rule_answers_nobody(mocker, client):
+    mocker.patch("web.can.declared", return_value=[])
+
+    response = client.get(STATUS, headers=signed_in_as(MEMBER))
+
+    assert response.status_code == 403
 
 
 @pytest.mark.parametrize(("method", "path"), gated_routes())

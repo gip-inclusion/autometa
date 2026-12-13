@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from lib.tool_taxonomy import classify_tool
+from web.can import can
 
-from . import access
 from .agents import get_agent
 from .database import store
 from .deps import get_current_user
@@ -163,15 +163,12 @@ def _yield_summary_table(
     return lines
 
 
-@router.get("/benchmark/{conv_id}")
+@router.get("/benchmark/{conv_id}", dependencies=[can("review", "conversation")])
 async def benchmark_conversation(
     conv_id: str,
     runs: int = Query(default=3, ge=1, le=10),
     user_email: str = Depends(get_current_user),
 ):
-    if not access.is_admin(user_email):
-        return PlainTextResponse("Admin only", status_code=403)
-
     conv = store.get_conversation(conv_id, include_messages=True)
     if not conv:
         return PlainTextResponse(f"Conversation {conv_id} not found", status_code=404)

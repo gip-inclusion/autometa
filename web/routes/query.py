@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 
 from lib import attio, brevo
 from lib.query import CallerType, execute_query
+from web.can import can
 from web.config import CORS_ALLOWED_ORIGINS
 
 router = APIRouter(prefix="/api")
@@ -72,7 +73,7 @@ def coerce_timeout(value) -> int:
 # - we should check that caller & tiemout are actually used.
 # - manual handling of every possible exception : we should RAISE.
 # In general the function makes me nervous.
-@router.api_route("/query", methods=["POST", "OPTIONS"])
+@router.api_route("/query", methods=["POST", "OPTIONS"], dependencies=[can("run", "query")])
 async def query(request: Request):
     """
     Execute a query against Metabase or Matomo.

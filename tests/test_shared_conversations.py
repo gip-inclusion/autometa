@@ -10,6 +10,8 @@ When accessing a shared conversation:
 
 import pytest
 
+from web.can import REFUSED
+
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
@@ -129,8 +131,7 @@ def test_shared_api_guest_cannot_send_message(app, guest_client, conversation):
         },
     )
     assert response.status_code == 403
-    data = response.json()
-    assert "appartient" in data["error"]  # French error message
+    assert response.json() == {"error": REFUSED}
 
 
 def test_shared_api_owner_can_send_message(app, owner_client, conversation):

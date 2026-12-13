@@ -102,6 +102,6 @@ serveur lancé sous le même `SESSION_SECONDS`).
 
 ## Dans les tests
 
-Un seul point d'entrée pour « connecté en tant que » : `tests.signed_in.signed_in_as(adresse)` rend
+Un seul point d'entrée pour « connecté en tant que » : `tests.identity.signed_in_as(adresse)` rend
 les en-têtes d'une requête faite par cette personne, dans le mode en cours. Un test n'écrit ni
 l'en-tête du proxy ni le cookie de session à la main.

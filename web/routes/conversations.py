@@ -15,6 +15,7 @@ from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
 from web import access, config, conversation_actions, conversation_html, llm
 from web.alerts import notify_alert_channel
+from web.can import can
 from web.concurrency import run_in_thread
 from web.conversation_embeddings.query_embedding import embed_query, is_embedding_model_ready
 from web.database import page_entries, store
@@ -40,15 +41,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/conversations")
 
 TURN_RUNNING = {"error": "Une réponse est déjà en cours dans cette conversation.", "code": "conversation_running"}
-
-
-def refusal(conv, user_email: str, write: bool = True) -> JSONResponse | None:
-    """Ce qu'on répond à qui ne peut pas faire ce geste : une conversation illisible est une conversation introuvable."""
-    if not conv or not access.can_read(conv, user_email):
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if write and not access.can_write(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-    return None
 
 
 def generate_conversation_title(user_message: str, conv_id: str) -> None:
@@ -94,7 +86,7 @@ def generate_conversation_tags(user_message: str, conv_id: str) -> None:
     threading.Thread(target=_generate, daemon=True).start()
 
 
-@router.post("")
+@router.post("", dependencies=[can("create", "conversation")])
 def create_conversation(user_email: str = Depends(get_current_user)):
     conv = store.create_conversation(user_id=user_email)
     return {
@@ -107,7 +99,7 @@ def create_conversation(user_email: str = Depends(get_current_user)):
     }
 
 
-@router.get("")
+@router.get("", dependencies=[can("list", "conversation")])
 def list_conversations(user_email: str = Depends(get_current_user), limit: int = 20):
     convs = store.list_conversations(limit=limit, user_id=user_email)
     return {
@@ -125,24 +117,21 @@ def list_conversations(user_email: str = Depends(get_current_user), limit: int =
     }
 
 
-@router.get("/running")
+@router.get("/running", dependencies=[can("list", "conversation")])
 def get_running(user_email: str = Depends(get_current_user)):
     return {"running": store.get_running_conversation_ids(user_id=user_email)}
 
 
-@router.get("/{conv_id}/dashboards")
+@router.get("/{conv_id}/dashboards", dependencies=[can("write", "conversation")])
 def conversation_dashboards(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     return {"drifted": drifted_dashboards_for_conversation(conv_id)}
 
 
-@router.get("/flagged")
+@router.get("/flagged", dependencies=[can("review", "conversation")])
 def list_flagged(user_email: str = Depends(get_current_user)):
-    if not access.is_admin(user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     convs = store.list_flagged_conversations()
     # Why: `user_id` is a legacy alias for `flagged_by` kept for the deployed
     # /interactive/conversations-echecs/ dashboard. Drop after that consumer
@@ -175,7 +164,7 @@ def _render_flag_button(request: Request, conv_id: str, user_email: str):
     )
 
 
-@router.post("/{conv_id}/flag")
+@router.post("/{conv_id}/flag", dependencies=[can("flag", "conversation")])
 def flag_conversation(
     conv_id: str,
     request: Request,
@@ -207,18 +196,16 @@ def _format_flag_notification(conv_id: str, title: str | None, user_email: str, 
     return message
 
 
-@router.delete("/{conv_id}/flag")
+@router.delete("/{conv_id}/flag", dependencies=[can("unflag", "conversation")])
 def delete_flag(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
     if conv is None:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if conv.flag_user_id is not None and not access.is_admin(user_email) and conv.flag_user_id != user_email:
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
     store.unflag_conversation(conv_id)
     return _render_flag_button(request, conv_id, user_email)
 
 
-@router.get("/{conv_id}")
+@router.get("/{conv_id}", dependencies=[can("read", "conversation")])
 def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Get a conversation with all messages.
 
@@ -244,7 +231,7 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     }
 
 
-@router.get("/{conv_id}/messages/{message_id}/value")
+@router.get("/{conv_id}/messages/{message_id}/value", dependencies=[can("read", "conversation")])
 def message_value(
     conv_id: str,
     message_id: int,
@@ -260,7 +247,7 @@ def message_value(
     return {"text": text}
 
 
-@router.get("/{conv_id}/similar")
+@router.get("/{conv_id}/similar", dependencies=[can("read", "conversation")])
 def similar_conversations(conv_id: str, user_email: str = Depends(get_current_user)):
     """Return similar conversations ordered by proximity to the first user message."""
     conv = store.get_conversation(conv_id)
@@ -281,24 +268,19 @@ def similar_conversations(conv_id: str, user_email: str = Depends(get_current_us
     return {"conversations": [{"id": cid, "title": conversations[cid].title} for cid in ids if cid in conversations]}
 
 
-@router.delete("/{conv_id}")
+@router.delete("/{conv_id}", dependencies=[can("delete", "conversation")])
 def delete_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id)
-    if refused := refusal(conv, user_email, write=False):
-        return refused
-    if not access.is_admin(user_email) and not access.is_owner(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     if store.delete_conversation(conv_id):
         return Response(status_code=200)
     return JSONResponse({"error": "Failed to delete"}, status_code=500)
 
 
-@router.post("/{conv_id}/pin")
+@router.post("/{conv_id}/pin", dependencies=[can("pin", "home")])
 async def pin_conversation(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    if not access.is_admin(user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     conv = store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
@@ -312,21 +294,18 @@ async def pin_conversation(conv_id: str, request: Request, user_email: str = Dep
     return JSONResponse({"error": "Failed to pin"}, status_code=500)
 
 
-@router.delete("/{conv_id}/pin")
+@router.delete("/{conv_id}/pin", dependencies=[can("pin", "home")])
 def unpin_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
-    if not access.is_admin(user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     if store.unpin_conversation(conv_id):
         return {"ok": True}
     return JSONResponse({"error": "Failed to unpin"}, status_code=500)
 
 
-@router.patch("/{conv_id}")
+@router.patch("/{conv_id}", dependencies=[can("write", "conversation")])
 async def update_conversation(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     data = await request.json()
     if not data:
@@ -340,14 +319,12 @@ async def update_conversation(conv_id: str, request: Request, user_email: str = 
     return JSONResponse({"error": "No valid fields to update"}, status_code=400)
 
 
-@router.put("/{conv_id}/access")
+@router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
 async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Sa propriétaire règle qui écrit dans la conversation : elle seule (« shared ») ou tout le monde (« open »)."""
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email, write=False):
-        return refused
-    if not access.is_owner(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     level = (await request.json()).get("access")
     # Why: « restricted » existe dans la règle, mais tant que les lectures ne la suivent pas la page ne la propose pas.
     if level not in (access.SHARED, access.OPEN):
@@ -358,11 +335,11 @@ async def set_conversation_access(conv_id: str, request: Request, user_email: st
     return {"access": level}
 
 
-@router.post("/{conv_id}/generate-title")
+@router.post("/{conv_id}/generate-title", dependencies=[can("write", "conversation")])
 def generate_title(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id)
-    if refused := refusal(conv, user_email):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     user_messages = []
     last_assistant_msg = None
@@ -401,7 +378,7 @@ def generate_title(conv_id: str, user_email: str = Depends(get_current_user)):
         return JSONResponse({"error": "Failed to generate title"}, status_code=500)
 
 
-@router.post("/{conv_id}/fork")
+@router.post("/{conv_id}/fork", dependencies=[can("copy", "conversation")])
 def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Fork (deep copy) a conversation.
 
@@ -429,22 +406,15 @@ def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user))
     }
 
 
-@router.post("/{conv_id}/messages")
+@router.post("/{conv_id}/messages", dependencies=[can("write", "conversation")])
 async def send_message(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Send a message to start agent processing.
 
     Whoever can write in the conversation sends messages; for the others it is read-only.
     """
     conv = store.get_conversation(conv_id)
-    if not conv or not access.can_read(conv, user_email):
+    if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if not access.can_write(conv, user_email):
-        return JSONResponse(
-            {
-                "error": "Cette conversation appartient à un autre utilisateur. Vous pouvez la consulter mais pas y ajouter de messages."
-            },
-            status_code=403,
-        )
 
     data = await request.json()
     if not data or "content" not in data:
@@ -555,12 +525,9 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     }
 
 
-@router.post("/{conv_id}/relaunch")
+@router.post("/{conv_id}/relaunch", dependencies=[can("relaunch", "conversation")])
 async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Admin-only: relaunch a stuck conversation by re-sending the last user message."""
-    if not access.is_admin(user_email):
-        return JSONResponse({"error": "Admin only"}, status_code=403)
-
     conv = store.get_conversation(conv_id)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
@@ -601,7 +568,7 @@ def waiting_bubbles(waiting: list[dict]) -> list[dict]:
     return [{**entry, "html": conversation_html.user_html(entry["content"])} for entry in waiting]
 
 
-@router.get("/{conv_id}/stream")
+@router.get("/{conv_id}/stream", dependencies=[can("read", "conversation")])
 async def stream_conversation(
     conv_id: str,
     after: int = Query(default=0),
@@ -716,14 +683,11 @@ async def stream_conversation(
     )
 
 
-@router.post("/{conv_id}/cancel")
+@router.post("/{conv_id}/cancel", dependencies=[can("write", "conversation")])
 async def cancel_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv or not access.can_read(conv, user_email):
+    if not conv:
         return {"status": "not_running"}
-    # Why: permission before the running check, so those who cannot write can't probe running state.
-    if not access.can_write(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
     if not conv.needs_response:
         return {"status": "not_running"}
 
@@ -732,12 +696,12 @@ async def cancel_conversation(conv_id: str, user_email: str = Depends(get_curren
     return {"status": "cancelled", "returned": returned}
 
 
-@router.delete("/{conv_id}/queue/{entry_id}")
+@router.delete("/{conv_id}/queue/{entry_id}", dependencies=[can("read", "conversation")])
 async def take_queued_message(conv_id: str, entry_id: str, user_email: str = Depends(get_current_user)):
     """Retire de la file un message de cette personne et rend son texte, pour la barre de saisie."""
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email, write=False):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     content = store.take_queued(conv_id, entry_id, user_email)
     if content is None:
         return JSONResponse({"error": "Ce message est déjà parti.", "code": "already_sent"}, status_code=409)
@@ -745,26 +709,26 @@ async def take_queued_message(conv_id: str, entry_id: str, user_email: str = Dep
     return {"content": content}
 
 
-@router.post("/{conv_id}/queue/returned/ack")
+@router.post("/{conv_id}/queue/returned/ack", dependencies=[can("read", "conversation")])
 async def ack_returned_messages(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Oublie les messages rendus demandés et donne ceux qui restaient, pour la barre de saisie de cet onglet seul."""
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email, write=False):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     return {"returned": store.ack_returned(conv_id, (await request.json()).get("ids", []), user_email)}
 
 
-@router.get("/{conv_id}/tags")
+@router.get("/{conv_id}/tags", dependencies=[can("read", "conversation")])
 def get_conversation_tags(conv_id: str):
     tags = store.get_conversation_tags(conv_id)
     return {"tags": [{"name": t.name, "type": t.type, "label": t.label} for t in tags]}
 
 
-@router.put("/{conv_id}/tags")
+@router.put("/{conv_id}/tags", dependencies=[can("write", "conversation")])
 async def set_conversation_tags(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     data = await request.json()
     if not data or "tags" not in data:
@@ -779,7 +743,7 @@ async def set_conversation_tags(conv_id: str, request: Request, user_email: str 
     return {"tags": [{"name": t.name, "type": t.type, "label": t.label} for t in tags]}
 
 
-@router.post("/{conv_id}/files")
+@router.post("/{conv_id}/files", dependencies=[can("write", "conversation")])
 async def upload_file_endpoint(conv_id: str, file: UploadFile, user_email: str = Depends(get_current_user)):
     """Upload a file to a conversation.
 
@@ -787,8 +751,8 @@ async def upload_file_endpoint(conv_id: str, file: UploadFile, user_email: str =
     Returns file metadata and optional text content for small text files.
     """
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     # Check conversation type
     if conv.conv_type == "report":
@@ -828,7 +792,7 @@ async def upload_file_endpoint(conv_id: str, file: UploadFile, user_email: str =
         return JSONResponse({"error": "Upload failed"}, status_code=500)
 
 
-@router.get("/{conv_id}/files")
+@router.get("/{conv_id}/files", dependencies=[can("read", "conversation")])
 def list_files(conv_id: str):
     conv = store.get_conversation(conv_id, include_messages=False)
     if not conv:
@@ -838,7 +802,7 @@ def list_files(conv_id: str):
     return {"files": [f.to_dict() for f in files]}
 
 
-@router.get("/{conv_id}/files/{file_id}")
+@router.get("/{conv_id}/files/{file_id}", dependencies=[can("read", "conversation")])
 def get_file(conv_id: str, file_id: int):
     uploaded_file = store.get_uploaded_file(file_id)
     if not uploaded_file:
@@ -850,7 +814,7 @@ def get_file(conv_id: str, file_id: int):
     return {"file": uploaded_file.to_dict()}
 
 
-@router.get("/{conv_id}/files/{file_id}/content")
+@router.get("/{conv_id}/files/{file_id}/content", dependencies=[can("read", "conversation")])
 def get_file_content_endpoint(conv_id: str, file_id: int):
     uploaded_file = store.get_uploaded_file(file_id)
     if not uploaded_file:
@@ -870,7 +834,7 @@ def get_file_content_endpoint(conv_id: str, file_id: int):
     )
 
 
-@router.post("/{conv_id}/files/{file_id}/copy")
+@router.post("/{conv_id}/files/{file_id}/copy", dependencies=[can("write", "conversation")])
 async def copy_file(conv_id: str, file_id: int, request: Request, user_email: str = Depends(get_current_user)):
     """Create a writable copy of an uploaded file for modification.
 
@@ -878,8 +842,8 @@ async def copy_file(conv_id: str, file_id: int, request: Request, user_email: st
     The original remains read-only.
     """
     conv = store.get_conversation(conv_id, include_messages=False)
-    if refused := refusal(conv, user_email):
-        return refused
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     uploaded_file = store.get_uploaded_file(file_id)
     if not uploaded_file:

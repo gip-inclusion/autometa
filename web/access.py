@@ -1,4 +1,6 @@
-"""Qui lit et qui écrit une conversation : la règle, sur une conversation en main ou en filtre SQL."""
+"""Qui peut faire quoi : la table « geste, chose → qui », lue par les routes ; ses règles servent aussi au magasin et à Slack."""
+
+from collections.abc import Callable
 
 from sqlalchemy import ColumnElement, func, or_, true
 
@@ -29,3 +31,74 @@ def readable_by(email: str | None) -> ColumnElement[bool]:
     if is_admin(email):
         return true()
     return or_(Conversation.access != RESTRICTED, func.lower(Conversation.user_id) == (email or "").lower())
+
+
+def everyone(item, email: str | None) -> bool:
+    """Sans session : les seules pages de connexion."""
+    return True
+
+
+def signed_in(item, email: str | None) -> bool:
+    """Toute personne connectée, sans autre condition."""
+    return bool(email)
+
+
+def admin(item, email: str | None) -> bool:
+    return is_admin(email)
+
+
+def owner_or_admin(conv, email: str | None) -> bool:
+    return is_owner(conv, email) or is_admin(email)
+
+
+def flagger_or_admin(conv, email: str | None) -> bool:
+    """Qui retire un signalement : la personne qui l'a posé, ou un admin."""
+    return conv.flag_user_id is None or conv.flag_user_id == email or is_admin(email)
+
+
+def agent_owner_or_admin(delivery, email: str | None) -> bool:
+    """Qui décide d'un envoi d'agent : le propriétaire de l'agent, ou un admin."""
+    return delivery.owner_email == email or is_admin(email)
+
+
+# Les règles qui ne regardent que la personne : aucun objet n'est lu pour elles.
+ABOUT_THE_PERSON = (everyone, signed_in, admin)
+
+# Chaque route nomme une ligne de cette table (web/can.py) ; une route qui n'en nomme aucune ne répond à personne.
+# `signed_in` sur un geste qui écrit ou supprime est une dette visible : aucune règle n'y distingue les personnes.
+RULES: dict[tuple[str, str], Callable[..., bool]] = {
+    ("enter", "site"): everyone,
+    ("use", "site"): signed_in,
+    ("list", "conversation"): signed_in,
+    ("create", "conversation"): signed_in,
+    ("read", "conversation"): can_read,
+    ("copy", "conversation"): can_read,
+    ("write", "conversation"): can_write,
+    ("share", "conversation"): is_owner,
+    ("delete", "conversation"): owner_or_admin,
+    ("flag", "conversation"): signed_in,
+    ("unflag", "conversation"): flagger_or_admin,
+    ("review", "conversation"): admin,
+    ("relaunch", "conversation"): admin,
+    ("pin", "home"): admin,
+    ("write", "favorite"): signed_in,
+    ("read", "report"): signed_in,
+    ("create", "report"): signed_in,
+    ("write", "report"): signed_in,
+    ("delete", "report"): signed_in,
+    ("read", "dashboard"): signed_in,
+    ("write", "dashboard"): signed_in,
+    ("publish", "dashboard"): signed_in,
+    ("read", "knowledge"): signed_in,
+    ("read", "cron"): signed_in,
+    ("write", "cron"): signed_in,
+    ("run", "cron"): signed_in,
+    ("read", "job"): signed_in,
+    ("write", "job"): signed_in,
+    ("run", "job"): signed_in,
+    ("read", "agent"): signed_in,
+    ("decide", "delivery"): agent_owner_or_admin,
+    ("read", "source"): signed_in,
+    ("read", "tag_manager"): signed_in,
+    ("run", "query"): signed_in,
+}

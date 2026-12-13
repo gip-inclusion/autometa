@@ -12,6 +12,7 @@ from lib.dashboards import DashboardNotFound, update_dashboard
 from lib.taxonomy import FACETS_BY_NAME, apply_toggle, load_vocabulary, normalize_tag_name, ordered_facets
 from lib.variants import list_variants
 from web import access, s3
+from web.can import can
 from web.concurrency import run_in_thread
 from web.cron import DASHBOARD_BATCH, cadence, get_last_runs, next_cron_run
 from web.database import store
@@ -100,7 +101,7 @@ def build_published_groups() -> list[dict]:
     return list(groups.values())
 
 
-@router.get("/dashboards")
+@router.get("/dashboards", dependencies=[can("read", "dashboard")])
 def dashboards_page(
     request: Request,
     user_email: str = Depends(get_current_user),
@@ -204,19 +205,19 @@ def variants_with_links(slug: str, dashboard_publications: list[dict]) -> list[d
     ]
 
 
-@router.get("/dashboards/{slug}")
+@router.get("/dashboards/{slug}", dependencies=[can("read", "dashboard")])
 def dashboard_redirect(slug: Slug, user_email: str = Depends(get_current_user)):
     return RedirectResponse(f"/dashboards/{slug}/edit", status_code=301)
 
 
-@router.get("/api/dashboards/{slug}/variants")
+@router.get("/api/dashboards/{slug}/variants", dependencies=[can("read", "dashboard")])
 def dashboard_variants(slug: Slug, user_email: str = Depends(get_current_user)):
     if store.get_dashboard(slug) is None:
         return JSONResponse({"error": "Dashboard not found"}, status_code=404)
     return {"slug": slug, "variants": variants_with_links(slug, list_publications(slug))}
 
 
-@router.get("/dashboards/{slug}/edit")
+@router.get("/dashboards/{slug}/edit", dependencies=[can("read", "dashboard")])
 def dashboard_detail(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     dashboard = store.get_dashboard(slug)
     if dashboard is None:
@@ -277,7 +278,7 @@ def dashboard_detail(slug: Slug, request: Request, user_email: str = Depends(get
     )
 
 
-@router.post("/api/dashboards/{slug}/archive")
+@router.post("/api/dashboards/{slug}/archive", dependencies=[can("write", "dashboard")])
 async def toggle_archive(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     body = await request.body()
     payload = (await request.json()) if body else {}
@@ -292,7 +293,7 @@ async def toggle_archive(slug: Slug, request: Request, user_email: str = Depends
     return {"slug": slug, "is_archived": archived}
 
 
-@router.post("/api/dashboards/{slug}/api-access")
+@router.post("/api/dashboards/{slug}/api-access", dependencies=[can("write", "dashboard")])
 async def toggle_api_access(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     body = await request.body()
     payload = (await request.json()) if body else {}
@@ -334,7 +335,7 @@ def tag_editor_context(slug: str, dashboard_tags: list[str]) -> dict:
     return {"slug": slug, "tag_groups": groups, "dashboard_tags": dashboard_tags}
 
 
-@router.post("/api/dashboards/{slug}/tags")
+@router.post("/api/dashboards/{slug}/tags", dependencies=[can("write", "dashboard")])
 async def toggle_dashboard_tag(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     form = await request.form()
     name = (form.get("tag") or "").strip()
@@ -359,7 +360,7 @@ async def toggle_dashboard_tag(slug: Slug, request: Request, user_email: str = D
     return templates.TemplateResponse(request, "_dashboard_tags_oob.html", tag_editor_context(slug, target))
 
 
-@router.post("/api/dashboards/{slug}/tags/new")
+@router.post("/api/dashboards/{slug}/tags/new", dependencies=[can("write", "dashboard")])
 async def create_dashboard_tag(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     form = await request.form()
     facet = (form.get("facet") or "").strip()
@@ -395,7 +396,7 @@ async def create_dashboard_tag(slug: Slug, request: Request, user_email: str = D
     )
 
 
-@router.post("/api/dashboards/{slug}/rename")
+@router.post("/api/dashboards/{slug}/rename", dependencies=[can("write", "dashboard")])
 async def rename_dashboard(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     body = await request.body()
     payload = (await request.json()) if body else {}
@@ -409,7 +410,7 @@ async def rename_dashboard(slug: Slug, request: Request, user_email: str = Depen
     return {"slug": slug, "title": title}
 
 
-@router.post("/api/dashboards/{slug}/schedule")
+@router.post("/api/dashboards/{slug}/schedule", dependencies=[can("write", "dashboard")])
 async def update_dashboard_schedule(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     body = await request.body()
     payload = (await request.json()) if body else {}
@@ -434,7 +435,7 @@ async def update_dashboard_schedule(slug: Slug, request: Request, user_email: st
     return {"ok": True, "slug": slug}
 
 
-@router.post("/api/dashboards/{slug}/publish")
+@router.post("/api/dashboards/{slug}/publish", dependencies=[can("publish", "dashboard")])
 async def publish_dashboard(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     body = await request.body()
     payload = (await request.json()) if body else {}
@@ -451,21 +452,21 @@ async def publish_dashboard(slug: Slug, request: Request, user_email: str = Depe
         return JSONResponse(body, status_code=409)
 
 
-@router.post("/api/publications/{publication_id}/unpublish")
+@router.post("/api/publications/{publication_id}/unpublish", dependencies=[can("publish", "dashboard")])
 async def unpublish_publication(publication_id: PublicationId, user_email: str = Depends(get_current_user)):
     if not await run_in_thread(unpublish, publication_id):
         return JSONResponse({"error": "Not found"}, status_code=404)
     return {"ok": True}
 
 
-@router.post("/api/publications/{publication_id}/refresh-pause")
+@router.post("/api/publications/{publication_id}/refresh-pause", dependencies=[can("publish", "dashboard")])
 async def pause_publication_refresh(publication_id: PublicationId, user_email: str = Depends(get_current_user)):
     if pause_refresh(publication_id) or _publication_exists(publication_id):
         return {"ok": True, "paused": True}
     return JSONResponse({"error": "Not found"}, status_code=404)
 
 
-@router.post("/api/publications/{publication_id}/refresh-resume")
+@router.post("/api/publications/{publication_id}/refresh-resume", dependencies=[can("publish", "dashboard")])
 async def resume_publication_refresh(publication_id: PublicationId, user_email: str = Depends(get_current_user)):
     if resume_refresh(publication_id) or _publication_exists(publication_id):
         return {"ok": True, "paused": False}

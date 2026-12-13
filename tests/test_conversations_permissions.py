@@ -4,6 +4,7 @@ import pytest
 
 from tests.identity import signed_in
 from web import access
+from web.can import REFUSED
 from web.database import store
 from web.helpers import new_conv_id
 
@@ -12,6 +13,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 OWNER, OTHER, ADMIN = "alice@example.com", "bob@example.com", "boss@example.com"
 API = "/api/conversations/{}"
 
+KNOWLEDGE = "/api/knowledge/conversations/{}"
 WRITES = [
     pytest.param("GET", API + "/dashboards", {}, "exploration", id="tableaux de bord modifiés"),
     pytest.param("PATCH", API, {"json": {"title": "pirate"}}, "exploration", id="titre"),
@@ -24,6 +26,8 @@ WRITES = [
     pytest.param("PUT", API + "/tags", {"json": {"tags": []}}, "exploration", id="tags"),
     pytest.param("POST", API + "/files", {"files": {"file": ("a.txt", b"x")}}, "exploration", id="joindre un fichier"),
     pytest.param("POST", API + "/files/0/copy", {}, "exploration", id="copier un fichier"),
+    pytest.param("POST", KNOWLEDGE + "/abandon", {}, "knowledge", id="abandonner une édition de fiche"),
+    pytest.param("POST", KNOWLEDGE + "/commit", {}, "knowledge", id="valider une édition de fiche"),
 ]
 AUTHOR_ONLY = [
     pytest.param("DELETE", API + "/queue/0", {}, id="reprendre un message en attente"),
@@ -64,24 +68,21 @@ def untouched(conv_id: str) -> bool:
 
 
 @pytest.mark.parametrize("method, path, kwargs, conv_type", WRITES)
-def test_whoever_cannot_read_a_conversation_gets_the_answer_of_a_missing_one(client, method, path, kwargs, conv_type):
+def test_whoever_cannot_read_a_conversation_is_told_so_and_changes_nothing(client, method, path, kwargs, conv_type):
     conv = conversation(access.RESTRICTED, conv_type)
 
-    refused = answer(client, method, path, kwargs, conv.id, OTHER)
-
-    assert refused == answer(client, method, path, kwargs, new_conv_id(), OTHER)
+    assert answer(client, method, path, kwargs, conv.id, OTHER) == (403, {"error": REFUSED})
     assert untouched(conv.id)
 
 
 @pytest.mark.parametrize("method, path, kwargs", [*OWNER_ONLY, *AUTHOR_ONLY])
-def test_an_owner_s_gesture_on_an_unreadable_conversation_gets_the_answer_of_a_missing_one(
+def test_an_owner_s_gesture_on_an_unreadable_conversation_is_refused_without_naming_its_owner(
     client, method, path, kwargs
 ):
     conv = conversation(access.RESTRICTED)
 
-    refused = answer(client, method, path, kwargs, conv.id, OTHER)
-
-    assert refused == answer(client, method, path, kwargs, new_conv_id(), OTHER)
+    assert answer(client, method, path, kwargs, conv.id, OTHER) == (403, {"error": REFUSED})
+    assert OWNER not in REFUSED
     assert store.get_conversation(conv.id).access == access.RESTRICTED
 
 
@@ -203,7 +204,7 @@ REPORT = {"title": "Rapport", "content": "contenu"}
 @pytest.mark.parametrize(
     "level, email, status",
     [
-        (access.RESTRICTED, OTHER, 404),
+        (access.RESTRICTED, OTHER, 403),
         (access.SHARED, OTHER, 403),
         (access.SHARED, ADMIN, 403),
         (access.OPEN, OTHER, 201),
@@ -219,14 +220,10 @@ def test_a_report_is_attached_to_a_conversation_only_by_whoever_can_write_in_it(
     assert [m.type for m in store.get_conversation(conv.id).messages] == (["report"] if status == 201 else [])
 
 
-def test_a_report_for_an_unreadable_conversation_gets_the_answer_of_a_missing_one(client):
-    conv = conversation(access.RESTRICTED)
-    asked = [
-        client.post("/api/reports", json=REPORT | {"source_conversation_id": conv_id}, **signed_in(OTHER))
-        for conv_id in (conv.id, new_conv_id())
-    ]
+def test_a_report_for_a_missing_conversation_is_not_found(client):
+    r = client.post("/api/reports", json=REPORT | {"source_conversation_id": new_conv_id()}, **signed_in(OTHER))
 
-    assert (asked[0].status_code, asked[0].json()) == (asked[1].status_code, asked[1].json())
+    assert r.status_code == 404
 
 
 @pytest.mark.parametrize("level", [access.SHARED, access.OPEN])
@@ -239,3 +236,51 @@ def test_an_admin_is_offered_to_relaunch_someone_else_s_stuck_conversation_whate
 
     assert 'id="relaunchBtn"' in page
     assert 'id="chatInput"' not in page
+
+
+READS = [
+    pytest.param("GET", API, id="la conversation"),
+    pytest.param("GET", "/c/{}", id="la page"),
+    pytest.param("GET", API + "/tags", id="les tags"),
+    pytest.param("GET", API + "/files", id="les pièces jointes"),
+    pytest.param("GET", API + "/similar", id="les conversations similaires"),
+    pytest.param("GET", API + "/messages/0/value", id="la valeur d'un appel d'outil"),
+    pytest.param("POST", API + "/fork", id="la copie"),
+]
+
+
+@pytest.mark.parametrize("method, path", READS)
+def test_a_restricted_conversation_is_read_by_its_owner_and_admins_and_refused_to_the_others(client, method, path):
+    conv = conversation(access.RESTRICTED)
+
+    statuses = {
+        email: client.request(method, path.format(conv.id), **signed_in(email)).status_code
+        for email in (OWNER, OTHER, ADMIN)
+    }
+
+    assert statuses[OTHER] == 403
+    assert 403 not in (statuses[OWNER], statuses[ADMIN])
+
+
+def test_a_refused_page_says_so_in_a_browser_without_naming_the_owner(client):
+    conv = conversation(access.RESTRICTED)
+
+    page = client.get(f"/c/{conv.id}", headers=signed_in(OTHER)["headers"] | {"Accept": "text/html"})
+
+    assert page.status_code == 403
+    assert "Accès refusé" in page.text
+    assert OWNER not in page.text
+
+
+@pytest.mark.parametrize("method, path", READS)
+def test_a_conversation_that_does_not_exist_is_never_refused(client, method, path):
+    assert (
+        client.request(method, path.format(new_conv_id()), **signed_in(OTHER), follow_redirects=False).status_code
+        != 403
+    )
+
+
+def test_the_stream_of_a_restricted_conversation_is_refused_to_the_others(client):
+    conv = conversation(access.RESTRICTED)
+
+    assert client.get(f"/api/conversations/{conv.id}/stream", **signed_in(OTHER)).status_code == 403

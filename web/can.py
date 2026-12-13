@@ -1,0 +1,95 @@
+"""Comment une route nomme sa ligne de la table d'accès : `can("write", "conversation")`, jugé avant la route."""
+
+from fastapi import Depends, Request
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+from sqlalchemy import select
+
+from web import access, identity
+from web.database import store
+from web.db import get_db
+from web.deps import templates
+from web.helpers import validate_conv_id
+from web.models import Agent, AgentDelivery, AgentRun
+
+REFUSED = "Vous n'avez pas accès. Demandez-le à une personne qui l'a, ou à un admin."
+
+
+class Refused(Exception):
+    """La personne connectée n'a pas le droit de faire ce geste."""
+
+
+def delivery(delivery_id: str):
+    """Le propriétaire et l'état de l'agent d'un envoi."""
+    if not delivery_id.isdecimal():
+        return None
+    with get_db() as session:
+        return session.execute(
+            select(Agent.owner_email, Agent.status)
+            .join(AgentRun, AgentRun.agent_id == Agent.id)
+            .join(AgentDelivery, AgentDelivery.run_id == AgentRun.id)
+            .where(AgentDelivery.id == int(delivery_id))
+        ).first()
+
+
+def conversation(conv_id: str):
+    # Why: un identifiant mal formé ne désigne rien ; il n'est pas donné à la base.
+    return store.get_conversation(conv_id, include_messages=False) if validate_conv_id(conv_id) else None
+
+
+# Les choses dont la règle regarde l'objet : le paramètre de l'adresse qui le désigne, et comment le lire.
+ITEMS = {"conversation": ("conv_id", conversation), "delivery": ("delivery_id", delivery)}
+
+
+class Can:
+    """Juge une ligne de la table pour la requête ; rend l'objet lu, ou rien quand la règle n'en regarde pas."""
+
+    def __init__(self, action: str, kind: str):
+        self.pair = (action, kind)
+        self.rule = access.RULES[self.pair]
+
+    def __call__(self, request: Request):
+        if self.rule is access.everyone:
+            return None
+        email = identity.email(request)
+        if not email:
+            raise identity.LoginRequired
+        if self.rule in access.ABOUT_THE_PERSON:
+            item = None
+        else:
+            param, read = ITEMS[self.pair[1]]
+            item = read(request.path_params[param])
+            # Why: un objet absent n'est refusé à personne ; la route répond « introuvable » comme elle l'entend.
+            if item is None:
+                return None
+        if not self.rule(item, email):
+            raise Refused
+        return item
+
+
+def can(action: str, kind: str):
+    """La dépendance d'une route : `dependencies=[can(...)]`, ou `conv=can(...)` pour recevoir l'objet."""
+    return Depends(Can(action, kind))
+
+
+def declared(route: APIRoute) -> list[tuple[str, str]]:
+    """Les lignes de la table que nomme une route."""
+    return [d.call.pair for d in route.dependant.dependencies if isinstance(d.call, Can)]
+
+
+def require_rule(request: Request) -> None:
+    """La porte de l'application : une route qui ne nomme pas exactement une ligne de la table ne répond à personne."""
+    if len(declared(request.scope["route"])) != 1:
+        raise Refused
+
+
+def refuse(request: Request, exc: Refused) -> Response:
+    """Un refus dit qu'il en est un, sans dire à qui est l'objet."""
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return templates.TemplateResponse(
+            request,
+            "login_message.html",
+            {"title": "Accès refusé", "text": REFUSED, "retry": "Revenir à l'accueil", "href": "/"},
+            status_code=403,
+        )
+    return JSONResponse({"error": REFUSED}, status_code=403)
