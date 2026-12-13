@@ -31,7 +31,12 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
             session.execute(select(Message.id, Message.conversation_id).where(Message.id.in_(wanted))).all()
         )
         findings = session.execute(
-            select(AuditFinding.message_id, AuditFinding.verification, AuditFinding.correction)
+            select(
+                AuditFinding.message_id,
+                AuditFinding.verification,
+                AuditFinding.told_correction,
+                AuditFinding.correction,
+            )
             .where(
                 AuditFinding.message_id.in_(wanted),
                 AuditFinding.criterion.in_(select(AuditCriterion.code).where(AuditCriterion.about_content)),
@@ -40,11 +45,11 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
             .order_by(AuditFinding.id)
         ).all()
     found = {}
-    for message_id, verification, correction in findings:
+    for message_id, verification, told, correction in findings:
         checked, corrections = found.get(message_id, (False, ()))
         # Why: an unchecked finding is noisy; it warns, but only a checked one carries a correction worth repeating.
         if verification != "unverified":
-            checked, corrections = True, (*corrections, *([correction] if correction else []))
+            checked, corrections = True, (*corrections, *filter(None, [told or correction]))
         found[message_id] = (checked, corrections)
     return {
         message_id: Mark(
