@@ -40,20 +40,31 @@ async function queueMessage(convId, message) {
 }
 
 /**
- * Draw the waiting messages, in the order they were written
+ * Draw what waits under the thread: a line for each other person with messages waiting, never their text, then
+ * this person's own messages, in the order they were written
  */
-function renderQueue(entries) {
+function renderQueue(entries, others = []) {
   const queue = document.getElementById('chatQueue');
   if (!queue) return;
   const wasAtBottom = isAtBottom();
   queue.replaceChildren(
+    ...others.map(({ name, count }) => {
+      const line = document.createElement('p');
+      line.className = 'queue-others text-muted small text-end mb-2';
+      line.textContent = count > 1 ? `${name} a ${count} messages en attente.` : `${name} a un message en attente.`;
+      return line;
+    }),
     ...entries.map((entry) => {
       const bubble = document.createElement('div');
       bubble.className = 'event-block event-user event-queued';
       bubble.dataset.queueId = entry.id;
-      bubble.tabIndex = 0;
-      bubble.role = 'button';
-      bubble.title = 'Reprendre dans la barre de saisie';
+      // Why: a message handed back to someone who can no longer write has no composer to go to; it stays here.
+      if (entry.status === 'returned') bubble.classList.add('event-returned');
+      else {
+        bubble.tabIndex = 0;
+        bubble.role = 'button';
+        bubble.title = 'Reprendre dans la barre de saisie';
+      }
       // Safe: the server renders a waiting message as it renders a question, its HTML as text
       bubble.innerHTML = `${entry.html}
         <button type="button" class="queued-remove" title="Retirer" aria-label="Retirer"><i class="ri-close-line"></i></button>`;
@@ -61,7 +72,7 @@ function renderQueue(entries) {
     }),
   );
   // Why: an empty queue moves nothing; a conversation just opened at a link's target stays there.
-  if (wasAtBottom && entries.length) scrollToBottom();
+  if (wasAtBottom && (entries.length || others.length)) scrollToBottom();
 }
 
 /**
@@ -69,6 +80,8 @@ function renderQueue(entries) {
  */
 async function takeQueued(bubble, toComposer) {
   const convId = currentConversationId;
+  // Why: pulled back with no composer to receive it, the text would be lost.
+  if (toComposer && !document.getElementById('chatInput')) return;
   // Why: hidden at once, so a double click does not ask for it twice; shown again if the server still holds it,
   // since no `queue` event would redraw an unchanged queue.
   bubble.hidden = true;

@@ -3,7 +3,7 @@
 import pytest
 
 from tests.identity import signed_in
-from web import access
+from web import access, users
 from web.database import store
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
@@ -150,6 +150,29 @@ def test_a_message_queued_by_someone_else_is_theirs_alone_to_see(client, runner)
     assert [e["content"] for e in seen[ALICE]["queue"]] == ["d'Alice"]
     assert [e["content"] for e in seen[BOB]["queue"]] == ["de Bob"]
     assert (seen[ALICE]["can_write"], seen[BOB]["can_write"], seen[BOB]["is_owner"]) == (True, True, False)
+
+
+def test_everyone_reading_learns_who_else_has_messages_waiting_and_how_many_never_their_text(client, runner):
+    conv = running_conversation("d'Alice")
+    store.update_conversation(conv.id, access=access.OPEN)
+    users.seen(BOB, "Bob Morane")
+    for text in ("Bob 1", "Bob 2"):
+        store.queue_message(conv.id, text, BOB)
+
+    seen = {
+        who: client.get(f"/api/conversations/{conv.id}", headers=headers(who)).json()
+        for who in (ALICE, BOB, "reader@example.com")
+    }
+
+    assert seen[ALICE]["others_waiting"] == [{"name": "Bob Morane", "count": 2}]
+    assert seen[BOB]["others_waiting"] == [{"name": "alice", "count": 1}]
+    assert seen["reader@example.com"]["others_waiting"] == [
+        {"name": "alice", "count": 1},
+        {"name": "Bob Morane", "count": 2},
+    ]
+    assert "Bob 1" not in str(seen[ALICE]) and "d'Alice" not in str(seen[BOB])
+    assert [e["content"] for e in seen[BOB]["queue"]] == ["Bob 1", "Bob 2"]
+    assert seen["reader@example.com"]["queue"] == []
 
 
 @pytest.mark.parametrize(("email", "visible"), [(ALICE, True), (BOB, False)], ids=["propriétaire", "lecteur"])

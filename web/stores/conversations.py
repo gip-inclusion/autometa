@@ -3,6 +3,7 @@
 import json
 import logging
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
 from itertools import takewhile
@@ -840,6 +841,17 @@ class ConversationsMixin:
     def pending_messages(self, conv_id: str) -> list[dict]:
         with get_db() as session:
             return session.scalar(select(ConvModel.pending_messages).where(ConvModel.id == conv_id)) or []
+
+    def others_waiting(self, conv_id: str, reader: str | None) -> list[dict]:
+        """Les autres personnes dont des messages attendent, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
+        with get_db() as session:
+            c = session.get(ConvModel, conv_id)
+            counts = Counter(author_of(c, e) for e in with_status((c.pending_messages if c else None) or [], "waiting"))
+            counts.pop((reader or "").lower(), None)
+            names = dict(
+                session.execute(select(UserModel.email, UserModel.name).where(UserModel.email.in_(counts))).all()
+            )
+            return [{"name": names.get(who) or who.split("@")[0], "count": count} for who, count in counts.items()]
 
     def last_user_message_id(self, conv_id: str) -> int:
         """Id de la dernière question de la conversation, 0 sans question."""

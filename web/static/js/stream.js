@@ -379,7 +379,10 @@ function startStream({ quiet = false } = {}) {
     brought?.();
   });
 
-  listen('queue', (e) => renderQueue(JSON.parse(e.data).queue));
+  listen('queue', (e) => {
+    const waiting = JSON.parse(e.data);
+    renderQueue(waiting.queue, waiting.others);
+  });
   listen('returned', (e) => takeReturned(convId, JSON.parse(e.data).returned));
 
   // Why: the server rotates the stream every few minutes while the agent keeps working.
