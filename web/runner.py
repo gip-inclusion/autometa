@@ -1,7 +1,7 @@
-"""Task runner: distributed agent execution via Redis.
+"""Task runner: each worker takes the turns the store hands out and plays them.
 
-Each uvicorn worker runs a consumer loop that picks tasks from a shared Redis
-list. SSE notifications use Redis pub/sub so any worker can serve any stream.
+The `turns` table says which turn runs, on which worker and in whose name. Redis only carries signals
+(pub/sub to the pages, the `done` marker) and the engines' limit keys: losing it loses no turn.
 """
 
 import asyncio
@@ -16,8 +16,7 @@ from datetime import datetime
 import sentry_sdk
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
+from redis.exceptions import RedisError
 from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -26,6 +25,7 @@ from lib.failure_detection import extract_snippet, find_failure_marker, record_f
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
 from web.engine_limits import limit_key
+from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
 
 from . import complexity, config, session_sync, uploads
 from .agents import get_agent
@@ -46,9 +46,9 @@ PREFIX = "autometa"
 
 def schema_ready() -> bool:
     """False on a fresh DB whose migrations haven't run yet (first deploy, review apps)."""
-    # Why: Scalingo boots the container before the postdeploy migration runs, so startup
-    # recovery must tolerate a not-yet-created schema instead of crashing the boot.
-    return inspect(get_engine()).has_table("conversations")
+    # Why: Scalingo boots the container before the postdeploy migration runs, so the runner
+    # must tolerate a not-yet-created schema instead of crashing the boot.
+    return inspect(get_engine()).has_table("turns")
 
 
 @dataclass
@@ -68,15 +68,51 @@ class RunUsage:
     last_model: str | None = None
 
 
+@dataclass
+class Running:
+    """Un tour que ce processus joue ; `revoked` dès qu'il lui a été repris (Arrêter, tour clos par un autre)."""
+
+    turn: Turn
+    task: asyncio.Task | None = None
+    revoked: bool = False
+
+
+@dataclass
+class StreamEnd:
+    """Comment le flux d'un moteur a fini : allé au bout, sans erreur, et la limite qu'il a pu atteindre."""
+
+    completed: bool
+    status: str
+    limit_reset: str | None = None
+    limit_message: str | None = None
+
+
+def turn_outcome(end: StreamEnd) -> str:
+    """Comment un tour a fini, d'après la fin du flux de son moteur ; seule une fin propre fait partir la file."""
+    if end.limit_reset is not None:
+        return LIMIT
+    if end.status != "ok":
+        return FAILED
+    # Why: le budget d'outils sort du flux avant sa fin — un tour arrêté là n'est pas fini.
+    return CLEAN if end.completed else BUDGET
+
+
+async def woken(event: asyncio.Event, timeout: float) -> bool:
+    """Attend au plus `timeout` secondes qu'on réveille ; vrai si on l'a fait."""
+    try:
+        await asyncio.wait_for(event.wait(), timeout)
+    except TimeoutError:
+        return False
+    return True
+
+
 class TaskRunner:
     def __init__(self):
-        self._running: dict[str, asyncio.Task] = {}
-        self._cancelled_runs: set[asyncio.Task] = set()
-        self._cancel_tasks: dict[str, asyncio.Task] = {}
+        # Why: ces tâches ne sont que les mains de ce processus. Qu'un tour tourne, et pour qui, c'est la base qui le dit.
+        self._running: dict[int, Running] = {}
         self._worker_id = uuid.uuid4().hex[:12]
-        self._consumer_task: asyncio.Task | None = None
-        self._heartbeat_task: asyncio.Task | None = None
-        self._sweep_task: asyncio.Task | None = None
+        self._wake = asyncio.Event()
+        self._serving: asyncio.Task | None = None
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -85,83 +121,93 @@ class TaskRunner:
             raise ValueError("AGENT_FALLBACK_BACKEND doit différer d'AGENT_BACKEND")
         for name in engines():
             get_agent(name)
-        r = await get_redis()
-        await self._recover_stuck(r)
-        self._consumer_task = asyncio.create_task(self._consumer_loop())
-        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-        self._sweep_task = asyncio.create_task(self._sweep_loop())
+        self._serving = asyncio.create_task(self._serve())
         logger.info(
             "Task runner started (worker=%s, max_concurrent=%s)",
             self._worker_id,
             config.MAX_CONCURRENT_AGENTS,
         )
 
+    async def _serve(self):
+        while not await self._schema_ready():
+            await asyncio.sleep(5)
+        await asyncio.gather(self._consumer_loop(), self._heartbeat_loop(), self._sweep_loop())
+
+    async def _schema_ready(self) -> bool:
+        try:
+            ready = await asyncio.to_thread(schema_ready)
+        except SQLAlchemyError:
+            logger.exception("Database unreachable at startup; the runner waits")
+            return False
+        if not ready:
+            logger.warning("Schema not migrated yet (no turns table); the runner waits")
+        return ready
+
     async def shutdown(self):
-        for task in (self._consumer_task, self._heartbeat_task, self._sweep_task):
-            if task:
-                task.cancel()
-        for task in self._cancel_tasks.values():
+        if self._serving:
+            self._serving.cancel()
+        tasks = [running.task for running in self._running.values() if running.task]
+        for task in tasks:
             task.cancel()
-        for task in self._running.values():
-            task.cancel()
-        if self._running:
-            await asyncio.gather(*self._running.values(), return_exceptions=True)
-        r = await get_redis()
-        await r.delete(f"{PREFIX}:worker:{self._worker_id}")
+        await asyncio.gather(*tasks, return_exceptions=True)
         logger.info("Task runner stopped")
 
-    async def submit(
-        self,
-        conv_id: str,
-        prompt: str,
-        history: list[dict],
-        user_email: str | None = None,
-        session_id: str | None = None,
-    ):
-        r = await get_redis()
-        # Why: a prior cancel/run leaves done:{conv} (TTL 600s); clear it so the new run's
-        # SSE stream doesn't see is_done()=True and close immediately.
-        await r.delete(f"{PREFIX}:done:{conv_id}")
-        payload = json.dumps({
-            "conv_id": conv_id,
-            "prompt": prompt,
-            "history": history,
-            "session_id": session_id,
-            "user_email": user_email,
-            "trace_headers": inject_trace_headers(),
-        })
-        await r.rpush(f"{PREFIX}:tasks", payload)
+    def wake(self) -> None:
+        """Dit au consommateur qu'un tour est peut-être à prendre, sans attendre son prochain passage."""
+        self._wake.set()
+
+    async def submit(self, conv_id: str, question_id: int, prompt: str, asker: str | None = None) -> bool:
+        """Donne sa demande au tour ouvert pour cette question : il est prêt à jouer ; faux s'il n'attend plus."""
+        try:
+            # Why: a prior cancel/run leaves done:{conv} (TTL 600s); clear it so the new run's
+            # SSE stream doesn't see is_done()=True and close immediately.
+            await (await get_redis()).delete(f"{PREFIX}:done:{conv_id}")
+        except (RedisError, OSError) as error:
+            logger.warning("done marker of %s not cleared: %s", conv_id, error)
+        submitted = store.submit_turn(conv_id, question_id, prompt, inject_trace_headers(), asker)
+        if not submitted:
+            # Why: Arrêter est passé entre l'ouverture du tour et sa demande ; il n'y a plus rien à jouer.
+            logger.info("Turn of question %s in %s closed before its prompt arrived", question_id, conv_id)
+        self.wake()
+        return submitted
 
     async def cancel(self, conv_id: str) -> bool:
-        r = await get_redis()
         question_id = store.last_user_message_id(conv_id)
-        # Why: le créneau, puis needs_response, se libèrent avant les jusqu'à 5 s de l'arrêt des moteurs — un renvoi
-        # accepté entre-temps serait sinon refusé (409) ou écarté par le consommateur, qui croirait la conversation
-        # encore prise. La libération se fait ici, une seule fois ; le run annulé ne libère plus rien à sa fin.
-        cancelled = self._running.pop(conv_id, None)
-        if cancelled:
-            self._cancelled_runs.add(cancelled)
-            await r.delete(f"{PREFIX}:running:{conv_id}")
-        store.end_turn(conv_id, flush=False)
-        await r.publish(f"{PREFIX}:cancel:{conv_id}", "1")
-        if cancelled:
-            await self._cancel_all_backends(conv_id)
-        store.add_message(conv_id, "assistant", "*Interrompu.*")
+        # Why: la base libère la conversation, rend la file et écrit « Interrompu » d'un seul geste, avant les
+        # jusqu'à 5 s de l'arrêt des moteurs : un renvoi est accepté aussitôt, et le tour arrêté, clos ici, ne
+        # pourra plus rien clore ni faire partir à sa fin.
+        closed = store.close_turn(conv_id, STOPPED, note="*Interrompu.*")
         await self.notify_done(conv_id, question_id)
+        running = self._running.get(closed.turn_id) if closed else None
+        if running:
+            await self._revoke(running)
         return True
+
+    async def _revoke(self, running: Running) -> None:
+        """Reprend son tour à une tâche de ce processus : elle n'écrit plus, et ses moteurs s'arrêtent."""
+        running.revoked = True
+        await self._cancel_all_backends(running.turn.conversation_id)
 
     async def _cancel_all_backends(self, conv_id: str) -> None:
         for name in engines():
             await get_agent(name).cancel(conv_id)
 
     async def notify(self, conv_id: str, event: str = "update"):
-        r = await get_redis()
-        await r.publish(f"{PREFIX}:conv:{conv_id}", event)
+        # Why: un signal perdu ne perd rien — les pages relisent la base à leur sondage de secours. Redis en
+        # panne ne doit donc ni faire échouer un tour ni refuser un message que la base a déjà pris.
+        try:
+            r = await get_redis()
+            await r.publish(f"{PREFIX}:conv:{conv_id}", event)
+        except (RedisError, OSError) as error:
+            logger.warning("signal %s of %s not published: %s", event, conv_id, error)
 
     async def notify_done(self, conv_id: str, question_id: int):
-        r = await get_redis()
-        await r.set(f"{PREFIX}:done:{conv_id}", str(question_id), ex=600)
-        await r.publish(f"{PREFIX}:conv:{conv_id}", f"done:{question_id}")
+        try:
+            r = await get_redis()
+            await r.set(f"{PREFIX}:done:{conv_id}", str(question_id), ex=600)
+            await r.publish(f"{PREFIX}:conv:{conv_id}", f"done:{question_id}")
+        except (RedisError, OSError) as error:
+            logger.warning("end of question %s of %s not published: %s", question_id, conv_id, error)
 
     async def is_done(self, conv_id: str, question_id: int) -> bool:
         r = await get_redis()
@@ -179,58 +225,68 @@ class TaskRunner:
         return pubsub
 
     async def _consumer_loop(self):
-        r = await get_redis()
+        self._wake = asyncio.Event()
         while True:
-            conv_id = None
             try:
-                if len(self._running) >= config.MAX_CONCURRENT_AGENTS:
-                    await asyncio.sleep(0.5)
+                self._wake.clear()
+                turn = None
+                if len(self._running) < config.MAX_CONCURRENT_AGENTS:
+                    # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
+                    # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
+                    busy = [running.turn.conversation_id for running in self._running.values()]
+                    turn = await asyncio.to_thread(store.take_turn, self._worker_id, busy)
+                if turn is None:
+                    # Why: réveillé par un envoi ou un créneau libéré dans ce processus ; le sondage prend les
+                    # tours ouverts ailleurs (autre processus, suivi Slack, tour rendu par un processus mort).
+                    await woken(self._wake, 0.5)
                     continue
-                result = await r.blpop(f"{PREFIX}:tasks", timeout=1)
-                if result is None:
-                    continue
-                _, payload_str = result
-                payload = json.loads(payload_str)
-                conv_id = payload["conv_id"]
-                if conv_id in self._running:
-                    continue
-                # Skip stale tasks (already handled or cancelled)
-                conv = store.get_conversation(conv_id, include_messages=False)
-                if not conv or not conv.needs_response:
-                    continue
-                await r.set(f"{PREFIX}:running:{conv_id}", self._worker_id, ex=300)
-                turn = await asyncio.to_thread(prepare_turn, conv_id, await pick_backend())
-                # Why: "sentry_trace" was the pre-OTel key. Keep one release for rolling deploys.
-                trace_headers = payload.get("trace_headers") or payload.get("sentry_trace") or {}
-                task = asyncio.create_task(
-                    self._run_agent(conv_id, payload["prompt"], payload.get("user_email"), trace_headers, turn)
-                )
-                self._running[conv_id] = task
+                running = Running(turn)
+                self._running[turn.id] = running
+                running.task = asyncio.create_task(self._run_turn(running))
             except Exception:
-                # Why: one bad task (DB/Redis blip, malformed payload) must never kill the loop
-                # and strand every future conversation (silent consumer death, 2026-06-12 outage).
-                logger.exception("consumer loop failed handling task (conv=%s)", conv_id)
-                if conv_id:
-                    try:
-                        await self._release_conversation(r, conv_id, "*Une erreur s'est produite, merci de réessayer.*")
-                    except Exception:
-                        # Why: recovery hits the same DB/Redis that may still be down; never let it
-                        # re-kill the loop. The periodic sweep reconciles this conversation later.
-                        logger.exception("consumer recovery failed (conv=%s)", conv_id)
+                # Why: one bad pass (DB blip) must never kill the loop and strand every future
+                # conversation (silent consumer death, 2026-06-12 outage).
+                logger.exception("consumer loop failed")
                 await asyncio.sleep(0.5)
 
     async def _heartbeat_loop(self):
-        r = await get_redis()
         while True:
             try:
-                await r.set(f"{PREFIX}:worker:{self._worker_id}", "1", ex=30)
-                for conv_id in list(self._running):
-                    await r.expire(f"{PREFIX}:running:{conv_id}", 300)
+                mine = list(self._running)
+                alive = await asyncio.to_thread(store.beat, mine)
+                for turn_id in set(mine) - alive:
+                    running = self._running.get(turn_id)
+                    # Why: le tour a été clos ailleurs (Arrêter reçu par un autre processus, balayage) : la
+                    # tâche qui le joue encore ici s'arrête d'écrire. Un tour déjà repris y repasse tant que sa
+                    # tâche vit : Arrêter a pu tomber avant que son moteur démarre, sans rien trouver à arrêter.
+                    if running:
+                        await self._revoke(running)
             except Exception:
-                # Why: a Redis blip must not kill the heartbeat — the reconcile liveness check
-                # and the periodic sweep both rely on it refreshing the worker/running keys.
+                # Why: a DB blip must not kill the heartbeat — the sweep of every worker relies on it.
                 logger.exception("heartbeat loop iteration failed")
+            await asyncio.sleep(2)
+
+    async def _sweep_loop(self):
+        while True:
+            try:
+                # Why: un tour muet depuis 30 s (15 battements manqués) n'a plus de processus ; un tour ouvert
+                # depuis 60 s sans demande non plus (elle arrive en 5 s au plus) ; un tour d'avant la table, sans
+                # ligne, attend 15 min comme avant. Les tours de ce processus-ci ne sont jamais perdus pour lui.
+                lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 900)
+                for conv_id, turn_id in lost:
+                    await self._release(conv_id, turn_id)
+            except Exception:
+                # Why: a sweep glitch (DB blip) must never kill the loop it runs in.
+                logger.exception("lost-turn sweep failed")
             await asyncio.sleep(10)
+
+    async def _release(self, conv_id: str, turn_id: int | None) -> None:
+        """Rend une conversation dont plus personne ne joue le tour : la file revient, le fil le dit, le flux se ferme."""
+        question_id = store.last_user_message_id(conv_id)
+        note = "*Interrompu (redémarrage serveur).*" if turn_id else "*Interrompu (tâche bloquée).*"
+        if store.close_turn(conv_id, LOST, turn_id, note):
+            logger.warning("Released lost turn %s of conversation %s", turn_id, conv_id)
+            await self.notify_done(conv_id, question_id)
 
     async def _alert_usage_limit_once(self, reset_iso: str | None):
         # Why: une limite d'usage frappe plusieurs conversations d'affilée — une seule alerte Slack
@@ -266,171 +322,84 @@ class TaskRunner:
         except Exception:
             logger.exception("complexity alert failed (conv=%s)", conv_id)
 
-    def _owns_conversation(self, conv_id: str) -> bool:
-        """Cette tâche tient toujours le créneau : ni un cancel ni un run plus récent n'ont pris la main."""
-        return self._running.get(conv_id) is asyncio.current_task()
-
-    async def _abandon_conversation(self, conv_id: str, note: str | None) -> None:
-        """Rend la conversation au sweep : on lâche le créneau d'abord, on tente la libération ensuite."""
-        if not self._owns_conversation(conv_id):
-            return
-        # Why: sortir de _running d'abord — le heartbeat cesse alors de rafraîchir la clé running:,
-        # qui expire, et le sweep peut réclamer la conversation même si la libération échoue.
-        # L'ordre inverse dégraderait une reprise partielle en blocage définitif.
-        self._running.pop(conv_id, None)
-        try:
-            r = await get_redis()
-            await self._release_conversation(r, conv_id, note)
-        except Exception:
-            # Why: la libération tape sur les mêmes DB/Redis peut-être encore en panne ; ne jamais
-            # laisser l'échec s'échapper. Le sweep périodique réconcilie cette conversation plus tard.
-            logger.exception("release after failure failed (conv=%s)", conv_id)
-
-    async def _release_conversation(self, r, conv_id, note):
-        """Un-stick a conversation: drop the key, clear the running flag, tell the user, close the stream."""
-        question_id = store.last_user_message_id(conv_id)
-        await r.delete(f"{PREFIX}:running:{conv_id}")
-        store.end_turn(conv_id, flush=False)
-        store.add_message(conv_id, "assistant", note)
-        await self.notify_done(conv_id, question_id)
-
-    async def _reconcile_stuck(self, r, min_age_seconds, note, skip_queued=False):
-        stuck = store.get_running_conversation_ids(older_than_seconds=min_age_seconds)
-        if not stuck:
-            return 0
-        # Why: a conv still in the task queue is waiting for a free slot, not orphaned — don't
-        # cancel it. Only the periodic sweep needs this; startup recovery clears the backlog.
-        pending = set()
-        if skip_queued:
-            pending = {json.loads(t)["conv_id"] for t in await r.lrange(f"{PREFIX}:tasks", 0, -1)}
-        cleared = 0
-        for conv_id in stuck:
-            if conv_id in pending:
-                continue
-            worker = await r.get(f"{PREFIX}:running:{conv_id}")
-            if worker and await r.exists(f"{PREFIX}:worker:{worker}"):
-                continue
-            await self._release_conversation(r, conv_id, note)
-            cleared += 1
-        return cleared
-
-    async def _recover_stuck(self, r):
-        if not schema_ready():
-            logger.warning("Schema not migrated yet (no conversations table); skipping startup recovery")
-            return
-        try:
-            cleared = await self._reconcile_stuck(r, 0, "*Interrompu (redémarrage serveur).*")
-        except RedisConnectionError, RedisTimeoutError:
-            # Why: une file coupée au démarrage ne doit pas empêcher l'application de démarrer ; le
-            # sweep périodique libère ces conversations une fois la file revenue, passé ses 15 min.
-            logger.exception("Startup recovery skipped: Redis unavailable")
-            return
-        if cleared:
-            logger.info("Cleared %s stuck conversations on startup", cleared)
-
-    async def _sweep_loop(self):
-        r = await get_redis()
-        while True:
-            # Why: reconciliation otherwise runs only at startup; a long-lived process that never
-            # restarts accumulates zombies indefinitely. Live runs are protected by the worker-key
-            # check, and convs still queued are skipped (skip_queued); the 15min age is a backstop.
-            await asyncio.sleep(60)
-            try:
-                cleared = await self._reconcile_stuck(r, 900, "*Interrompu (tâche bloquée).*", skip_queued=True)
-                if cleared:
-                    logger.info("Swept %s stuck conversations", cleared)
-            except Exception:
-                # Why: a sweep glitch (DB/Redis blip) must never kill the loop it runs in.
-                logger.exception("stuck-conversation sweep failed")
-
-    async def _listen_cancel(self, conv_id: str):
-        r = await get_redis()
-        pubsub = r.pubsub()
-        await pubsub.subscribe(f"{PREFIX}:cancel:{conv_id}")
-        try:
-            # Why: listen() lit sans délai explicite et retombe sur SOCKET_TIMEOUT — l'écoute tomberait
-            # au premier silence de quelques secondes. Un délai explicite rend None au lieu de lever.
-            msg = None
-            while msg is None:
-                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
-            await self._cancel_all_backends(conv_id)
-        finally:
-            await pubsub.unsubscribe()
-            await pubsub.aclose()
-
-    async def _run_agent(
-        self,
-        conversation_id: str,
-        prompt: str,
-        user_email: str | None,
-        trace_headers: dict | None,
-        turn: EngineTurn,
-    ):
+    async def _run_turn(self, running: Running):
+        turn = running.turn
+        conversation_id = turn.conversation_id
         fallback = config.AGENT_FALLBACK_BACKEND
+        outcome, note = FAILED, "*Une erreur s'est produite, merci de réessayer.*"
 
         try:
             # Why: le disque des serveurs est vidé à chaque redémarrage, et l'agent lit les pièces jointes par leur chemin ;
             # ici, dans la tâche de la conversation, un téléchargement lent ne retient pas la boucle qui sert tout le monde.
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
-            may_reroute = bool(fallback) and turn.backend != fallback and not await is_limited(fallback)
-            limit_reset, limit_message = await self._stream_turn(
-                conversation_id, prompt, user_email, trace_headers, turn, release=not may_reroute
-            )
-
-            if limit_reset is None or not may_reroute:
+            engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend())
+            may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
+            # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
+            if running.revoked:
                 return
+            end = await self._stream_turn(running, engine, final=not may_reroute)
 
-            try:
+            if end.limit_reset is not None and may_reroute:
+                outcome, note = LIMIT, end.limit_message
                 # Why: un reroutage est un événement d'exploitation, pas une trace de debug — c'est
                 # le seul signal qui dit à l'opérateur combien de conversations partent au secours.
                 logger.warning(
                     "agent.backend.rerouted",
                     extra={
                         "session.id": conversation_id,
-                        "agent.backend_from": turn.backend,
+                        "agent.backend_from": engine.backend,
                         "agent.backend_to": fallback,
-                        "agent.limit_reset": limit_reset,
+                        "agent.limit_reset": end.limit_reset,
                     },
                 )
-                fallback_turn = await asyncio.to_thread(prepare_turn, conversation_id, fallback)
-            except Exception:
-                # Why: la première passe a délibérément gardé la conversation ouverte pour le rejeu.
-                # Sans ce filet elle resterait bloquée jusqu'au redémarrage du worker : le heartbeat
-                # rafraîchit la clé running: tant que _running la contient, donc le sweep l'ignore.
-                logger.exception("Fallback replay setup failed for %s", conversation_id)
-                sentry_sdk.capture_exception()
-                await self._abandon_conversation(conversation_id, limit_message)
-                return
-
-            # Why: gate strict — un cancel a sorti la conversation de _running et a déjà affiché
-            # « Interrompu » ; rejouer ici streamerait une réponse dans un tour abandonné.
-            if not self._owns_conversation(conversation_id):
-                return
-
-            await self._stream_turn(conversation_id, prompt, user_email, trace_headers, fallback_turn, release=True)
+                engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback)
+                # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
+                # streamerait une réponse dans un tour abandonné.
+                if running.revoked:
+                    return
+                end = await self._stream_turn(running, engine, final=True)
+            outcome, note = turn_outcome(end), None
+        except asyncio.CancelledError:
+            outcome, note = SHUTDOWN, "*Interrompu (redémarrage serveur).*"
+            raise
         except Exception:
-            # Why: une exception hors du finally de _stream_turn (nom de moteur inconnu, par exemple)
-            # laisserait la conversation dans _running : le heartbeat rafraîchirait sa clé running:
-            # indéfiniment, le sweep l'ignorerait, et le créneau serait perdu jusqu'au redémarrage.
+            # Why: quoi qu'il arrive hors du flux (pièces jointes, session, nom de moteur, préparation du secours),
+            # le tour se clôt dans le `finally` : la conversation ne reste jamais en cours sans personne.
             logger.exception("Agent task failed outside the stream for %s", conversation_id)
             sentry_sdk.capture_exception()
-            await self._abandon_conversation(conversation_id, "*Une erreur s'est produite, merci de réessayer.*")
+        finally:
+            await self._finish(running, outcome, note)
 
-    async def _stream_turn(
-        self,
-        conversation_id: str,
-        prompt: str,
-        user_email: str | None,
-        trace_headers: dict | None,
-        turn: EngineTurn,
-        release: bool,
-    ) -> tuple[str | None, str | None]:
+    async def _finish(self, running: Running, outcome: str, note: str | None) -> None:
+        """Clôt le tour dans la base, qui dit quoi faire ensuite : enchaîner le tour qu'elle a ouvert, ou finir."""
+        turn = running.turn
+        # Why: sortir d'abord de ce que joue ce processus — le tour que la clôture peut ouvrir dans la même
+        # conversation est alors prenable aussitôt, et un tour que la base n'a pas pu clore cesse de battre.
+        self._running.pop(turn.id, None)
+        try:
+            closed = store.close_turn(turn.conversation_id, outcome, turn.id, note)
+        except SQLAlchemyError:
+            # Why: base injoignable — le tour reste ouvert mais muet ; le balayage le rendra dans la minute.
+            logger.exception("Turn %s of %s not closed; the sweep will release it", turn.id, turn.conversation_id)
+            return
+        finally:
+            self.wake()
+        # Why: clos par un autre (Arrêter, balayage), le tour a déjà eu son signal de fin ; le répéter fermerait
+        # le flux d'un tour ouvert depuis sur la même question (relance).
+        if closed is None:
+            return
+        if closed.next:
+            # Why: pas de `done` entre deux tours enchaînés — le flux des pages reste ouvert.
+            await self.notify(turn.conversation_id, "queue")
+        else:
+            await self.notify_done(turn.conversation_id, turn.question_id)
+
+    async def _stream_turn(self, running: Running, turn: EngineTurn, final: bool) -> StreamEnd:
+        conversation_id = running.turn.conversation_id
+        prompt = running.turn.prompt
+        user_email = running.turn.user
         backend = get_agent(turn.backend)
-        parent_ctx = extract_trace_context(trace_headers or {})
-
-        my_task = asyncio.current_task()
-        cancel_task = asyncio.create_task(self._listen_cancel(conversation_id))
-        self._cancel_tasks[conversation_id] = cancel_task
+        parent_ctx = extract_trace_context(running.turn.trace_headers or {})
 
         assistant_text_parts: list[str] = []
         assistant_msg_id: int | None = None
@@ -481,6 +450,9 @@ class TaskRunner:
                     session_id=turn.session_id,
                     user_email=user_email,
                 ):
+                    # Why: le tour a été repris à cette tâche (Arrêter, tour clos ailleurs) : plus rien ne s'écrit.
+                    if running.revoked:
+                        break
                     if event.type == "assistant":
                         assistant_text_parts.append(str(event.content))
                         append_mode = bool(getattr(event, "raw", {}).get("append"))
@@ -565,10 +537,10 @@ class TaskRunner:
                         # la série de retries d'un moteur épuisé.
                         await mark_backend_limited(turn.backend, limit_reset)
                         # Why: l'alerte est déjà dédupliquée par fenêtre de reprise, et en régime
-                        # nominal toutes les conversations sont reroutées — la garder sous `release`
+                        # nominal toutes les conversations sont reroutées — la garder sous `final`
                         # revient à ne jamais prévenir que le moteur primaire est épuisé.
                         await self._alert_usage_limit_once(limit_reset)
-                        if release:
+                        if final:
                             store.add_message(conversation_id, "limit", limit_notice(limit_message, limit_reset))
                             await self.notify(conversation_id)
 
@@ -584,7 +556,7 @@ class TaskRunner:
                     # Why: raw holds the full CLI JSON event — can be MBs for tool results
                     event.raw = {}
                 else:
-                    # Why: le budget d'outils sort par `break` — un tour arrêté là n'est pas fini.
+                    # Why: le budget d'outils et la reprise du tour sortent par `break` — le flux n'est pas allé au bout.
                     completed = True
 
                 if assistant_text_parts:
@@ -598,7 +570,7 @@ class TaskRunner:
 
                 span.set_status(Status(StatusCode.OK))
 
-            # Why: top-level agent error handler — must not crash the consumer loop.
+            # Why: top-level agent error handler — the turn ends as failed, its task never crashes.
             except Exception:
                 logger.exception("Agent error for %s", conversation_id)
                 span.set_status(Status(StatusCode.ERROR))
@@ -608,47 +580,15 @@ class TaskRunner:
                 _close_tool_log()
                 tool_spans.close_all()
                 reset_conversation_id(conv_token)
-                cancel_task.cancel()
-                # Why: after a cancel+resend the slot may now hold a newer run for this conv;
-                # only this run may clear its own state, never clobber the restart (slot is None
-                # means cancel already took ownership, or a direct call with no consumer slot).
-                slot = self._running.get(conversation_id)
-                cancelled = my_task in self._cancelled_runs
-                self._cancelled_runs.discard(my_task)
-                if slot is my_task or slot is None:
-                    # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
-                    # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
-                    # question pour que le prochain rattrapage reparte d'elle.
-                    store.set_engine_state(
-                        conversation_id,
-                        turn.backend,
-                        session_id=turn.session_id,
-                        seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
-                    )
-                    # Why: quand un rejeu suit, libérer ici fermerait le flux SSE avant que le
-                    # moteur de secours ait répondu — seule la passe que personne ne reprend libère.
-                    if (release or limit_reset is None) and not cancelled:
-                        # Why: libérer le créneau avant de baisser needs_response — un envoi accepté entre les
-                        # deux serait sinon écarté par le consommateur, qui croirait la conversation déjà prise.
-                        self._running.pop(conversation_id, None)
-                        flush = False
-                        try:
-                            r = await get_redis()
-                            await r.delete(f"{PREFIX}:running:{conversation_id}")
-                            # Why: seule une fin propre envoie la file — erreur, limite, budget, arrêt du processus,
-                            # créneau repris ou panne Redis (le tour suivant ne partirait pas) la rendent à la page.
-                            flush = completed and agent_status == "ok" and slot is my_task
-                        finally:
-                            sent = store.end_turn(conversation_id, flush=flush)
-                        if sent:
-                            # Why: le tour suivant passe par la file Redis, pas par cette tâche — choix du moteur,
-                            # rattrapage et équité des créneaux restent ceux de tout tour. Pas de `done` entre les deux.
-                            await self.submit(conversation_id, sent[-1].content, [], user_email)
-                            await self.notify(conversation_id, "queue")
-                        else:
-                            await self.notify_done(conversation_id, turn.question_id)
-                if self._cancel_tasks.get(conversation_id) is cancel_task:
-                    self._cancel_tasks.pop(conversation_id, None)
+                # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
+                # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
+                # question pour que le prochain rattrapage reparte d'elle.
+                store.set_engine_state(
+                    conversation_id,
+                    turn.backend,
+                    session_id=turn.session_id,
+                    seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
+                )
                 duration_ms = round((time.perf_counter() - agent_start) * 1000, 2)
                 logger.info(
                     "agent.run.completed",
@@ -660,7 +600,7 @@ class TaskRunner:
                     },
                 )
 
-        return limit_reset, limit_message
+        return StreamEnd(completed, agent_status, limit_reset, limit_message)
 
 
 def _serialize_tool_event(event, conversation_id: str, user_email: str | None) -> str:
@@ -794,8 +734,13 @@ def engines() -> list[str]:
 
 
 async def is_limited(backend: str) -> bool:
-    r = await get_redis()
-    return bool(await r.exists(limit_key(backend)))
+    try:
+        r = await get_redis()
+        return bool(await r.exists(limit_key(backend)))
+    except (RedisError, OSError) as error:
+        # Why: Redis en panne ne doit pas arrêter les tours ; sans sa clé, le moteur est tenu pour disponible.
+        logger.warning("limit key of %s unreadable, engine assumed available: %s", backend, error)
+        return False
 
 
 async def mark_backend_limited(backend: str, reset_iso: str | None) -> None:

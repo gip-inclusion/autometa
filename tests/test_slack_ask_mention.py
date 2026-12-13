@@ -9,6 +9,7 @@ from slack_sdk.errors import SlackApiError
 
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, OWNER, PEOPLE, instance, refused, reply, slack
 from web import slack_ask
+from web.stores.turns import CLEAN, FAILED
 
 THREAD = "1700000000.000100"
 EVENT = {"type": "app_mention", "user": "U1", "text": f"<@{BOT}> combien de candidatures ?", "ts": "1700000300.000100"}
@@ -103,7 +104,7 @@ def test_the_thread_since_the_previous_request_is_context_written_by_people_of_t
     ]
     web = slack(mocker, replies[:2])
     first, _, _ = slack_ask.begin(web, EVENT | {"ts": "1700000100.000100", "text": f"<@{BOT}> une première demande"})
-    world.store.end_turn(first, False)
+    world.store.close_turn(first, FAILED)
     web.conversations_replies.return_value = {"messages": replies}
 
     conv_id, asked, _ = slack_ask.begin(web, EVENT)
@@ -274,7 +275,7 @@ def test_a_follow_up_by_someone_else_enters_under_their_certified_identity_and_p
     world.store.owners = {"louis@ailleurs.example"}
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
 
     begun = slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000500.000100"})
 
@@ -292,11 +293,11 @@ def test_each_turn_is_submitted_under_the_identity_of_who_asked(mocker, world):
     mocker.patch.object(slack_ask, "follow", mocker.AsyncMock())
     asyncio.run(slack_ask.asked(web, EVENT))
     conv_id = next(iter(world.store.convs))
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
 
     asyncio.run(slack_ask.asked(web, EVENT | {"user": "U2", "ts": "1700000500.000100"}))
 
-    assert [call.args[3] for call in world.runner.submit.await_args_list] == [OWNER, "louis@ailleurs.example"]
+    assert [turn.user for turn in world.store.turns] == [OWNER, "louis@ailleurs.example"]
 
 
 def test_a_mention_arriving_between_two_turns_waits_behind_those_already_waiting(mocker, world):
@@ -304,7 +305,7 @@ def test_a_mention_arriving_between_two_turns_waits_behind_those_already_waiting
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
-    world.store.end_turn(conv_id, True)
+    world.store.close_turn(conv_id, CLEAN)
 
     begun = slack_ask.begin(web, EVENT | {"user": "U5", "ts": "1700000402.000100", "text": "de Noa"})
 
@@ -320,7 +321,7 @@ def test_a_mention_arriving_between_two_turns_waits_behind_those_already_waiting
 def test_once_its_owner_wrote_from_the_site_a_conversation_only_takes_the_owner_from_slack(mocker, world, user, runs):
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     world.store.update_conversation(conv_id, slack_locked=True)
     web.chat_postMessage.reset_mock()
 
@@ -354,7 +355,7 @@ def test_three_mentions_waiting_together_leave_with_each_thread_message_once(moc
         web.conversations_replies.return_value = {"messages": said}
         slack_ask.begin(web, EVENT | {"ts": f"17000004{rank}5.000100", "text": f"<@{BOT}> demande {rank}"})
 
-    world.store.end_turn(conv_id, True)
+    world.store.close_turn(conv_id, CLEAN)
 
     assert [m["text"] for m in world.store.thread(conv_id)["messages"]] == ["a", "b", "c"]
     assert world.store.thread(conv_id)["through"] == "1700000425.000100"
@@ -387,7 +388,8 @@ def test_a_queued_mention_whose_note_cannot_be_delivered_still_waits_and_signals
 
     assert len(world.store.pending_messages(conv_id)) == 1
     world.runner.notify.assert_awaited_once_with(conv_id, "queue")
-    world.runner.submit.assert_not_awaited()
+    assert len(world.store.turns) == 1
+    world.runner.wake.assert_not_called()
 
 
 def test_a_mention_is_played_on_the_server_loop_then_followed(mocker, world):
@@ -397,7 +399,10 @@ def test_a_mention_is_played_on_the_server_loop_then_followed(mocker, world):
     asyncio.run(slack_ask.asked(web, EVENT))
 
     conv_id = next(iter(world.store.convs))
-    world.runner.submit.assert_awaited_once_with(conv_id, "combien de candidatures ?", [], OWNER)
+    assert [(turn.conversation_id, turn.prompt, turn.user) for turn in world.store.turns] == [
+        (conv_id, "combien de candidatures ?", OWNER)
+    ]
+    world.runner.wake.assert_called_once_with()
     followed.assert_awaited_once_with(web, conv_id)
 
 
@@ -408,18 +413,8 @@ def test_a_mention_delivered_twice_is_played_once(mocker, world):
     asyncio.run(slack_ask.asked(web, EVENT))
     asyncio.run(slack_ask.asked(web, EVENT))
 
-    world.runner.submit.assert_awaited_once()
+    assert len(world.store.turns) == 1
     assert len(world.store.convs) == 1
-
-
-def test_a_turn_that_cannot_be_submitted_is_released(mocker, world):
-    web = slack(mocker)
-    world.runner.submit.side_effect = ConnectionError("redis")
-
-    with pytest.raises(ConnectionError):
-        asyncio.run(slack_ask.asked(web, EVENT))
-
-    assert world.store.get_conversation(next(iter(world.store.convs))).needs_response is False
 
 
 @pytest.mark.parametrize(
@@ -549,7 +544,7 @@ def test_a_thread_long_only_with_those_of_the_requests_waiting_is_joined_whole_a
 def test_a_request_that_could_not_enter_leaves_the_thread_to_be_read_again_by_the_next(mocker, world):
     web = slack(mocker, [reply("U2", "avant", "1700000000.000100")])
     conv_id, _, _ = slack_ask.begin(web, EVENT)
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     later = [reply("U2", "avant", "1700000000.000100"), reply("U2", "entre les deux", "1700000350.000100")]
     web.conversations_replies.return_value = {"messages": later}
     web.chat_postMessage.side_effect = refused(mocker)
@@ -571,7 +566,7 @@ def test_the_owner_of_a_conversation_from_slack_is_written_as_the_site_already_k
 
     assert world.store.get_conversation(conv_id).user_id == "Camille.Martin@inclusion.gouv.fr"
     assert (asked, email) == ("combien de candidatures ?", "Camille.Martin@inclusion.gouv.fr")
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     again = slack_ask.begin(web, EVENT | {"ts": "1700000500.000100"})
     assert again[1] == "combien de candidatures ?"
 
@@ -579,7 +574,7 @@ def test_the_owner_of_a_conversation_from_slack_is_written_as_the_site_already_k
 def test_a_request_that_loses_the_race_with_the_lock_is_told_where_the_conversation_continues(mocker, world):
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     real = world.store.get_conversation
 
     def locked_meanwhile(conv, include_messages=True):
