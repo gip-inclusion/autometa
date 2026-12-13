@@ -163,6 +163,7 @@ class ConversationsMixin:
         conv_type: str = "exploration",
         file_path: Optional[str] = None,
         slack_thread: tuple[str, str] | None = None,
+        private: bool = False,
     ) -> Conversation:
         """Une conversation neuve ; avec `slack_thread` (canal, fil), elle vient de Slack et garde son fil."""
         conv = Conversation(
@@ -172,8 +173,9 @@ class ConversationsMixin:
             origin="slack" if slack_thread else "web",
             slack_channel=slack_thread[0] if slack_thread else None,
             slack_thread_ts=slack_thread[1] if slack_thread else None,
-            # Why: une conversation venue de Slack prend les demandes de toute personne admise dans son fil.
-            access=access.OPEN if slack_thread else access.SHARED,
+            # Why: une conversation venue de Slack prend les demandes de toute personne admise dans son fil, sauf née
+            # hors d'un canal public : elle est alors privée.
+            access=access.RESTRICTED if private else access.OPEN if slack_thread else access.SHARED,
         )
 
         with get_db() as session:
@@ -524,14 +526,29 @@ class ConversationsMixin:
                 c.needs_response = 0
             return ids
 
-    def slack_thread_conversation(self, channel: str, thread_ts: str, user_id: str) -> tuple[str, bool]:
+    def slack_thread_conversation(
+        self, channel: str, thread_ts: str, user_id: str, private: bool = False
+    ) -> tuple[str, bool]:
         """La conversation de ce fil Slack, ouverte pour cette personne si le fil n'en a pas ; et si elle est neuve."""
         try:
-            return self.create_conversation(user_id=user_id, slack_thread=(channel, thread_ts)).id, True
+            return self.create_conversation(
+                user_id=user_id, slack_thread=(channel, thread_ts), private=private
+            ).id, True
         except IntegrityError:
             # Why: l'index unique du fil a refusé une seconde conversation : une autre mention vient de l'ouvrir.
             logger.info("Fil Slack déjà ouvert par une autre demande, conversation reprise")
             return self.slack_conversation(channel, thread_ts), False
+
+    def invite_at_creation(self, conv_id: str, emails: list[str], added_by: str) -> None:
+        """Fait membres d'une conversation qui vient de naître ceux qui y assistent déjà, sans une ligne du fil chacun."""
+        with get_db() as session:
+            conv = lock_conversation(session, conv_id)
+            for email in dict.fromkeys(e.lower() for e in emails):
+                if not access.is_member(conv, email):
+                    # Why: ajoutés à l'instant de la création, c'est à cela que le panneau de partage les reconnaît.
+                    conv.memberships.append(
+                        MemberModel(email=email, added_by=added_by.lower(), added_at=conv.created_at)
+                    )
 
     def clear_slack_message(self, conv_id: str, message_ts: str) -> bool:
         """Oublie le message du bot à compléter si c'est encore celui-ci ; faux si un autre l'a remplacé."""

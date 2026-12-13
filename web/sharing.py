@@ -79,8 +79,15 @@ def members(conv_id: str, actor: str | None) -> list[dict] | None:
             m.email for m in sorted(conv.memberships, key=lambda m: m.added_at)
         ]
         names = dict(session.execute(select(User.email, User.name).where(User.email.in_(emails))).all())
+        # Why: nés avec la conversation, ce sont ceux qui voyaient le canal privé Slack où elle a été demandée.
+        early = {m.email for m in conv.memberships if m.added_at == conv.created_at}
         return [
-            {"email": email, "name": names.get(email) or local_part(email), "owner": access.is_owner(conv, email)}
+            {
+                "email": email,
+                "name": names.get(email) or local_part(email),
+                "owner": access.is_owner(conv, email),
+                "from_channel": email in early,
+            }
             for email in emails
         ]
 

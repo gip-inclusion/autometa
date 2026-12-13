@@ -146,19 +146,63 @@ def by_time(message: dict) -> float:
     return float(message["ts"])
 
 
-def public(web: WebClient, channel: str, hint: str | None) -> bool:
-    """Vrai pour un canal public de notre seul espace ; faux dans le doute : son fil serait lu de tout Autometa."""
-    if hint in ("group", "im", "mpim"):
-        return False
+def place(web: WebClient, channel: str, hint: str | None) -> str:
+    """Où se tient une demande : canal `public` de notre seul espace, canal public `shared` avec une autre organisation, canal `private`, ou `direct` (message direct, conversation de groupe, et dans le doute)."""
+    if hint in ("im", "mpim"):
+        return "direct"
+    if hint == "group":
+        return "private"
     try:
         info = web.conversations_info(channel=channel)["channel"]
     except SlackApiError as error:
-        # Why: sans le scope channels:read, ou pour un canal privé, Slack refuse ; le fil n'est alors pas repris.
-        logger.info("Canal Slack %s tenu pour privé : %s", channel, error.response.get("error"))
-        return False
+        # Why: Slack refuse ce que le bot n'a pas le droit de lire ; le fil n'est alors pas repris, et la conversation
+        # reste à la personne qui demande.
+        logger.info("Canal Slack %s tenu pour un message direct : %s", channel, error.response.get("error"))
+        return "direct"
+    if info.get("is_im") or info.get("is_mpim") or not (info.get("is_channel") or info.get("is_group")):
+        return "direct"
+    if info.get("is_private") or info.get("is_group"):
+        return "private"
     # Why: un canal partagé avec une autre organisation porte des messages de personnes extérieures.
     elsewhere = any(info.get(flag) for flag in ("is_ext_shared", "is_org_shared", "is_pending_ext_shared"))
-    return bool(info.get("is_channel")) and not info.get("is_private") and not elsewhere
+    return "shared" if elsewhere else "public"
+
+
+def channel_people(web: WebClient, channel: str) -> list[tuple[str, dict]]:
+    """Ceux qui voient ce canal privé et qu'Autometa admet : leur identifiant Slack et ce que Slack dit d'eux."""
+    seen, cursor = [], None
+    while True:
+        page = web.conversations_members(channel=channel, limit=200, cursor=cursor)
+        seen += page["members"]
+        cursor = (page.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            break
+    found = []
+    for user_id in seen:
+        try:
+            who = slack_people.person(web, user_id)
+        except (SlackApiError, SlackClientError, OSError) as error:
+            # Why: une personne que Slack ne dit pas à cet instant n'empêche pas d'inviter les autres.
+            logger.info("Membre %s du canal %s non lu dans Slack : %s", user_id, channel, error)
+            continue
+        if admitted(who):
+            found.append((user_id, who))
+    return found
+
+
+def invite_channel(web: WebClient, conv_id: str, channel: str, asker: str) -> None:
+    """Fait membres d'une conversation née dans un canal privé ceux qui voient ce canal à cet instant."""
+    try:
+        people = channel_people(web, channel)
+    except (SlackApiError, SlackClientError, OSError) as error:
+        # Why: sans le droit de lister le canal (groups:read), ou là où le bot n'est pas, la conversation reste à
+        # la personne qui demande ; elle ajoute les autres à la main.
+        logger.warning("Membres du canal privé %s non invités dans la conversation %s : %s", channel, conv_id, error)
+        return
+    for user_id, who in people:
+        # Why: ces personnes n'ont rien fait ; Autometa les apprend, sans leur prêter une visite.
+        users.heard_of(who["email"], who["real_name"], user_id)
+    store.invite_at_creation(conv_id, [who["email"] for _, who in people], asker)
 
 
 def link(conv_id: str) -> dict:
@@ -247,6 +291,13 @@ async def finish(web: WebClient, conv_id: str, question_id: int, ts: str | None,
     if not conv or not ts:
         return
     said, blocks = await asyncio.to_thread(answer, conv_id, question_id)
+    # Why: une conversation devenue privée garde son fil dans un canal que d'autres lisent ; sa réponse n'y va plus.
+    if conv.access == access.RESTRICTED and await asyncio.to_thread(place, web, conv.slack_channel, None) in (
+        "public",
+        "shared",
+    ):
+        said = "La réponse est dans Autometa, réservée aux membres de la conversation."
+        blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
     charts = [block["source"] for block in blocks if block["type"] == "chart"]
     fresh = [await asyncio.to_thread(slack_charts.deposit, web, source) for source in charts]
     # Why: Slack refuse quelques secondes l'image d'un fichier qu'il vient de recevoir.
@@ -642,13 +693,21 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         # Why: une mention dans le fil est une écriture ; qui ne peut plus écrire est renvoyé à la conversation.
         whisper(web, channel, asker, event.get("thread_ts"), LOCKED.format(config.BASE_URL, existing))
         return None
-    kept = thread_of(web, event, existing, public(web, channel, event.get("channel_type")))
+    where = place(web, channel, event.get("channel_type"))
+    kept = thread_of(web, event, existing, where == "public")
     request = readable(web, said.replace(f"<@{workspace['bot']}>", "")).strip() or "(demande sans texte)"
     if chosen:
         asked = f"{who['name']} a demandé : {slack_excerpts.shortened(' '.join(request.split()), 300)}"
         kept = json.dumps(json.loads(kept) | {"asked": asked}, ensure_ascii=False)
     identity = who["email"]
-    conv_id, created = (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity)
+    # Why: hors d'un canal public, la conversation naît privée ; dans un canal privé, ceux qui le voient y assistent
+    # déjà, et en deviennent membres.
+    private = where in ("private", "direct")
+    conv_id, created = (
+        (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity, private)
+    )
+    if created and where == "private":
+        invite_channel(web, conv_id, channel, identity)
     conv = store.get_conversation(conv_id, include_messages=False)
     waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
     # Why: une relance d'une autre personne entre dans la conversation de la première sous son nom et son adresse,

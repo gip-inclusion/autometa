@@ -52,7 +52,7 @@
     <ul class="conv-share-members" id="convShareMembers">
       {% for person in share.people %}
       <li data-member="{{ person.email }}">
-        <span class="conv-share-name">{{ person.name }}{% if person.email == share.user_email %} (vous){% endif %}</span>
+        <span class="conv-share-name">{{ person.name }}{% if person.email == share.user_email %} (vous){% endif %}{% if person.from_channel %} <i class="ri-slack-line text-muted" aria-hidden="true"></i>{% endif %}</span>
         {% if person.owner %}
         <span class="text-muted small">Propriétaire</span>
         {% elif share.is_owner %}
@@ -65,6 +65,9 @@
       </li>
       {% endfor %}
     </ul>
+    {% if share.people | selectattr("from_channel") | list %}
+    <p class="conv-share-note" id="convShareFromChannel"><i class="ri-slack-line" aria-hidden="true"></i> Ajoutés depuis le canal Slack à la création.</p>
+    {% endif %}
     </div>
     <div class="conv-share-part">
     <button type="button" class="btn btn-sm btn-link btn-ico conv-share-link" id="convShareLink" data-link="/c/{{ conv.id }}">

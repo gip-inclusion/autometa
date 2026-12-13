@@ -80,6 +80,7 @@ def test_updates_coming_at_once_do_not_change_the_verb(mocker, world):
 
 def test_the_verb_changes_when_the_agent_moves_and_keeps_what_the_bot_said_it_left_out(mocker, world):
     web, conv_id, _ = started(mocker, world, EVENT | {"channel_type": "group"})
+    web.conversations_info.return_value = {"channel": {"is_channel": True, "is_private": True}}
     ticks = iter(range(0, 10_000, 10))
     mocker.patch.object(slack_ask, "time", mocker.MagicMock(monotonic=lambda: next(ticks)))
     end = lambda: answered(world, conv_id, ("assistant", "Fini.")) or "done:1"  # noqa: E731
