@@ -12,11 +12,10 @@ from sqlalchemy import Text, case, cast, func, select
 from web import audit_notify, audit_ticket, audit_triage
 from web.config import ADMIN_USERS
 from web.db import get_db
-from web.deps import get_current_user, templates
+from web.deps import get_current_user, same_origin, templates
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, AuditSend, Conversation
 
-from .agents import same_origin
 from .html import get_sidebar_data
 
 router = APIRouter()
