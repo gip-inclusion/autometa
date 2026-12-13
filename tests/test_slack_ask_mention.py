@@ -87,15 +87,13 @@ def test_a_lookalike_domain_a_missing_address_or_a_bot_is_not_admitted(who):
 @pytest.mark.parametrize(
     ("email", "admitted"),
     [
-        ("invitee@ailleurs.example", True),
+        ("x@inclusion.gouv.fr", True),
         ("autre@ailleurs.example", False),
         ("x@equipe.inclusion.gouv.fr", False),
     ],
-    ids=["address of the list", "address outside the list", "subdomain"],
+    ids=["address of the domain", "address of another domain", "subdomain"],
 )
-def test_admission_follows_the_entry_rule_of_the_login_domain_or_listed_address(mocker, world, email, admitted):
-    mocker.patch("web.identity.config.ALLOWED_EMAILS", {"invitee@ailleurs.example"})
-
+def test_admission_follows_the_entry_rule_of_the_login_the_domain_alone(email, admitted):
     assert slack_ask.admitted({"email": email, "member": True}) is admitted
 
 

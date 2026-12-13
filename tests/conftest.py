@@ -154,10 +154,9 @@ def client(app):
 IDP_CLIENT_ID, IDP_CLIENT_SECRET = "autometa-test", "test-client-secret"
 IDP_REDIRECT = "http://testserver/oauth2/callback"
 IDP_PASSWORD = "mot-de-passe-de-test"
-# Dans l'ordre : du domaine, de la liste des adresses admises, hors des deux, d'un domaine qui ressemble.
+# Dans l'ordre : du domaine, d'un autre domaine, d'un domaine qui ressemble.
 IDP_ACCOUNTS = {
     "alice@inclusion.gouv.fr": (IDP_PASSWORD, "Alice Martin"),
-    "invitee@example.org": (IDP_PASSWORD, "Inès Vité"),
     "mallory@example.org": (IDP_PASSWORD, "Mallory"),
     "eve@inclusion.gouv.fr.example.org": (IDP_PASSWORD, "Eve"),
 }
@@ -203,7 +202,6 @@ def app_mode(mocker, idp):
     mocker.patch.object(config, "OIDC_CLIENT_SECRET", IDP_CLIENT_SECRET)
     mocker.patch.object(config, "OIDC_REDIRECT_URL", IDP_REDIRECT)
     mocker.patch.object(config, "ALLOWED_EMAIL_DOMAINS", {"inclusion.gouv.fr"})
-    mocker.patch.object(config, "ALLOWED_EMAILS", {"invitee@example.org"})
     login.provider.cache_clear()
     yield provider
     login.provider.cache_clear()

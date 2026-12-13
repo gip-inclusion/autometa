@@ -25,10 +25,9 @@ Toute lecture d'identité passe par `web/identity.py`.
 - **Connexion.** Authlib : découverte, `state`, `nonce`, PKCE S256, vérification de la signature, de
   `iss`, `aud` et de l'expiration du jeton d'identité. L'adresse de retour est lue dans la
   configuration, jamais déduite de la requête.
-- **Règle d'entrée.** Une adresse d'un domaine admis, ou de la liste des adresses admises ; une
-  adresse que le fournisseur dit non vérifiée n'entre pas. La même fonction (`identity.allowed`) juge
-  une demande venue de Slack. Elle est rejouée à chaque requête : retirer une adresse de la liste
-  ferme ses sessions au redémarrage.
+- **Règle d'entrée.** Une adresse d'un domaine admis, rien d'autre ; une adresse que le fournisseur
+  dit non vérifiée n'entre pas. La même fonction (`identity.allowed`) juge une demande venue de
+  Slack. Elle est rejouée à chaque requête : retirer un domaine ferme ses sessions au redémarrage.
 - **Session.** Cookie signé, `HttpOnly`, `SameSite=Lax` ; sur un serveur, `Secure` et préfixe
   `__Host-`. Un jour à compter de la connexion, sans prolongation, puis retour par le fournisseur
   d'identité, qui reconnecte sans rien demander la personne qu'il connaît encore. Le cookie n'est pas révocable un par un : changer `SESSION_SECRET` ferme toutes les
@@ -74,7 +73,6 @@ demande pas de les recopier.
 | `OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` | Client OIDC. |
 | `OAUTH2_PROXY_REDIRECT_URL` | Adresse de retour, `…/oauth2/callback` dans les deux modes. |
 | `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. `*` ou `.domaine`, qu'oauth2-proxy accepte, arrêtent le démarrage dans les deux modes. |
-| `OAUTH2_ALLOWED_EMAILS` | Adresses admises hors de ces domaines. |
 | `ADMIN_USERS` | Admins. Sans cette variable, `admin@localhost` n'est admin que sur un poste local. |
 | `CORS_ALLOWED_ORIGINS` | Origines qui lisent et écrivent sur `/api/query` avec la session du visiteur. Sans cette variable : `https://matometa.osc-fr1.scalingo.io` et `https://autometa.inclusion.gouv.fr` partout, plus `http://localhost:5000` et `http://127.0.0.1:5000` sur un poste local seulement. Posée, elle remplace cette liste en entier, quel que soit l'environnement. |
 
