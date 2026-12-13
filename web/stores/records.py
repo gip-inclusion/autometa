@@ -140,6 +140,7 @@ class Message:
     conversation_id: Optional[str] = None
     type: str = "user"
     content: str = ""
+    author_email: Optional[str] = None
     created_at: datetime = field(default_factory=utcnow)
 
 
@@ -301,6 +302,7 @@ def model_to_message(m: MsgModel) -> Message:
         conversation_id=m.conversation_id,
         type=m.type or m.role,
         content=m.content,
+        author_email=m.author_email,
         created_at=m.timestamp,
     )
 

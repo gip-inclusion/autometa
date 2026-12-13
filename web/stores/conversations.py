@@ -50,12 +50,20 @@ def insert_conversation(session, model: ConvModel) -> str:
     raise RuntimeError("Identifiant de conversation déjà pris à chaque tirage")
 
 
-def insert_message(session, conv: ConvModel, type: str, content: str) -> Message:
-    """Ajoute un message, secrets masqués, à une conversation chargée dans la session ; la première question la titre."""
+def insert_message(session, conv: ConvModel, type: str, content: str, author: str | None = None) -> Message:
+    """Ajoute un message, secrets masqués ; une question est de `author`, ou de la propriétaire, et la première titre."""
     # Why: les sorties d'outil arrivent telles quelles — DSN, jeton Matomo, JWT ont été retrouvés en clair en base.
     content = redact(content)
-    msg = Message(conversation_id=conv.id, type=type, content=content)
-    model = MsgModel(conversation_id=conv.id, type=type, role=type, content=content, timestamp=msg.created_at)
+    written_by = (author or conv.user_id or "").lower() or None if type == "user" else None
+    msg = Message(conversation_id=conv.id, type=type, content=content, author_email=written_by)
+    model = MsgModel(
+        conversation_id=conv.id,
+        type=type,
+        role=type,
+        content=content,
+        author_email=written_by,
+        timestamp=msg.created_at,
+    )
     session.add(model)
     session.flush()
     msg.id = model.id
@@ -96,7 +104,7 @@ def first_group(c: ConvModel) -> list[dict]:
 def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str, bool]:
     """Fait partir ces messages en attente : les questions, le fil Slack des mentions ; et la demande pour l'agent."""
     c.pending_messages = [entry for entry in c.pending_messages if entry not in group] or None
-    sent = [insert_message(session, c, "user", entry["content"]) for entry in group]
+    sent = [insert_message(session, c, "user", entry["content"], entry.get("author")) for entry in group]
     # Why: une mention Slack attend avec le fil venu depuis la demande précédente ; il part en message à part sous
     # les questions, et la dernière demande revient telle que l'agent doit la lire, fil compris.
     threads = [entry["slack"] for entry in group if entry.get("slack")]
@@ -289,6 +297,7 @@ class ConversationsMixin:
                     type=msg.type,
                     role=msg.type,
                     content=msg.content,
+                    author_email=msg.author_email,
                     timestamp=msg.created_at,
                 )
                 session.add(new_msg)
@@ -733,7 +742,7 @@ class ConversationsMixin:
             # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus
             # les demandes des autres ; le verrou se pose avec le message accepté, pas avant.
             c.slack_locked = c.slack_locked or (c.origin == "slack" and author is None)
-            return insert_message(session, c, "user", content)
+            return insert_message(session, c, "user", content, author)
 
     def next_turn(self, conv_id: str) -> Optional[tuple[int, str, str | None, bool]]:
         """Ouvre, si rien ne tourne, le tour de la première personne en attente : question, demande, pour qui, de Slack ?"""
