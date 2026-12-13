@@ -284,8 +284,7 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
             f"{conv}:{message}:{criterion}"
             for conv, message, criterion in session.execute(
                 select(AuditFinding.conversation_id, AuditFinding.message_id, AuditFinding.criterion).where(
-                    AuditFinding.conversation_id.in_({f.conversation_id for f in findings}),
-                    AuditFinding.run_id != run.id,
+                    AuditFinding.conversation_id.in_({f.conversation_id for f in findings})
                 )
             )
         }
@@ -317,6 +316,7 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
                     issue_id=issue_id,
                 )
             )
+            known.add(finding.key)
             counts["recorded"] += 1
             counts["attached"] += issue_id is not None
     return dict(counts)

@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from web import audit_run
+from web import audit, audit_run
 from web.audit_run import Policy
 from web.db import get_db
 from web.helpers import utcnow
@@ -246,6 +246,19 @@ def test_a_finding_already_recorded_by_an_earlier_run_is_not_recorded_twice(mock
 
     audit_run.nightly(POLICY)
 
+    assert findings() == [("aaa", "MINEUR", "unverified", "to_triage")]
+
+
+def test_a_finding_recorded_twice_by_the_same_run_is_stored_once():
+    start_after()
+    _, answer = make_conversation("aaa")
+    run = audit_run.open_run(audit_run.database_rows, POLICY, None, None)
+    found = audit.Finding(**finding("aaa", answer, severity="MINEUR"))
+
+    first = audit_run.record(run, [found, found], {}, {})
+    again = audit_run.record(run, [found], {}, {})
+
+    assert (first, again) == ({"recorded": 1, "duplicate": 1, "attached": 0}, {"duplicate": 1})
     assert findings() == [("aaa", "MINEUR", "unverified", "to_triage")]
 
 
