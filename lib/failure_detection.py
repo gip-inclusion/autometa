@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, insert, select, update
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, delete, insert, select
 
 from lib import dashboard_storage
 from web import access
@@ -61,17 +61,17 @@ def record_failure(
     conversation_id: str, title: str, marker: str, snippet: str, url: str, user_id: str | None = None
 ) -> None:
     with get_engine().begin() as conn:
-        # Why: toute personne connectée lit cette table par /api/query ; d'une conversation privée, elle ne garde ni le
-        # titre, ni l'extrait de la réponse, ni à qui elle est.
-        level = conn.scalar(select(Conversation.access).where(Conversation.id == conversation_id))
-        private = level == access.RESTRICTED
+        # Why: toute personne connectée lit cette table par /api/query ; d'une conversation privée, elle ne garde rien,
+        # pas même qu'une réponse y a échoué.
+        if conn.scalar(select(Conversation.access).where(Conversation.id == conversation_id)) == access.RESTRICTED:
+            return
         conn.execute(
             insert(conversation_failures).values(
                 conversation_id=conversation_id,
-                user_id=None if private else user_id,
-                title=access.PRIVATE_TITLE if private else title,
+                user_id=user_id,
+                title=title,
                 marker=marker,
-                snippet="" if private else snippet,
+                snippet=snippet,
                 url=url,
                 detected_at=datetime.now(timezone.utc),
             )
@@ -79,13 +79,9 @@ def record_failure(
 
 
 def hide(conversation_id: str) -> None:
-    """Retire le titre, l'extrait et la propriétaire des échecs déjà notés d'une conversation qui devient privée."""
+    """Retire les échecs déjà notés d'une conversation qui devient privée."""
     with get_engine().begin() as conn:
-        conn.execute(
-            update(conversation_failures)
-            .where(conversation_failures.c.conversation_id == conversation_id)
-            .values(title=access.PRIVATE_TITLE, snippet="", user_id=None)
-        )
+        conn.execute(delete(conversation_failures).where(conversation_failures.c.conversation_id == conversation_id))
 
 
 def find_failure_marker(text: str) -> str | None:

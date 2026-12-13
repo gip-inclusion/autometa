@@ -4,7 +4,7 @@ import logging
 from collections import Counter
 
 from sqlalchemy import select
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 
 from lib import failure_detection, tag_suggestions
 from lib.ascii_text import fold
@@ -119,11 +119,14 @@ def forget_elsewhere(conv_id: str) -> None:
     for forget in (failure_detection.hide, tag_suggestions.forget_conversation):
         try:
             forget(conv_id)
-        except ProgrammingError:
-            # Why: ces tables de suivi n'existent que là où leurs tâches ont tourné ; leur absence n'empêche pas de régler.
-            logger.info("Pas de table de suivi où retirer la conversation %s", conv_id)
-        except SQLAlchemyError:
-            logger.warning("Traces de la conversation %s restées dans une table de suivi", conv_id, exc_info=True)
+        except SQLAlchemyError as error:
+            # Why: ces tables de suivi n'existent que là où leurs tâches ont tourné ; leur absence n'empêche pas de
+            # régler. Toute autre erreur laisse des traces derrière elle : elle se dit.
+            # 42P01 : le code de Postgres pour une table qui n'existe pas.
+            if getattr(getattr(error, "orig", None), "pgcode", None) == "42P01":
+                logger.info("Pas de table de suivi où retirer la conversation %s", conv_id)
+            else:
+                logger.warning("Traces de la conversation %s restées dans une table de suivi", conv_id, exc_info=True)
 
 
 def add_member(conv_id: str, actor: str | None, email: str) -> bool:

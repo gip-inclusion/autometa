@@ -200,7 +200,8 @@ def ingest_job_output(csv_text: str, model: str = "autometa-jobs", apply: bool =
     for row in csv.DictReader(io.StringIO(csv_text.strip())):
         object_type = (row.get("object_type") or "").strip()
         object_id = (row.get("object_id") or "").strip()
-        if object_type not in COLLECTORS or not object_id:
+        # Why: une conversation a pu devenir privée entre l'export et ce retour ; son titre ne revient pas ici.
+        if object_type not in COLLECTORS or not object_id or is_private(object_type, object_id):
             rejected += 1
             continue
         # Why: un worker peut inventer des termes comme n'importe quel modèle — on refiltre à l'entrée.
@@ -230,6 +231,15 @@ def ingest_job_output(csv_text: str, model: str = "autometa-jobs", apply: bool =
         "tag-suggestions: ingestion job ingested=%d rejected=%d non_appliques=%d", ingested, rejected, not_applied
     )
     return {"ingested": ingested, "rejected": rejected, "not_applied": not_applied}
+
+
+def is_private(object_type: str, object_id: str) -> bool:
+    """Vrai pour une conversation privée à cet instant : rien d'elle ne s'écrit dans les propositions."""
+    if object_type != "conversation":
+        return False
+    with get_db() as session:
+        level = session.scalar(select(Conversation.access).where(Conversation.id == object_id))
+    return level == access.RESTRICTED
 
 
 def forget_conversation(conversation_id: str) -> None:
@@ -289,8 +299,9 @@ def run(
             logger.warning("tag-suggestions: budget épuisé, %d sujet(s) reportés", remaining)
             break
         suggested = suggest_for(subject, taxonomy, valid, model)
-        if suggested is None:
-            failed += 1
+        # Why: l'appel au modèle prend du temps ; une conversation devenue privée entre-temps est laissée de côté.
+        if suggested is None or is_private(subject.object_type, subject.object_id):
+            failed += suggested is None
             continue
         row = {
             "object_type": subject.object_type,
