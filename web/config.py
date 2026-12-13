@@ -94,7 +94,7 @@ DEFAULT_USER = os.getenv("DEFAULT_USER", "admin@localhost")
 
 # Admin users who can see all conversations (comma-separated emails)
 ADMIN_USERS = [
-    email.strip()
+    email.strip().lower()
     for email in os.getenv("ADMIN_USERS", "louisjean.teitelbaum@inclusion.gouv.fr").split(",")
     if email.strip()
 ]
