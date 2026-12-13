@@ -243,8 +243,9 @@ python -m skills.agents.scripts.agents launch --agent <slug>               # tou
 ```
 
 Comme pour `create`, lancer seulement si la réponse de la personne, au tour suivant, accepte ; une
-confirmation ne sert qu'une fois. Une préparation sans contenu (cron sans dernière sortie réussie,
-jeu S3 absent) empêche le run.
+confirmation ne sert qu'une fois, et un agent modifié depuis la proposition demande une nouvelle
+proposition de lancement. Une préparation sans contenu (cron sans dernière sortie réussie, jeu S3
+absent) empêche le run.
 
 ## Livrer un run et relire ses productions
 

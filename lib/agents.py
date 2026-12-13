@@ -443,15 +443,18 @@ def present_launch(slug: str) -> dict:
     """What a run launched now would do, marked as shown so that only a later message may launch it."""
     with get_db() as session:
         agent = active_agent(session, slug)
-        propose(session, slug, "launch", {})
+        propose(session, slug, "launch", {"version": agent.version})
         return {"agent": slug, "preparations": agent.config.get("preparations", []), "version": agent.version}
 
 
 def launch(slug: str) -> dict:
     """Run the agent now, only when confirmed in a later message; the confirmation is spent, never replayed."""
     with get_db() as session:
-        active_agent(session, slug)
-        confirm(session, pending(session, slug, "launch", "lancement"))
+        agent = active_agent(session, slug)
+        proposal = pending(session, slug, "launch", "lancement")
+        if proposal.payload.get("version") != agent.version:
+            raise ValueError(f"l'agent {slug} a changé depuis cette proposition : en proposer une nouvelle")
+        confirm(session, proposal)
     return execute(slug)
 
 

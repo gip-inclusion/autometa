@@ -1228,6 +1228,18 @@ def test_a_confirmation_must_come_from_the_person_the_proposal_was_made_to(
     agents.jobs.trigger_run.assert_not_called()
 
 
+def test_a_launch_proposed_before_the_agent_changed_is_not_run(store, conversation, engine, mocker, preparations):
+    created_v2(conversation, mocker)
+    agents.present_launch(SLUG_V2)
+    changed = agents.plan(CONFIG_V2.replace("schedule: daily", "schedule: weekly"), "Tu lis le backlog produit.")
+    conversation.user_replies("oui aux deux")
+    agents.apply(changed["id"])
+
+    with pytest.raises(ValueError, match="a changé depuis cette proposition"):
+        agents.launch(SLUG_V2)
+    agents.jobs.trigger_run.assert_not_called()
+
+
 def test_jobs_are_not_deleted_once_the_agent_went_to_another_account_after_the_proposal(
     store, conversation, engine, mocker
 ):
