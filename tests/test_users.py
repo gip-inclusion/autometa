@@ -111,15 +111,18 @@ def test_a_person_heard_of_without_a_visit_has_no_visit_date_until_they_come():
     assert last is not None
 
 
-@pytest.mark.parametrize("email, slack_id", [("ana@example.com", "U2"), ("other@example.com", "U1")])
-def test_hearing_of_a_person_or_a_slack_account_already_there_changes_nothing(email, slack_id):
+@pytest.mark.parametrize(
+    "email, slack_id, other",
+    [("ana@example.com", "U2", None), ("other@example.com", "U1", ("Autre Nom", None, None, None))],
+)
+def test_hearing_of_a_person_or_a_slack_account_already_there_changes_nothing_of_who_is_there(email, slack_id, other):
     add_user("ana@example.com", name="Ana Lima", slack_id="U1")
     before = known("ana@example.com")
 
     users.heard_of(email, "Autre Nom", slack_id)
 
     assert known("ana@example.com") == before
-    assert known("other@example.com") is None
+    assert known("other@example.com") == other
 
 
 def test_a_person_heard_of_within_a_transaction_that_is_undone_is_not_kept():
