@@ -1,0 +1,64 @@
+"""Tests de la migration qui répare les identités déjà stockées, jouée par son `upgrade()`."""
+
+import importlib.util
+import uuid
+from pathlib import Path
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import select
+
+from web.database import store
+from web.db import get_db
+from web.models import Conversation, UserFavorite
+
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
+
+MIGRATION = Path(__file__).parent.parent / "alembic/versions/f38627eeb148_repair_stored_identities.py"
+
+
+def upgrade() -> None:
+    spec = importlib.util.spec_from_file_location("identity_repair_migration", MIGRATION)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with get_db() as session, Operations.context(MigrationContext.configure(session.connection())):
+        migration.upgrade()
+
+
+def favorites(tag: str) -> list[tuple[str, str, int]]:
+    with get_db() as session:
+        rows = session.execute(
+            select(UserFavorite.user_id, UserFavorite.item_type, UserFavorite.id)
+            .where(UserFavorite.user_id.ilike(f"%{tag}%"))
+            .order_by(UserFavorite.item_type)
+        )
+        return [tuple(row) for row in rows]
+
+
+def test_a_person_stored_with_capitals_keeps_their_things_under_the_lowercase_address_and_each_favorite_once():
+    tag = uuid.uuid4().hex[:8]
+    stored, shouted, lower = (
+        f"{name}.{tag}@example.org" for name in ("Camille.Martin", "CAMILLE.MARTIN", "camille.martin")
+    )
+    conv = store.create_conversation(user_id=stored)
+    store.flag_conversation(conv.id, shouted, "à revoir")
+    for spelling in (stored, shouted):
+        store.add_favorite(spelling, "conversation", conv.id)
+        store.add_favorite(spelling, "report", "1")
+    store.add_favorite(lower, "report", "1")
+    already_lower = favorites(tag)[-1]
+
+    upgrade()
+    once = favorites(tag)
+    upgrade()
+
+    assert favorites(tag) == once
+    assert [f[:2] for f in once] == [(lower, "conversation"), (lower, "report")]
+    assert already_lower[2] == once[1][2]
+    with get_db() as session:
+        owner = session.execute(
+            select(Conversation.user_id, Conversation.flag_user_id).where(Conversation.id == conv.id)
+        )
+        assert tuple(owner.one()) == (lower, lower)
+    assert [c.id for c in store.list_conversations(user_id=lower)] == [conv.id]
