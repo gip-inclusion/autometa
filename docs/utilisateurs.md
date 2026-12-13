@@ -49,8 +49,9 @@ Chaque conversation porte un réglage, `conversations.access` :
 | `restricted` | sa propriétaire, les admins | sa propriétaire |
 
 La règle vit dans `web/access.py`, sous deux formes qui disent la même chose : des fonctions sur une conversation
-en main, et un filtre SQL pour les listes. Tout geste d'écriture y passe, depuis le site comme depuis Slack. Une
-conversation qu'on ne peut pas lire répond comme une conversation qui n'existe pas.
+en main, et un filtre SQL pour les listes. Les gestes d'écriture y passent, depuis le site comme depuis Slack ;
+valider et abandonner une édition de fiche n'ont pas encore de contrôle. À un geste d'écriture, une conversation
+qu'on ne peut pas lire répond comme une conversation qui n'existe pas.
 
 Sa propriétaire ouvre une conversation, ou en réserve à nouveau l'écriture, depuis le menu de la conversation.
 `restricted` existe dans la règle, mais la page ne la propose pas : les lectures ne la suivent pas encore.
