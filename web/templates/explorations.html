@@ -277,7 +277,11 @@
       {% else %}
       <!-- Read-only notice for shared conversations -->
       <div class="chat-bar chat-bar-readonly">
+        {% if is_admin and current_conv.access == "restricted" %}
+        <span class="text-muted" id="adminReading">Lecture en tant qu'admin.</span>
+        {% else %}
         <span class="text-muted">Lecture seule. Dupliquez la conversation pour continuer de votre côté.</span>
+        {% endif %}
         <button type="button" class="btn btn-sm btn-outline-primary btn-ico" id="forkFromNotice">
           <i class="ri-git-branch-line" aria-hidden="true"></i>
           <span>Dupliquer</span>

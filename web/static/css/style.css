@@ -2660,6 +2660,17 @@ body.has-sidebar {
   color: #adb5bd;
 }
 
+.filter-every {
+  margin: 0.5rem 0 0 0.75rem;
+}
+
+.conv-item-lock {
+  font-size: 14px;
+  color: #6c757d;
+  margin-right: 0.25rem;
+  flex-shrink: 0;
+}
+
 .conv-item-spinner {
   font-size: 14px;
   color: #28a745;

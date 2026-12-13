@@ -55,6 +55,11 @@
             <i class="{{ icon }}"></i> {{ label }}
           </button>
           {% endfor %}
+          {% if is_admin %}
+          <button class="filter-toggle {% if everything %}active{% endif %}" onclick="setParam('toutes', '1', {{ 'false' if everything else 'true' }})">
+            <i class="ri-lock-line"></i> Toutes les conversations
+          </button>
+          {% endif %}
         </div>
         <div class="filter-bar-mobile-row">
           {% for facet in filter_facets %}
@@ -99,6 +104,13 @@
           </button>
           {% endfor %}
         </div>
+        {% if is_admin %}
+        {# Why: un admin lit tout, mais ne trouve ici les conversations privées des autres que s'il le demande. #}
+        <label class="filter-checkbox-item filter-every" id="everyConversation" title="Y compris les conversations privées des autres">
+          <input type="checkbox" {% if everything %}checked{% endif %} onchange="setParam('toutes', '1', this.checked)">
+          <span class="filter-label">Toutes les conversations</span>
+        </label>
+        {% endif %}
       </div>
 
       {% for facet in filter_facets %}
@@ -159,6 +171,7 @@
                 </div>
                 <div class="conv-item-content">
                   <div class="conv-item-row">
+                    {% if conv.access == "restricted" %}<i class="ri-lock-line conv-item-lock" title="Privée" aria-label="Privée"></i>{% endif %}
                     <span class="conv-item-title">{{ conv.title or 'Sans titre' }}</span>
                     {% if conv.is_running %}<i class="ri-loader-4-line ri-spin conv-item-spinner"></i>{% endif %}
                     <span class="conv-item-date">{{ item.formatted_date }}</span>

@@ -91,7 +91,7 @@ def test_a_member_added_by_the_owner_writes_finds_the_conversation_then_leaves_i
     expect(member.locator("#chatInput")).to_have_count(0)
     expect(member.locator("#sidebar-shared")).to_have_count(0)
     open_panel(member)
-    expect(member.locator("#convSharePanel input[name=access]")).to_have_count(2)
+    expect(member.locator("#convSharePanel input[name=access]")).to_have_count(3)
     for radio in member.locator("#convSharePanel input[name=access]").all():
         expect(radio).to_be_disabled()
     expect(member.locator("#convShareAdd, .conv-share-remove, #convShareLeave")).to_have_count(0)

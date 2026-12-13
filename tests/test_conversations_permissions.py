@@ -148,8 +148,8 @@ def test_the_owner_opens_and_closes_the_conversation(client, level):
     assert (kept.access, kept.slack_locked) == (level, False)
 
 
-@pytest.mark.parametrize("level", ["restricted", "public", None])
-def test_the_owner_is_offered_no_other_setting_than_shared_and_open(client, level):
+@pytest.mark.parametrize("level", ["private", "public", None])
+def test_the_owner_is_offered_no_other_setting_than_the_three_levels(client, level):
     conv = conversation(access.SHARED)
 
     status, _ = answer(client, "PUT", API + "/access", {"json": {"access": level}}, conv.id, OWNER)
