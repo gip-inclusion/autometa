@@ -77,6 +77,13 @@ def _s3_default_404(mocker):
 
 
 @pytest.fixture(autouse=True)
+def seen(request, mocker):
+    """Hors intégration, le passage d'une personne n'est pas écrit : la table users demande une base."""
+    if not (request.node.get_closest_marker("integration") or request.node.get_closest_marker("e2e")):
+        return mocker.patch("web.users.seen")
+
+
+@pytest.fixture(autouse=True)
 def _reset_otel_provider():
     # Why: trace.set_tracer_provider() is a Once-guarded global; once any test installs a
     # provider, subsequent set_tracer_provider() calls silently no-op. Reset the guard before

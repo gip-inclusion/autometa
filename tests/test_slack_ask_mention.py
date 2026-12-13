@@ -576,6 +576,18 @@ def test_the_owner_of_a_conversation_from_slack_is_written_as_the_site_already_k
     assert again[1] == "combien de candidatures ?"
 
 
+def test_an_admitted_request_notes_the_person_with_their_slack_account_and_real_name(mocker, world, seen):
+    slack_ask.begin(slack(mocker), EVENT)
+
+    seen.assert_called_once_with(OWNER, "Camille Martin", "U1")
+
+
+def test_a_refused_request_notes_nobody(mocker, world, seen):
+    slack_ask.begin(slack(mocker), EVENT | {"user": "U2"})
+
+    seen.assert_not_called()
+
+
 def test_a_request_that_loses_the_race_with_the_lock_is_told_where_the_conversation_continues(mocker, world):
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)

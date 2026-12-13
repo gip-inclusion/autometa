@@ -25,6 +25,7 @@ from web import (
     slack_excerpts,
     slack_people,
     uploads,
+    users,
 )
 from web.database import store
 from web.helpers import to_local
@@ -634,6 +635,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         whisper(web, channel, asker, event.get("thread_ts"), REFUSAL.format(config.BASE_URL))
         logger.info("Demande Slack refusée : %s n'est pas admis", asker)
         return None
+    users.seen(who["email"], who["real_name"], asker)
     existing = store.slack_conversation(channel, thread_ts)
     held = store.get_conversation(existing, include_messages=False) if existing else None
     if held and held.slack_locked and who["email"] != (held.user_id or "").lower():

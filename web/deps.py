@@ -9,12 +9,14 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import config
+from . import config, users
 from .helpers import format_relative_date
 
 
 def get_current_user(request: Request) -> str:
-    return request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER
+    email = request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER
+    users.seen(email)
+    return email
 
 
 def get_current_user_name(request: Request) -> str | None:
