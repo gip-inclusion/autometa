@@ -131,3 +131,43 @@ def test_on_a_server_the_session_cookie_is_bound_to_the_host_and_to_https(env, c
     )
 
     assert result.stdout.splitlines()[-1] == f"{cookie} {secure} lax 86400"
+
+
+QUERY_FROM = (
+    "from starlette.testclient import TestClient; from web.app import app; client = TestClient(app, headers={{}}); "
+    "asked = {{'Origin': {origin!r}, 'Sec-Fetch-Site': 'cross-site', 'Cookie': 'autometa_session=x'}}; "
+    "print(client.post('/api/query', content='{{}}', headers=asked).json(), "
+    "client.options('/api/query', headers=asked).headers.get('access-control-allow-origin'))"
+)
+
+
+@pytest.mark.parametrize(
+    ("env", "origin", "admitted"),
+    [
+        pytest.param({"AUTOMETA_ENV": "prod"}, "http://localhost:5000", False, id="prod, localhost"),
+        pytest.param({"AUTOMETA_ENV": "staging"}, "http://127.0.0.1:5000", False, id="staging, 127.0.0.1"),
+        pytest.param({"AUTOMETA_ENV": "review"}, "http://localhost:5000", False, id="review app, localhost"),
+        pytest.param({}, "http://localhost:5000", True, id="poste local, localhost"),
+        pytest.param({}, "http://127.0.0.1:5000", True, id="poste local, 127.0.0.1"),
+        pytest.param(
+            {"AUTOMETA_ENV": "prod", "CORS_ALLOWED_ORIGINS": "http://localhost:5000"},
+            "http://localhost:5000",
+            True,
+            id="prod, localhost donné par la variable",
+        ),
+        pytest.param(
+            {"AUTOMETA_ENV": "prod"}, "https://autometa.inclusion.gouv.fr", True, id="prod, adresse de l'application"
+        ),
+    ],
+)
+def test_a_local_origin_writes_on_the_query_route_by_default_only_on_a_local_machine(env, origin, admitted):
+    result = subprocess.run(
+        [sys.executable, "-c", QUERY_FROM.format(origin=origin)],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "DEFAULT_USER": "admin@localhost", **env},
+        check=False,
+    )
+
+    refused = "{'detail': \"requête venue d'une autre origine\"} None\n"
+    assert result.stdout == (f"{{'error': 'JSON body required'}} {origin}\n" if admitted else refused), result.stderr

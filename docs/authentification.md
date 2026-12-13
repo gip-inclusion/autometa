@@ -52,7 +52,10 @@ une requête écrite par un autre site du même domaine : `SameSite=Lax` ne l'ar
 | ni l'un ni l'autre, ni `Cookie` ni `Authorization` (un appelant hors navigateur) | admise |
 | ni l'un ni l'autre, avec `Cookie` ou `Authorization` | refusée, 403 |
 
-Seule exception : `POST /api/query` accepte aussi un `Origin` de `CORS_ALLOWED_ORIGINS`. Un script qui
+Seule exception : `POST /api/query` accepte aussi un `Origin` de `CORS_ALLOWED_ORIGINS`. La garde est
+le seul contrôle d'origine de cette route : un appel d'une page de l'application y passe même quand
+l'adresse de l'application n'est pas dans la liste (review app, poste local), et la route ne lit la
+liste que pour poser les en-têtes CORS de sa réponse. Un script qui
 appelle l'application avec un cookie ou un `Authorization` envoie `Origin` (l'adresse de
 l'application). Dans les tests, tout `TestClient` parle comme une page de l'application
 (`tests/conftest.py`) ; un test de contrefaçon écrit ses propres en-têtes.
@@ -73,6 +76,7 @@ demande pas de les recopier.
 | `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. `*` ou `.domaine`, qu'oauth2-proxy accepte, arrêtent le démarrage dans les deux modes. |
 | `OAUTH2_ALLOWED_EMAILS` | Adresses admises hors de ces domaines. |
 | `ADMIN_USERS` | Admins. Sans cette variable, `admin@localhost` n'est admin que sur un poste local. |
+| `CORS_ALLOWED_ORIGINS` | Origines qui lisent et écrivent sur `/api/query` avec la session du visiteur. Sans cette variable : `https://matometa.osc-fr1.scalingo.io` et `https://autometa.inclusion.gouv.fr` partout, plus `http://localhost:5000` et `http://127.0.0.1:5000` sur un poste local seulement. Posée, elle remplace cette liste en entier, quel que soit l'environnement. |
 
 En mode `app`, l'application refuse de démarrer sans émetteur, client, adresse de retour ou secret
 de session.

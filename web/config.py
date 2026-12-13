@@ -152,17 +152,6 @@ if AUTH_MODE == "app":
 # Why: hors du mode app personne n'ouvre de session ; un secret tiré au démarrage suffit à monter le middleware.
 SESSION_SECRET = SESSION_SECRET or secrets.token_urlsafe(32)
 
-# CORS allowed origins for /api/query (comma-separated URLs)
-CORS_ALLOWED_ORIGINS = {
-    origin.strip()
-    for origin in os.getenv(
-        "CORS_ALLOWED_ORIGINS",
-        "https://matometa.osc-fr1.scalingo.io,https://autometa.inclusion.gouv.fr,"
-        "http://localhost:5000,http://127.0.0.1:5000",
-    ).split(",")
-    if origin.strip()
-}
-
 # Database: PostgreSQL via DATABASE_URL (required)
 DATABASE_URL = (os.getenv("DATABASE_URL") or "").replace("postgres://", "postgresql://")
 
@@ -228,6 +217,19 @@ if ENV.seeds_fixtures:
     # Why: la conversation d'administrateur du jeu de démonstration (lib/review_fixtures.py) appartient
     # à une adresse fictive, pour n'entrer dans l'historique d'aucun administrateur réel.
     ADMIN_USERS.append("admin.demo@example.org")
+
+# CORS allowed origins for /api/query (comma-separated URLs)
+# Why: une origine de cette liste lit et écrit sur /api/query avec la session du visiteur ; sur un serveur,
+# une page servie sur le port 5000 du poste du visiteur n'en fait partie que si la variable la nomme.
+CORS_ALLOWED_ORIGINS = {
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "https://matometa.osc-fr1.scalingo.io,https://autometa.inclusion.gouv.fr"
+        + ("" if ENV.is_server else ",http://localhost:5000,http://127.0.0.1:5000"),
+    ).split(",")
+    if origin.strip()
+}
 
 if not ENV.is_server and "ADMIN_USERS" not in os.environ:
     # Why: l'identité par défaut d'un poste local y est admin ; sur un serveur elle ne l'est jamais.

@@ -9,6 +9,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import select
 
+from web import users
 from web.database import store
 from web.db import get_db
 from web.models import Conversation, User, UserFavorite
@@ -18,12 +19,16 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 MIGRATION = Path(__file__).parent.parent / "alembic/versions/f38627eeb148_repair_stored_identities.py"
 
 
-def upgrade() -> None:
+def load_migration():
     spec = importlib.util.spec_from_file_location("identity_repair_migration", MIGRATION)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
+    return migration
+
+
+def upgrade() -> None:
     with get_db() as session, Operations.context(MigrationContext.configure(session.connection())):
-        migration.upgrade()
+        load_migration().upgrade()
 
 
 def favorites(tag: str) -> list[tuple[str, str, int]]:
@@ -83,3 +88,32 @@ def test_a_slack_request_whose_asker_has_a_parenthesis_in_their_name_goes_back_t
     assert [m.author_email for m in store.get_conversation(conv_id).messages] == [alice, bob, bob, alice, None]
     with get_db() as session:
         assert session.scalars(select(User.email).where(User.email.in_([alice, bob, chloe]))).all() == [bob]
+
+
+def test_the_copies_of_a_slack_request_given_back_to_its_asker_follow_it_at_every_level():
+    tag = uuid.uuid4().hex[:8]
+    alice, bob, chloe, david = (f"{name}.{tag}@example.org" for name in ("alice", "bob", "chloe", "david"))
+    request = f"Bob (PDI) ({bob}) : de Bob"
+    conv_id, _ = store.slack_thread_conversation("C0REPAIR", f"{uuid.uuid4().int % 10**10}.000100", alice)
+    store.add_message(conv_id, "user", "d'Alice")
+    store.add_message(conv_id, "user", request)
+    store.add_message(conv_id, "assistant", "réponse")
+    copy = store.fork_conversation(conv_id, chloe)
+    store.add_message(copy.id, "user", f"Bob (PDI) ({bob}) : cité par Chloé dans sa copie")
+    copy_of_copy = store.fork_conversation(copy.id, david)
+    copied = [("d'Alice", alice), (request, bob), ("réponse", None)]
+    in_the_copy = [*copied, (f"Bob (PDI) ({bob}) : cité par Chloé dans sa copie", chloe)]
+
+    upgrade()
+    upgrade()
+
+    for conv, expected in ((conv_id, copied), (copy.id, in_the_copy), (copy_of_copy.id, in_the_copy)):
+        assert [(m.content, m.author_email) for m in store.get_conversation(conv).messages] == expected
+
+
+def test_the_migration_lowercases_every_address_column_of_the_model_but_the_two_already_written_in_lowercase():
+    already_lower = [("users", "email"), ("messages", "author_email")]
+
+    assert sorted(load_migration().STORED_ADDRESSES + already_lower) == sorted(
+        (column.table.name, column.name) for column in users.email_columns()
+    )

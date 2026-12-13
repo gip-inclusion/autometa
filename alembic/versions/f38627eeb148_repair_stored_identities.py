@@ -11,8 +11,7 @@ down_revision: Union[str, Sequence[str], None] = "a4c7e1b93f25"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-# Why: users.email et messages.author_email n'y sont pas, la migration précédente les écrit en minuscules ; relire
-# messages allongerait le verrou qu'elle tient sur la table.
+# Why: users.email et messages.author_email n'y sont pas, cette migration et la précédente les écrivent en minuscules.
 STORED_ADDRESSES = [
     ("conversations", "user_id"),
     ("conversations", "flag_user_id"),
@@ -63,9 +62,31 @@ ASKED_FROM_SLACK = r"""
     ON CONFLICT (email) DO NOTHING
 """
 
+# Why: la migration précédente a donné aux messages recopiés l'auteur que leur source avait alors, la propriétaire ;
+# une copie ne garde pas l'origine Slack, elle reprend donc l'auteur que sa source a maintenant. Un message déjà
+# attribué à l'un des auteurs possibles de sa source reste tel quel, sinon deux sources jumelles l'échangeraient
+# sans fin.
+COPIED = """
+    UPDATE messages m SET author_email = o.author_email
+    FROM conversations c, messages o
+    WHERE c.id = m.conversation_id AND c.forked_from IS NOT NULL AND coalesce(m.type, m.role) = 'user'
+      AND m.timestamp < c.created_at
+      AND o.conversation_id = c.forked_from AND coalesce(o.type, o.role) = 'user'
+      AND o.timestamp = m.timestamp AND o.content = m.content AND o.author_email IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM messages twin
+          WHERE twin.conversation_id = c.forked_from AND coalesce(twin.type, twin.role) = 'user'
+            AND twin.timestamp = m.timestamp AND twin.content = m.content
+            AND twin.author_email IS NOT DISTINCT FROM m.author_email
+      )
+"""
+
 
 def upgrade() -> None:
     op.execute(sa.text(ASKED_FROM_SLACK))
+    # Why: une copie de copie attend que sa source soit corrigée ; chaque passe descend d'un niveau.
+    while op.get_bind().execute(sa.text(COPIED)).rowcount:
+        pass
     op.execute(sa.text(FAVORITES_ONCE))
     for table, column in STORED_ADDRESSES:
         stored = sa.table(table, sa.column(column)).c[column]
