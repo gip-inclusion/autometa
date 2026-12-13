@@ -58,7 +58,7 @@ def mention_adds(conv, email: str | None) -> bool:
     return is_owner(conv, email)
 
 
-def readable_by(email: str | None, as_admin: bool = True) -> ColumnElement[bool]:
+def readable_by(email: str | None, *, as_admin: bool) -> ColumnElement[bool]:
     """Le filtre des conversations que cette personne peut lire, `can_read` ; sans `as_admin`, ce qu'une liste lui montre."""
     # Why: un admin lit tout par son lien, mais une liste ne lui montre les conversations privées des autres que s'il
     # le demande : sans cela, il y voit ce qu'il verrait sans être admin.

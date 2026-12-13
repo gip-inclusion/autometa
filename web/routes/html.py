@@ -165,8 +165,9 @@ def index(request: Request, user_email: str = Depends(get_current_user)):
 
     conv_ids = [ref.item_id for ref in pins + favs if ref.item_type == "conversation"]
     report_ids = [int(ref.item_id) for ref in pins + favs if ref.item_type == "report" and ref.item_id.isdigit()]
-    # Why: une épingle ou un favori sur une conversation que la personne ne lit pas, ou plus, ne lui en dit rien.
-    conversations_by_id = store.get_conversations_by_ids(conv_ids, access.readable_by(user_email))
+    # Why: une épingle ou un favori sur une conversation que la personne ne lit pas, ou plus, ne lui en dit rien ;
+    # l'accueil est une liste, un admin y voit ce qu'il verrait sans l'être.
+    conversations_by_id = store.get_conversations_by_ids(conv_ids, access.readable_by(user_email, as_admin=False))
     reports_by_id = store.get_reports_by_ids(report_ids)
 
     pinned = []

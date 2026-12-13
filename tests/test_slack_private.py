@@ -82,8 +82,9 @@ def test_a_request_is_placed_by_what_slack_says_of_its_channel_and_unknown_in_do
     assert slack_ask.place(web, CHANNEL, hint) == expected
 
 
-def test_a_request_in_a_public_channel_opens_a_conversation_open_to_all_with_no_members(mocker, world):
-    web, conv = asked_in(mocker, world, EVERYONE, info=PUBLIC)
+@pytest.mark.parametrize("info", [PUBLIC, PUBLIC | {"is_ext_shared": True}], ids=["ours alone", "shared outside"])
+def test_a_request_in_a_public_channel_opens_a_conversation_open_to_all_with_no_members(mocker, world, info):
+    web, conv = asked_in(mocker, world, EVERYONE, info=info)
 
     assert (conv.access, conv.user_id, conv.members) == (access.OPEN, OWNER, [])
     web.conversations_members.assert_not_called()

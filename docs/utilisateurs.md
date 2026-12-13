@@ -135,6 +135,14 @@ conversation de groupe, elle naît privée pour la seule personne qui demande. L
 lu. Si la propriétaire rend privée une conversation née dans un canal public, ses réponses suivantes ne vont plus
 dans le fil : le message y renvoie à Autometa.
 
+La réponse d'une conversation née dans un canal privé ou un message à plusieurs y est postée : ceux qui voient ce
+fil la lisent dans Slack sans être membres de la conversation, qu'ils aient rejoint le canal ensuite, que la
+propriétaire les ait retirés, ou qu'ils soient les autres personnes d'une conversation de groupe. Les membres sont
+fixés à la création ; Slack n'est pas suivi.
+
+L'outil d'historique de l'agent ne relit une conversation privée, et n'en cite le titre, que dans une conversation
+privée que la personne du tour lit seule : ce qu'il écrit reste dans la conversation où il tourne.
+
 Ce n'est pas une barrière contre l'agent lui-même, qui a la base à sa portée, ni contre un tableau de bord servi
 sous `/interactive/`, dont le code tourne au nom de qui l'ouvre.
 

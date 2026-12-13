@@ -75,7 +75,7 @@ def test_a_guest_is_a_member_who_does_not_own_the_conversation(email):
 def conversations_of_every_kind() -> dict:
     """Une conversation par réglage, par propriétaire, avec et sans membre."""
     made = {}
-    for level, owner, guest in itertools.product(LEVELS, (OWNER, OTHER, None, ""), (MEMBER, None)):
+    for level, owner, guest in itertools.product(LEVELS, (OWNER, OWNER.title(), OTHER, None, ""), (MEMBER, None)):
         conv = store.create_conversation(user_id=owner)
         store.update_conversation(conv.id, access=level)
         if guest:
@@ -96,7 +96,7 @@ def listed(made: dict, sql_filter) -> set[str]:
 def test_the_sql_filter_lists_exactly_what_the_rule_lets_read(email):
     made = conversations_of_every_kind()
 
-    readable = listed(made, access.readable_by(email))
+    readable = listed(made, access.readable_by(email, as_admin=True))
 
     assert readable == {conv_id for conv_id, conv in made.items() if access.can_read(conv, email)}
     assert len(readable) < len(made) or email == ADMIN

@@ -22,7 +22,7 @@ def item_exists(item_type: str, item_id: str, user_email: str) -> bool:
     """Vrai si l'objet existe ; une conversation que la personne ne lit pas n'existe pas pour elle."""
     if item_type == "conversation":
         conv = store.get_conversation(item_id, include_messages=False)
-        return conv is not None and access.can_read(conv, user_email)
+        return conv is not None and access.can_read_as_anyone(conv, user_email)
     if item_type == "report":
         return item_id.isdigit() and store.get_report(int(item_id)) is not None
     dashboard = store.get_dashboard(item_id)

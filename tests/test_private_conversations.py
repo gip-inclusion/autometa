@@ -140,7 +140,9 @@ def test_the_list_marks_a_private_conversation_with_a_lock_and_no_other(client):
 
     assert "conv-item-lock" in page(client, "/conversations", OWNER)
 
-    store.update_conversation(store.list_conversations_with_tags(access.readable_by(OWNER))[0][0].id, access="shared")
+    store.update_conversation(
+        store.list_conversations_with_tags(access.readable_by(OWNER, as_admin=True))[0][0].id, access="shared"
+    )
 
     assert "conv-item-lock" not in page(client, "/conversations", OWNER)
 
@@ -216,7 +218,7 @@ def test_tag_counts_ignore_the_private_conversations_of_others(email):
 def test_tag_counts_include_every_private_conversation_for_an_admin_who_asks_for_everything():
     tagged(conversation(), "secret")
 
-    assert tag_counts(access.readable_by(ADMIN)) == {"secret": 1}
+    assert tag_counts(access.readable_by(ADMIN, as_admin=True)) == {"secret": 1}
 
 
 @pytest.mark.parametrize("email, query, offered", [(MEMBER, "", True), (OTHER, "", False), (ADMIN, "", False)])
@@ -290,9 +292,9 @@ def test_the_home_page_shows_a_pinned_private_conversation_to_whoever_can_read_i
 
     text = page(client, "/", email)
 
-    assert (f'href="/c/{conv_id}"' in text) is (email != OTHER)
-    assert (TITLE in text) is (email != OTHER)
-    assert "tamanoir" not in text or email != OTHER
+    assert (f'href="/c/{conv_id}"' in text) is (email in MEMBERS)
+    assert (TITLE in text) is (email in MEMBERS)
+    assert "tamanoir" not in text or email in MEMBERS
 
 
 def test_the_home_page_shows_the_label_of_a_pinned_private_conversation_without_title_to_its_members_only(client):
@@ -303,7 +305,7 @@ def test_the_home_page_shows_the_label_of_a_pinned_private_conversation_without_
     assert "tamanoir" not in page(client, "/", OTHER)
 
 
-@pytest.mark.parametrize("email, kept", [(OWNER, True), (MEMBER, True), (OTHER, False), (ADMIN, True)])
+@pytest.mark.parametrize("email, kept", [(OWNER, True), (MEMBER, True), (OTHER, False), (ADMIN, False)])
 def test_a_favorite_no_longer_shows_a_conversation_that_became_private_to_who_cannot_read_it(client, email, kept):
     conv_id = conversation(access.SHARED)
     store.add_favorite(email, "conversation", conv_id)
@@ -319,8 +321,8 @@ def test_a_favorite_no_longer_shows_a_conversation_that_became_private_to_who_ca
 # 7. La mise en favori
 
 
-@pytest.mark.parametrize("email, status", [(OWNER, 200), (MEMBER, 200), (ADMIN, 200), (OTHER, 404)])
-def test_a_private_conversation_is_favorited_only_by_whoever_can_read_it(client, email, status):
+@pytest.mark.parametrize("email, status", [(OWNER, 200), (MEMBER, 200), (ADMIN, 404), (OTHER, 404)])
+def test_a_private_conversation_is_favorited_only_by_its_members(client, email, status):
     favorite = client.post(f"/api/favorites/conversation/{conversation()}", **signed_in(email))
     unknown = client.post(f"/api/favorites/conversation/{new_conv_id()}", **signed_in(email))
 
@@ -386,12 +388,13 @@ def tracking():
         conn.execute(tag_suggestions.tag_suggestions.delete())
 
 
-def failure(conv_id: str) -> tuple[str, str, str | None]:
-    """Ce que le suivi des échecs garde d'une conversation : son titre, l'extrait, sa propriétaire."""
+def failure(conv_id: str) -> tuple[str, str, str | None] | None:
+    """Ce que le suivi des échecs garde d'une conversation, s'il en garde : son titre, l'extrait, sa propriétaire."""
     table = failure_detection.conversation_failures
     kept = select(table.c.title, table.c.snippet, table.c.user_id).where(table.c.conversation_id == conv_id)
     with get_engine().begin() as conn:
-        return tuple(conn.execute(kept).one())
+        found = conn.execute(kept).one_or_none()
+    return found and tuple(found)
 
 
 def record_failure(conv_id: str) -> None:
@@ -423,12 +426,12 @@ def suggest(conv_id: str) -> None:
 @pytest.mark.parametrize(
     "level, stored",
     [
-        (access.RESTRICTED, (access.PRIVATE_TITLE, "", None)),
+        (access.RESTRICTED, None),
         (access.SHARED, (TITLE, "désolé pour les pangolins", OWNER)),
         (access.OPEN, (TITLE, "désolé pour les pangolins", OWNER)),
     ],
 )
-def test_a_failure_is_recorded_without_title_excerpt_or_owner_of_a_private_conversation(level, stored):
+def test_no_failure_is_recorded_of_a_private_conversation(level, stored):
     conv_id = conversation(level)
 
     record_failure(conv_id)
@@ -437,14 +440,14 @@ def test_a_failure_is_recorded_without_title_excerpt_or_owner_of_a_private_conve
 
 
 @pytest.mark.usefixtures("tracking")
-def test_hiding_blanks_the_failures_already_recorded_of_one_conversation_only():
+def test_hiding_removes_the_failures_already_recorded_of_one_conversation_only():
     hidden, kept = conversation(access.SHARED), conversation(access.SHARED)
     record_failure(hidden)
     record_failure(kept)
 
     failure_detection.hide(hidden)
 
-    assert failure(hidden) == (access.PRIVATE_TITLE, "", None)
+    assert failure(hidden) is None
     assert failure(kept) == (TITLE, "désolé pour les pangolins", OWNER)
 
 
@@ -458,7 +461,7 @@ def test_making_a_conversation_private_forgets_what_tracking_tables_kept_of_it(l
 
     assert sharing.set_access(conv_id, OWNER, level)
 
-    assert (failure(conv_id) == (access.PRIVATE_TITLE, "", None)) is forgotten
+    assert (failure(conv_id) is None) is forgotten
     assert (suggestions(conv_id) == []) is forgotten
     assert failure(other) == (TITLE, "désolé pour les pangolins", OWNER)
     assert len(suggestions(other)) == 1
@@ -532,13 +535,51 @@ def test_the_agent_finds_no_private_conversation_its_person_is_not_a_member_of_e
     assert errors[0] == errors[1] == "Error: conversation not found: <id>\n"
 
 
-@pytest.mark.parametrize("email", MEMBERS)
-def test_the_agent_rereads_a_private_conversation_for_its_members(mocker, capsys, email):
-    run_history(mocker, "--show", conversation(), user=email)
+def test_the_agent_rereads_a_private_conversation_in_a_private_conversation_its_person_reads_alone(mocker, capsys):
+    here = conversation(member=None, title="Ici")
+
+    run_history(mocker, "--show", conversation(), user=OWNER, current=here)
 
     out = capsys.readouterr().out
     assert TITLE in out
     assert SAID in out
+
+
+@pytest.mark.parametrize(
+    "level, member",
+    [(access.SHARED, None), (access.OPEN, None), (access.RESTRICTED, MEMBER), (None, None)],
+    ids=["shared", "open", "private-with-a-member", "no-current-conversation"],
+)
+def test_the_agent_does_not_reread_a_private_conversation_where_others_would_read_it(mocker, capsys, level, member):
+    here = conversation(level, member=member, title="Ici") if level else None
+
+    with pytest.raises(SystemExit) as stopped:
+        run_history(mocker, "--show", conversation(), user=OWNER, current=here)
+
+    out, err = capsys.readouterr()
+    assert (stopped.value.code, out) == (1, "")
+    assert "private conversation" in err and TITLE not in err
+
+
+def test_the_periodic_tagger_writes_nothing_of_a_conversation_gone_private_while_it_worked(mocker):
+    conv_id = conversation(access.SHARED)
+    mocker.patch.object(
+        tag_suggestions, "suggest_for", side_effect=lambda *_: sharing.set_access(conv_id, OWNER, "restricted") and []
+    )
+
+    tag_suggestions.run("conversation", apply=False)
+
+    assert suggestions(conv_id) == []
+
+
+def test_a_job_output_writes_nothing_back_of_a_conversation_gone_private_since_its_export():
+    conv_id, shared = conversation(), conversation(access.SHARED)
+    rows = f"object_type,object_id,title,tags\nconversation,{conv_id},{TITLE},\nconversation,{shared},{TITLE},\n"
+
+    tag_suggestions.ingest_job_output(rows, apply=False)
+
+    assert suggestions(conv_id) == []
+    assert len(suggestions(shared)) == 1
 
 
 @pytest.mark.parametrize(
