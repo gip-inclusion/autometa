@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 
 from lib import attio, brevo
 from lib.query import CallerType, execute_query
+from web import identity
 from web.config import CORS_ALLOWED_ORIGINS
 
 router = APIRouter(prefix="/api")
@@ -72,7 +73,14 @@ def coerce_timeout(value) -> int:
 # - we should check that caller & tiemout are actually used.
 # - manual handling of every possible exception : we should RAISE.
 # In general the function makes me nervous.
-@router.api_route("/query", methods=["POST", "OPTIONS"])
+@router.options("/query")
+@identity.public
+def preflight(request: Request):
+    """Why: le navigateur envoie le contrôle préalable CORS sans cookie ; exiger une session le ferait toujours échouer."""
+    return Response(status_code=204, headers=cors_headers(request.headers.get("Origin")))
+
+
+@router.post("/query")
 async def query(request: Request):
     """
     Execute a query against Metabase or Matomo.
@@ -100,10 +108,6 @@ async def query(request: Request):
     """
     origin = request.headers.get("Origin")
     cors = cors_headers(origin)
-
-    # Handle preflight
-    if request.method == "OPTIONS":
-        return Response(status_code=204, headers=cors)
 
     # Check origin
     if origin and origin not in CORS_ALLOWED_ORIGINS:

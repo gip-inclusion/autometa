@@ -22,7 +22,8 @@ from web.routes import login
 
 MEMBER, LISTED, OUTSIDER, LOOKALIKE = IDP_ACCOUNTS
 STATUS = "/api/auth/status"
-PUBLIC = {("GET", "/login"), ("GET", "/oauth2/callback"), ("POST", "/logout"), ("GET", "/logout")}
+LOGIN_ROUTES = {("GET", "/login"), ("GET", "/oauth2/callback"), ("POST", "/logout"), ("GET", "/logout")}
+PUBLIC = LOGIN_ROUTES | {("OPTIONS", "/api/query")}
 
 
 @pytest.fixture
@@ -69,7 +70,7 @@ def gated_routes() -> list[tuple[str, str]]:
     )
 
 
-def test_every_route_is_behind_the_gate_and_only_the_login_routes_are_public():
+def test_every_route_is_behind_the_gate_and_only_the_login_routes_and_the_cors_preflight_are_public():
     routes = [route for route in app.routes if isinstance(route, APIRoute)]
     mounts = [route for route in app.routes if isinstance(route, Mount)]
 
@@ -111,6 +112,26 @@ def test_a_page_asked_by_a_browser_is_sent_to_login_with_its_address(app_mode, c
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login?next=%2Fc%2Fabc%3Fx%3D1"
+
+
+@pytest.mark.parametrize("mode", ["proxy", "app"])
+@pytest.mark.parametrize(
+    ("origin", "allowed"), [("https://tableaux.example.org", True), ("https://ailleurs.example.org", False)]
+)
+def test_the_cors_preflight_of_the_query_route_is_answered_without_a_session(mocker, client, mode, origin, allowed):
+    mocker.patch.object(config, "AUTH_MODE", mode)
+    mocker.patch("web.routes.query.CORS_ALLOWED_ORIGINS", {"https://tableaux.example.org"})
+    asked = {"Origin": origin, "Access-Control-Request-Method": "POST", "Sec-Fetch-Site": "cross-site"}
+
+    response = client.options("/api/query", headers=asked)
+
+    assert response.status_code == 204
+    assert response.headers.get("Access-Control-Allow-Origin") == (origin if allowed else None)
+    assert response.headers.get("Access-Control-Allow-Credentials") == ("true" if allowed else None)
+
+
+def test_in_app_mode_the_query_itself_still_asks_for_a_session(app_mode, client):
+    assert client.post("/api/query", json={"source": "matomo"}).status_code == 401
 
 
 def test_login_goes_to_the_provider_with_state_nonce_and_pkce(app_mode, client):
@@ -289,7 +310,7 @@ def test_a_provider_that_does_not_answer_gives_a_page_not_a_crash(app_mode, mock
     assert "Connexion indisponible" in response.text
 
 
-@pytest.mark.parametrize(("method", "path"), sorted(PUBLIC))
+@pytest.mark.parametrize(("method", "path"), sorted(LOGIN_ROUTES))
 def test_behind_the_proxy_the_login_routes_do_not_exist(client, method, path):
     assert client.request(method, path).status_code == 404
 

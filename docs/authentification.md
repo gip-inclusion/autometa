@@ -17,8 +17,9 @@ Toute lecture d'identité passe par `web/identity.py`.
 ## Mode `app`
 
 - **Porte fermée par défaut.** Chaque route de l'application exige une session, sauf celles que leur
-  fonction marque `@identity.public` : aujourd'hui les seules routes de connexion (`/login`,
-  `/oauth2/callback`, `/logout`). Les montages (`/static`, `/common`) demandent la session eux aussi.
+  fonction marque `@identity.public` : aujourd'hui les routes de connexion (`/login`,
+  `/oauth2/callback`, `/logout`) et le contrôle préalable CORS de `/api/query` (`OPTIONS`, que le
+  navigateur envoie sans cookie ; la requête elle-même exige la session). Les montages (`/static`, `/common`) demandent la session eux aussi.
   `tests/test_login.py` parcourt toutes les routes de l'application réelle et échoue quand une route
   publique apparaît sans y être inscrite.
 - **Connexion.** Authlib : découverte, `state`, `nonce`, PKCE S256, vérification de la signature, de
