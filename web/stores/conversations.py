@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from itertools import takewhile
 from typing import Optional
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import ColumnElement, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from web import access, config, session_sync, slack_context
@@ -268,11 +268,12 @@ class ConversationsMixin:
                 updated_at=c.updated_at,
             )
 
-    def get_conversations_by_ids(self, conv_ids: list[str]) -> dict[str, Conversation]:
+    def get_conversations_by_ids(self, conv_ids: list[str], readable: ColumnElement[bool]) -> dict[str, Conversation]:
+        """Celles de ces conversations que `readable` laisse passer, par identifiant."""
         if not conv_ids:
             return {}
         with get_db() as session:
-            models = session.scalars(select(ConvModel).where(ConvModel.id.in_(conv_ids))).all()
+            models = session.scalars(select(ConvModel).where(ConvModel.id.in_(conv_ids), readable)).all()
             return {
                 c.id: Conversation(
                     id=c.id,
@@ -394,13 +395,13 @@ class ConversationsMixin:
             rows = session.execute(stmt).all()
             return [conv_with_report_row(conv, report_id, report_title) for conv, report_id, report_title in rows]
 
-    def list_conversation_authors(self) -> list[dict]:
-        """Personnes ayant des conversations, avec leur nombre — les plus prolifiques d'abord."""
+    def list_conversation_authors(self, readable: ColumnElement[bool]) -> list[dict]:
+        """Personnes ayant des conversations que `readable` laisse passer, avec leur nombre — les plus prolifiques d'abord."""
         with get_db() as session:
             stmt = (
                 select(ConvModel.user_id, func.count(ConvModel.id))
                 .where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)))
-                .where(ConvModel.user_id.is_not(None))
+                .where(ConvModel.user_id.is_not(None), readable)
                 .group_by(ConvModel.user_id)
                 .order_by(func.count(ConvModel.id).desc(), ConvModel.user_id)
             )
@@ -444,27 +445,6 @@ class ConversationsMixin:
                 for c in rows
             ]
 
-    def list_pinned_conversations(self) -> list[Conversation]:
-        with get_db() as session:
-            stmt = (
-                select(ConvModel, PinModel.pinned_at, PinModel.label)
-                .join(PinModel, (PinModel.item_id == ConvModel.id) & (PinModel.item_type == "conversation"))
-                .order_by(PinModel.pinned_at)
-            )
-            rows = session.execute(stmt).all()
-            return [
-                Conversation(
-                    id=c.id,
-                    user_id=c.user_id,
-                    title=c.title,
-                    pinned_at=p_at,
-                    pinned_label=p_label,
-                    created_at=c.created_at,
-                    updated_at=c.updated_at,
-                )
-                for c, p_at, p_label in rows
-            ]
-
     def get_active_knowledge_conversation(
         self, file_path: str, user_id: Optional[str] = None
     ) -> Optional[Conversation]:
@@ -500,11 +480,11 @@ class ConversationsMixin:
                 updated_at=c.updated_at,
             )
 
-    def list_active_knowledge_conversations(self) -> list[Conversation]:
+    def list_active_knowledge_conversations(self, readable: ColumnElement[bool]) -> list[Conversation]:
         with get_db() as session:
             models = session.scalars(
                 select(ConvModel)
-                .where(ConvModel.conv_type == "knowledge", ConvModel.status == "active")
+                .where(ConvModel.conv_type == "knowledge", ConvModel.status == "active", readable)
                 .order_by(ConvModel.updated_at.desc())
             ).all()
 

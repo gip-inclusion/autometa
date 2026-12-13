@@ -31,8 +31,13 @@ def is_member(conv, email: str | None) -> bool:
     return is_owner(conv, email) or is_guest(conv, email)
 
 
+def can_read_as_anyone(conv, email: str | None) -> bool:
+    """Ce que la personne lit sans être admin : c'est ce que montrent les listes, et ce que l'agent relit pour elle."""
+    return conv.access != RESTRICTED or is_member(conv, email)
+
+
 def can_read(conv, email: str | None) -> bool:
-    return conv.access != RESTRICTED or is_member(conv, email) or is_admin(email)
+    return can_read_as_anyone(conv, email) or is_admin(email)
 
 
 def can_write(conv, email: str | None) -> bool:
@@ -44,9 +49,11 @@ def mention_adds(conv, email: str | None) -> bool:
     return is_owner(conv, email)
 
 
-def readable_by(email: str | None) -> ColumnElement[bool]:
-    """Le filtre des conversations que cette personne peut lire : la même règle que `can_read`."""
-    if is_admin(email):
+def readable_by(email: str | None, as_admin: bool = True) -> ColumnElement[bool]:
+    """Le filtre des conversations que cette personne peut lire, `can_read` ; sans `as_admin`, ce qu'une liste lui montre."""
+    # Why: un admin lit tout par son lien, mais une liste ne lui montre les conversations privées des autres que s'il
+    # le demande : sans cela, il y voit ce qu'il verrait sans être admin.
+    if as_admin and is_admin(email):
         return true()
     if not email:
         return Conversation.access != RESTRICTED

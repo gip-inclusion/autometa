@@ -4,9 +4,12 @@ import argparse
 import re
 import sys
 
-from web import config
+from sqlalchemy import true
+
+from web import access, config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
+from web.models import Conversation
 
 
 def main() -> None:
@@ -34,7 +37,9 @@ def main() -> None:
             else re.findall(rf"/(?:c/|explorations/|explorations\?conv=)({CONV_ID.pattern})(?![\w-])", cited)
         )
         conversation = next(filter(None, (store.get_conversation(i, include_messages=True) for i in ids)), None)
-        if not conversation:
+        # Why: l'agent relit pour la personne du tour ce qu'elle lirait sans être admin ; une conversation privée dont
+        # elle n'est pas membre se dit introuvable, comme une conversation qui n'existe pas.
+        if not conversation or not access.can_read_as_anyone(conversation, user_email):
             print(f"Error: conversation not found: {args.show}", file=sys.stderr)
             sys.exit(1)
         print(f"# {conversation.title or 'Sans titre'} ({conversation.user_id})")
@@ -43,8 +48,13 @@ def main() -> None:
             print(f"\n--- {message.type} {message.created_at:%Y-%m-%d %H:%M}\n{message.content}")
         return
 
-    ids = store.search_conversation_ids_by_keyword(args.search, user_id=user_email, limit=20)
-    for conversation, _ in store.list_ranked_conversations_with_tags(ids, user_id=user_email):
+    # Why: les titres trouvés s'écrivent dans la conversation du tour. Ceux des conversations privées de la personne
+    # n'y entrent que si elle seule la lit : privée, à elle, sans autre membre.
+    here = store.get_conversation(config.agent_conversation_id() or "", include_messages=False)
+    alone = here and here.access == access.RESTRICTED and access.is_owner(here, user_email) and not here.members
+    readable = true() if alone else Conversation.access != access.RESTRICTED
+    ids = store.search_conversation_ids_by_keyword(args.search, readable, user_id=user_email, limit=20)
+    for conversation, _ in store.list_ranked_conversations_with_tags(ids, readable, user_id=user_email):
         if conversation.id != config.agent_conversation_id():
             print(f"{conversation.updated_at:%Y-%m-%d}  /c/{conversation.id}  {conversation.title or ''}")
 

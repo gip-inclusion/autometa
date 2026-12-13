@@ -48,7 +48,7 @@ def test_similar_uses_first_user_message_and_configured_threshold(similar_client
         "conversations": [{"id": "closest", "title": "Fréquentation"}, {"id": "other", "title": "Parcours"}]
     }
     embed.assert_called_once_with("Les visites du portail")
-    search.assert_called_once_with([1.0, 0.0], max_distance=0.4, exclude_id="current", limit=3)
+    search.assert_called_once_with([1.0, 0.0], max_distance=0.4, exclude_id="current", limit=3, readable=mocker.ANY)
 
 
 def test_similar_skips_embedding_and_search_when_model_is_not_ready(similar_client, mocker):

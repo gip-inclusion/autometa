@@ -260,13 +260,17 @@ def similar_conversations(conv_id: str, user_email: str = Depends(get_current_us
     if not first_message.strip() or not is_embedding_model_ready():
         return {"conversations": []}
 
+    # Why: une suggestion est une liste ; un admin n'y trouve pas plus les conversations privées des autres que sur la
+    # vue des conversations. Filtrer avant de garder les trois plus proches, pas après.
+    readable = access.readable_by(user_email, as_admin=False)
     ids = store.search_conversation_ids_by_embedding(
         embed_query(first_message),
         max_distance=config.SIMILAR_CONVERSATIONS_MAX_DISTANCE,
         exclude_id=conv_id,
         limit=3,
+        readable=readable,
     )
-    conversations = store.get_conversations_by_ids(ids)
+    conversations = store.get_conversations_by_ids(ids, readable)
     return {"conversations": [{"id": cid, "title": conversations[cid].title} for cid in ids if cid in conversations]}
 
 
