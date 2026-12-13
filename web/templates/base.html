@@ -136,10 +136,12 @@
           </li>
           {% endfor %}
         </ul>
+        {% if shared_conversations | length == 5 %}
         <a href="/conversations?show=shared" class="sidebar-view-more"
            hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true">
           Voir plus...
         </a>
+        {% endif %}
         {% endif %}
       </div>
 

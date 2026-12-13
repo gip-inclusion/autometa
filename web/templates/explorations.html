@@ -286,14 +286,6 @@
       </div>
       {% endif %}
       {% else %}
-      <!-- Public conversations warning -->
-      <div class="chat-bar-warning" id="publicWarning">
-        <i class="ri-eye-line"></i>
-        <span>Toutes les conversations sont publiques et visibles par les autres utilisateurs.</span>
-        <button type="button" class="chat-bar-warning-close" title="Fermer">
-          <i class="ri-close-line"></i>
-        </button>
-      </div>
       <div class="share-notice" id="shareNotice" role="status" hidden></div>
       <div class="chat-bar"{% if not can_upload %} data-upload-disabled{% endif %}>
         {% if can_upload %}
@@ -369,12 +361,6 @@
 {% block scripts %}
 <script>
   document.addEventListener('DOMContentLoaded', async () => {
-    // Hide public warning if previously dismissed (HTMX case handled in chat.js)
-    if (localStorage.getItem('publicWarningDismissed') === 'true') {
-      const warning = document.getElementById('publicWarning');
-      if (warning) warning.style.display = 'none';
-    }
-
     {% if current_conv %}
     // Set conversation ID before initChat to prevent a second installation
     currentConversationId = '{{ current_conv.id }}';

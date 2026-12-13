@@ -695,44 +695,6 @@ body.has-sidebar {
   font-size: 0.9rem;
 }
 
-/* Public conversations warning banner */
-.chat-bar-warning {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  margin-bottom: 0.75rem;
-  background: #fff3cd;
-  border: 1px solid #ffc107;
-  border-radius: 0.5rem;
-  font-size: 0.8125rem;
-  color: #856404;
-}
-
-.chat-bar-warning i {
-  font-size: 1rem;
-  flex-shrink: 0;
-}
-
-.chat-bar-warning-close {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-left: auto;
-  padding: 0.25rem;
-  border: none;
-  background: transparent;
-  color: #856404;
-  cursor: pointer;
-  border-radius: 0.25rem;
-  transition: background 0.15s;
-}
-
-.chat-bar-warning-close:hover {
-  background: rgba(0, 0, 0, 0.1);
-}
-
 /* Feedback badge – inline in header row, pushed right */
 .feedback-badge {
   margin-left: auto;
@@ -747,8 +709,18 @@ body.has-sidebar {
 }
 
 .conv-share-btn,
-.conv-share-btn:focus {
+.conv-share-btn:focus,
+.conv-share-count {
+  display: inline-flex;
+  gap: 0.375rem;
+  align-items: center;
   box-shadow: none;
+}
+
+/* Why: the theme spaces a button's icon by margins; here the gap does it, the same between every part. */
+.conv-share .conv-share-btn * {
+  margin: 0;
+  line-height: 1;
 }
 
 .conv-share-count {

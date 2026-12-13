@@ -102,14 +102,19 @@ document.addEventListener(
   true,
 );
 
-// Why: each change swaps the button and its panel for the server's new ones; an open panel must stay open.
+// Why: each change swaps the button and its panel for the server's new ones; an open panel must stay open, and the
+// field someone is adding people from must keep the focus.
 let sharePanelOpen = false;
+let shareFieldFocused = false;
 document.body.addEventListener('htmx:beforeSwap', (e) => {
-  if (e.detail.target?.id === 'convShare')
-    sharePanelOpen = Boolean(document.getElementById('convSharePanel')?.matches(':popover-open'));
+  if (e.detail.target?.id !== 'convShare') return;
+  sharePanelOpen = Boolean(document.getElementById('convSharePanel')?.matches(':popover-open'));
+  shareFieldFocused = document.activeElement?.id === 'convShareAdd';
 });
 document.body.addEventListener('htmx:afterSwap', (e) => {
-  if (e.detail.target?.id === 'convShare' && sharePanelOpen) document.getElementById('convSharePanel')?.showPopover();
+  if (e.detail.target?.id !== 'convShare' || !sharePanelOpen) return;
+  document.getElementById('convSharePanel')?.showPopover();
+  if (shareFieldFocused) document.getElementById('convShareAdd')?.focus();
 });
 
 document.body.addEventListener('input', (e) => {

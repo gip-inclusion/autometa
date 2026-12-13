@@ -645,13 +645,6 @@ document.body.addEventListener('htmx:afterSettle', (e) => {
 // Why: handlers attached here so they survive htmx swaps —
 // explorations.html {% block scripts %} sits inside #main and isn't re-run.
 
-function dismissPublicWarning() {
-  const warning = document.getElementById('publicWarning');
-  if (!warning) return;
-  warning.style.display = 'none';
-  localStorage.setItem('publicWarningDismissed', 'true');
-}
-
 async function relaunchConversation() {
   if (!currentConversationId) return;
   const btn = document.getElementById('relaunchBtn');
@@ -743,7 +736,6 @@ document.body.addEventListener('click', (e) => {
   if (e.target.closest('#pinConvBtn')) return pinConversation();
   if (e.target.closest('#unpinConvBtn')) return unpinConversation();
   if (e.target.closest('#relaunchBtn')) return relaunchConversation();
-  if (e.target.closest('.chat-bar-warning-close')) return dismissPublicWarning();
   const option = e.target.closest('.options-buttons button');
   if (option) return appendToComposer(option.dataset.prompt);
   const queued = e.target.closest('.event-queued');

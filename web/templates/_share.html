@@ -9,12 +9,12 @@
 {# Why: « Privé » n'est pas encore proposé ; il n'est montré que sur une conversation qui l'est déjà. #}
 {% set offered = (["restricted"] if conv.access == "restricted" else []) + ["shared", "open"] %}
 <div class="conv-share" id="convShare">
-  <button type="button" class="btn btn-sm btn-outline-primary btn-ico conv-share-btn" id="convShareBtn"
+  <button type="button" class="btn btn-sm btn-outline-primary conv-share-btn" id="convShareBtn"
           popovertarget="convSharePanel" data-access="{{ conv.access }}" title="Partage de la conversation">
     <i class="{{ levels[conv.access][0] }}" aria-hidden="true"></i>
     <span class="conv-share-word">{{ levels[conv.access][1] }}</span>
     {% if conv.access != "open" and share.people | length > 1 %}
-    <span class="conv-share-count" id="convShareCount" title="{{ share.people | length }} personnes y écrivent">· {{ share.people | length }}</span>
+    <span class="conv-share-count" id="convShareCount" title="{{ share.people | length }} personnes y écrivent"><span aria-hidden="true">·</span> <span>{{ share.people | length }}</span></span>
     {% endif %}
     <i class="ri-arrow-down-s-line conv-share-caret" aria-hidden="true"></i>
   </button>
