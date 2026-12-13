@@ -156,17 +156,34 @@ def test_a_turn_that_does_not_say_for_whom_it_runs_changes_and_shows_nothing(moc
 
 
 @pytest.mark.parametrize("action", ["show", "add", "leave"])
-def test_a_conversation_the_person_cannot_read_tells_nothing_of_itself(mocker, action):
+@pytest.mark.parametrize("actor", [OTHER, ADMIN])
+def test_a_private_conversation_of_someone_else_is_not_found_even_for_an_admin(mocker, action, actor):
     conv_id = conversation(GUEST, level=access.RESTRICTED)
-    Turn(mocker, store.create_conversation(user_id=OTHER).id, OTHER).says(f"ajoute {ZOE} à /c/{conv_id}", OTHER)
+    Turn(mocker, store.create_conversation(user_id=actor).id, actor).says(f"ajoute {ZOE} à /c/{conv_id}", actor)
     calls = {
         "show": lambda: conversation_sharing.show(conv_id),
         "add": lambda: conversation_sharing.change("add", conv_id, people=[ZOE]),
         "leave": lambda: conversation_sharing.change("leave", conv_id),
     }
 
-    assert refused(calls[action]) == conversation_sharing.NO_ACCESS
-    assert state(conv_id) == (access.RESTRICTED, {GUEST})
+    assert refused(calls[action]) == conversation_sharing.MISSING
+    assert (state(conv_id), proposals()) == ((access.RESTRICTED, {GUEST}), 0)
+
+
+@pytest.mark.parametrize("actor", [OWNER, GUEST])
+@pytest.mark.parametrize("action", ["show", "add"])
+def test_a_private_conversation_is_shown_and_changed_only_from_itself(mocker, actor, action):
+    conv_id = conversation(GUEST, level=access.RESTRICTED)
+    turn = Turn(mocker, store.create_conversation(user_id=actor).id, actor)
+    calls = {
+        "show": lambda: conversation_sharing.show(conv_id),
+        "add": lambda: conversation_sharing.change("add", conv_id, people=[ZOE]),
+    }
+
+    assert refused(calls[action]) == conversation_sharing.FROM_ITSELF
+    assert proposals() == 0
+    turn.id = conv_id
+    assert conversation_sharing.show()["setting"] == "Privé"
 
 
 @pytest.mark.parametrize(
@@ -242,6 +259,51 @@ def test_nothing_is_confirmed_until_the_person_themself_writes_after_the_proposa
     assert (state(conv_id), proposals()) == ((access.SHARED, {GUEST}), 1)
 
 
+@pytest.mark.parametrize(
+    "then",
+    [
+        [("user", "non, laisse tomber"), ("assistant", "Entendu."), ("user", "et combien de candidats en 2025 ?")],
+        [("user", "non"), ("assistant", "Entendu."), ("user", "autre chose"), ("assistant", "Voici."), ("user", "oui")],
+    ],
+)
+def test_a_proposal_left_unanswered_in_the_turn_that_follows_it_is_given_up(mocker, then):
+    conv_id = conversation()
+    turn = Turn(mocker, conv_id)
+    turn.says("ajoute la bonne Camille")
+    proposal = proposed(conversation_sharing.change, "add", people=[CAMILLE_R])["proposal"]
+    for kind, text in then:
+        turn.says(text) if kind == "user" else store.add_message(conv_id, kind, text)
+
+    assert "abandonnée" in refused(conversation_sharing.confirm, proposal)
+    assert (state(conv_id), proposals()) == ((access.SHARED, set()), 1)
+
+
+def test_an_answer_in_several_messages_and_what_the_agent_says_before_confirming_still_confirm(mocker):
+    conv_id = conversation()
+    turn = Turn(mocker, conv_id)
+    turn.says("ajoute la bonne Camille")
+    proposal = proposed(conversation_sharing.change, "add", people=[CAMILLE_R])["proposal"]
+    store.add_message(conv_id, "assistant", "Je propose d'ajouter Camille Roux. Confirmez-vous ?")
+    turn.says("oui")
+    turn.says("c'est bien elle")
+    store.add_message(conv_id, "assistant", "Je confirme la proposition.")
+
+    assert conversation_sharing.confirm(proposal)["status"] == "done"
+    assert state(conv_id) == (access.SHARED, {CAMILLE_R})
+
+
+def test_a_proposal_is_not_confirmed_while_the_latest_message_is_someone_elses(mocker):
+    conv_id = conversation(GUEST)
+    turn = Turn(mocker, conv_id)
+    turn.says("ajoute la bonne Camille")
+    proposal = proposed(conversation_sharing.change, "add", people=[CAMILLE_R])["proposal"]
+    turn.says("oui")
+    turn.says("moi aussi j'ai une question", GUEST)
+
+    assert "aucune confirmation" in refused(conversation_sharing.confirm, proposal)
+    assert (state(conv_id), proposals()) == ((access.SHARED, {GUEST}), 1)
+
+
 def test_a_proposal_is_confirmed_only_in_the_turn_of_the_person_it_was_shown_to(mocker):
     conv_id = conversation(GUEST, ZOE)
     turn = Turn(mocker, conv_id, GUEST)
@@ -303,11 +365,11 @@ def test_when_one_person_of_a_proposal_is_no_longer_known_at_the_yes_nobody_is_a
     with get_db() as session:
         session.delete(session.get(User, CAMILLE_R))
 
-    assert "n'est plus une personne connue" in refused(conversation_sharing.confirm, proposal)
+    assert "n'est pas une personne connue" in refused(conversation_sharing.confirm, proposal)
     assert (state(conv_id), proposals("planned"), proposals("applied")) == ((access.SHARED, set()), 1, 0)
 
 
-def test_a_change_that_fails_halfway_is_not_recorded_as_made(mocker):
+def test_a_change_that_fails_halfway_changes_nothing_at_all(mocker):
     conv_id = conversation()
     turn = Turn(mocker, conv_id)
     turn.says("ajoute les deux personnes dont on a parlé")
@@ -316,11 +378,12 @@ def test_a_change_that_fails_halfway_is_not_recorded_as_made(mocker):
     add_member = sharing.add_member
     mocker.patch(
         "web.sharing.add_member",
-        side_effect=lambda conv, who, email: add_member(conv, who, email) if email == ZOE else refuse(),
+        side_effect=lambda conv, who, email, **more: add_member(conv, who, email, **more) if email == ZOE else refuse(),
     )
 
     assert refused(conversation_sharing.confirm, proposal) == conversation_sharing.NOT_OWNER
-    assert (state(conv_id), proposals("planned"), proposals("applied")) == ((access.SHARED, {ZOE}), 1, 0)
+    assert (state(conv_id), proposals("planned"), proposals("applied")) == ((access.SHARED, set()), 1, 0)
+    assert "member_joined" not in [m.type for m in store.get_conversation(conv_id).messages]
 
 
 def test_a_proposal_of_the_agents_skill_is_not_one_of_sharing(mocker):
@@ -461,6 +524,46 @@ def test_those_who_wrote_in_a_slack_thread_are_shown_first_then_added_after_a_ye
         assert (newcomer.name, newcomer.slack_id) == ("Noa Bernard", "UNEW")
         assert (newcomer.first_seen_at, newcomer.last_seen_at) == (None, None)
     slack.conversations_replies.assert_called_once()
+
+
+def test_a_newcomer_who_came_under_another_address_before_the_yes_is_added_under_the_one_autometa_knows(mocker, slack):
+    conv_id = conversation(GUEST, ZOE)
+    turn = Turn(mocker, conv_id)
+    turn.says(f"ajoute les membres de {LINK}")
+    shown = proposed(conversation_sharing.add_thread, thread=LINK)
+    users.seen("noa@elsewhere.example.com", "Noa Bernard", "UNEW")
+    turn.says("oui")
+
+    done = conversation_sharing.confirm(shown["proposal"])
+
+    assert [m["email"] for m in done["members"]] == [OWNER, GUEST, ZOE, "noa@elsewhere.example.com"]
+    with get_db() as session:
+        assert session.get(User, "noa.bernard@example.com") is None
+
+
+def test_when_a_newcomer_cannot_be_recorded_nobody_of_the_thread_is_added(mocker, slack):
+    conv_id = conversation(GUEST)
+    turn = Turn(mocker, conv_id)
+    turn.says(f"ajoute les membres de {LINK}")
+    slack.users_info.side_effect = lambda user: {
+        "user": {"team_id": "T1", **SLACK[user]} | ({"profile": {"email": "noa@localhost"}} if user == "UNEW" else {})
+    }
+    shown = proposed(conversation_sharing.add_thread, thread=LINK)
+    turn.says("oui")
+
+    assert "n'est pas une personne connue" in refused(conversation_sharing.confirm, shown["proposal"])
+    assert (state(conv_id), proposals("planned")) == ((access.SHARED, {GUEST}), 1)
+
+
+def test_a_member_removed_before_their_yes_to_leave_is_told_they_are_not_a_member(mocker):
+    conv_id = conversation(GUEST)
+    turn = Turn(mocker, conv_id, GUEST)
+    turn.says("je veux quitter cette conversation", GUEST)
+    proposal = proposed(conversation_sharing.change, "leave")["proposal"]
+    turn.says("oui", GUEST)
+    sharing.remove_member(conv_id, OWNER, GUEST)
+
+    assert refused(conversation_sharing.confirm, proposal) == conversation_sharing.NOT_MEMBER
 
 
 def test_a_thread_whose_writers_are_all_members_or_left_out_proposes_nothing(mocker, slack):

@@ -1,10 +1,10 @@
 # Utilisateurs
 
-La table `users` garde une ligne par personne : son adresse en minuscules (la clé), son nom, son identifiant Slack,
-sa première et sa dernière visite. Elle est écrite par `web.users.seen`, appelée à chaque requête du site et à chaque
+La table `users` garde une ligne par personne : son adresse en minuscules (la clé), son nom, son identifiant Slack, sa
+première et sa dernière visite. Elle est écrite par `web.users.seen`, appelée à chaque requête du site et à chaque
 demande Slack admise. Une personne qu'on apprend sans qu'elle soit venue (ajoutée à une conversation depuis un fil
-Slack) y entre par `web.users.heard_of`, sans date de visite, jusqu'à son premier passage. Une identité de système (`…@autometa`, `admin@localhost`, une valeur sans
-`@`) n'y entre pas.
+Slack) y entre par `web.users.heard_of`, sans date de visite, jusqu'à son premier passage. Une identité de système
+(`…@autometa`, `admin@localhost`, une valeur sans `@`) n'y entre pas.
 
 L'admin n'est pas dans la table : il reste dans la variable `ADMIN_USERS`.
 
@@ -78,15 +78,19 @@ pas, elle ne titre rien, et une copie ne la reprend pas.
 
 Le réglage et les membres se changent aussi hors d'une requête, par les fonctions de `web/sharing.py`
 (`set_access`, `add_member`, `remove_member`, `leave`, `members`) : chacune prend la conversation et l'adresse de qui
-agit, et juge elle-même sa ligne de la table.
+agit, et juge elle-même sa ligne de la table. Donnée d'une session, elle prend part à sa transaction : plusieurs
+gestes se font alors ensemble, ou pas du tout.
 
 L'agent passe par elles, avec le skill `conversation_sharing` : il agit au nom de la personne pour qui tourne le
-tour, et n'a donc que ses droits. Chaque changement est d'abord une proposition, que l'agent montre à la personne ;
-il ne se fait qu'après son oui dans un message ultérieur. C'est l'agent qui lit ce oui ; le code vérifie que la même
-personne a écrit, dans la même conversation, depuis la proposition, et que celle-ci n'a pas déjà servi. « Les membres
-d'un fil Slack » sont les membres à part entière de l'espace qui ont écrit dans le fil d'un canal public ; un fil de
-canal privé n'est jamais lu. Une personne du fil qu'Autometa ne connaît pas est enregistrée au moment du oui, sans
-date de visite (`users.heard_of`). C'est une garde, pas une barrière : l'agent contrôle son propre environnement.
+tour, et n'a donc que ses droits. Il lit pour elle ce qu'elle lit sans être admin ; une conversation privée qu'elle
+ne lit pas lui est dite introuvable, et le partage d'une conversation privée ne se lit et ne se change que depuis
+elle-même. Chaque changement est d'abord une proposition, que l'agent montre à la personne ; il ne se fait qu'après
+son oui, au tour qui suit. C'est l'agent qui lit ce oui ; le code vérifie que c'est la même personne qui répond, dans
+la même conversation, au tour qui suit la proposition, et que celle-ci n'a pas déjà servi. Le changement se fait en
+une transaction, en entier ou pas du tout. « Les membres d'un fil Slack » sont les membres à part entière de
+l'espace qui ont écrit dans le fil d'un canal public ; un fil de canal privé n'est jamais lu. Une personne du fil
+qu'Autometa ne connaît pas est enregistrée au moment du oui, sans date de visite (`users.heard_of`). C'est une
+garde, pas une barrière : l'agent contrôle son propre environnement.
 
 La copie d'une conversation `restricted` est `restricted` elle aussi ; toute autre copie prend le réglage par défaut.
 

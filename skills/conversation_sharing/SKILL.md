@@ -52,8 +52,14 @@ proposition. Le changement se fait en trois temps, sur deux tours.
 
 Que la réponse soit un oui, c'est l'agent qui le lit : le code ne relit pas les mots de la
 personne. Il vérifie le reste : la proposition a été montrée dans cette conversation, à cette
-personne, elle a écrit depuis, et la proposition n'a pas déjà servi. Ne jamais lancer `confirm`
-dans le tour de la proposition, ni pour une proposition montrée à quelqu'un d'autre.
+personne, c'est elle qui répond, au tour qui suit, et la proposition n'a pas déjà servi. Ne jamais
+lancer `confirm` dans le tour de la proposition, ni pour une proposition montrée à quelqu'un
+d'autre.
+
+Une proposition ne vaut que pour le tour qui la suit. Si la personne n'y a pas dit oui, elle est
+abandonnée : le code la refuse ensuite, même après un oui tardif. En refaire une et la montrer.
+Quand plusieurs propositions attendent, un `confirm` par proposition à laquelle la personne a dit
+oui, et seulement celles-là.
 
 ## Les membres d'un fil Slack
 
@@ -73,15 +79,18 @@ conversation est née.
 
 ## Quand la commande refuse
 
-Elle écrit `refusé : …` et ne change rien. Dire le refus à la personne, dans ses mots, et
-s'arrêter là :
+Elle écrit `refusé : …` et ne change rien : un changement se fait en entier ou pas du tout. Dire
+le refus à la personne, dans ses mots, et s'arrêter là :
 
 - **La personne n'est pas propriétaire** : seule la propriétaire change le partage. `show` dit qui
   elle est ; proposer de lui demander. Un admin n'a pas plus de droit ici.
-- **La personne n'a pas accès à la conversation** : ne rien dire de cette conversation, ni son
-  titre, ni sa propriétaire.
-- **Conversation introuvable**, lien qui n'en est pas un, personne inconnue, déjà membre, pas
-  membre : le dire.
+- **Conversation introuvable** : le lien ne mène à rien, ou à une conversation privée que la
+  personne ne lit pas. Les deux se disent de la même façon ; ne rien supposer de plus. Si elle en
+  a le lien, la page de la conversation lui dit si elle peut en demander l'accès.
+- **Conversation privée** : son partage se lit et se change depuis elle-même, jamais depuis une
+  autre conversation, où son titre et ses membres seraient lus par d'autres. Dire à la personne de
+  le demander dans cette conversation.
+- Lien qui n'en est pas un, personne inconnue, déjà membre, pas membre : le dire.
 
 Ne jamais contourner un refus : ni par une autre commande, ni en écrivant dans la base, ni en
 agissant au nom de quelqu'un d'autre.

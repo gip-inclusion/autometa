@@ -19,7 +19,7 @@ SHOWN = {access.RESTRICTED: "Privé", access.SHARED: "Visible", access.OPEN: "Ou
 RULE = {"add": "invite", "remove": "uninvite", "set": "share", "leave": "leave"}
 NOT_OWNER = "seule la personne propriétaire de cette conversation en change le partage"
 NOT_MEMBER = "seul un membre ajouté à cette conversation la quitte, jamais sa propriétaire"
-NO_ACCESS = "la personne pour qui tourne ce tour n'a pas accès à cette conversation"
+FROM_ITSELF = "le partage d'une conversation privée se lit et se change depuis cette conversation, pas depuis une autre"
 MISSING = "conversation introuvable"
 UNREAD = (
     "ce fil Slack n'est pas lu : Autometa ne lit que les fils des canaux publics de son espace, jamais ceux d'un "
@@ -59,14 +59,19 @@ def cited(link: str | None) -> str:
 def judged(conv_id: str, rule: str, who: str) -> dict:
     """What the conversation is, once the access table lets this person do this; refused otherwise."""
     with get_db() as session:
-        try:
-            conv = sharing.judged(session, conv_id, rule, who)
-        except access.Refused:
-            # Why: qui lit sans pouvoir changer apprend pourquoi ; qui ne lit pas n'apprend rien de la conversation.
-            reads = access.can_read(session.get(Conversation, conv_id), who)
-            raise PermissionError((NOT_MEMBER if rule == "leave" else NOT_OWNER) if reads else NO_ACCESS) from None
-        if conv is None:
+        conv = session.get(Conversation, conv_id)
+        # Why: l'agent ne lit pour la personne que ce qu'elle lit sans être admin, et une conversation qu'elle ne lit
+        # pas se dit introuvable, comme une conversation qui n'existe pas (à lire dans `access.can_read_as_anyone`
+        # quand les conversations privées l'apporteront).
+        if conv is None or not (conv.access != access.RESTRICTED or access.is_member(conv, who)):
             raise ValueError(MISSING)
+        # Why: ce que la commande rend s'écrit dans la conversation du tour, que d'autres lisent peut-être.
+        if conv.access == access.RESTRICTED and conv_id != config.agent_conversation_id():
+            raise PermissionError(FROM_ITSELF)
+        try:
+            sharing.judged(session, conv_id, rule, who)
+        except access.Refused:
+            raise PermissionError(NOT_MEMBER if rule == "leave" else NOT_OWNER) from None
         return {
             "id": conv.id,
             "title": conv.title or "Sans titre",
@@ -102,33 +107,23 @@ def person(query: str, who: str) -> dict:
     return found[0]
 
 
-def apply(asked: dict, who: str) -> dict:
-    """Make the change as this person, through the functions that judge it under the conversation's lock."""
+def apply(session, asked: dict, who: str) -> None:
+    """Make the whole change as this person in one transaction, through the functions that judge it under the lock."""
     conv_id = asked["conversation"]
-    if asked["action"] == "add":
-        with get_db() as session:
-            gone = [p["name"] for p in asked["people"] if not p.get("new") and session.get(User, p["email"]) is None]
-        if gone:
-            raise ValueError(f"{', '.join(gone)} n'est plus une personne connue d'Autometa : rien n'a été fait")
-    try:
-        for one in asked["people"]:
-            if asked["action"] == "add":
-                if one.get("new"):
-                    users.heard_of(one["email"], one["name"], one.get("slack_id"))
-                done = sharing.add_member(conv_id, who, one["email"])
-            else:
-                done = sharing.remove_member(conv_id, who, one["email"])
-            if not done:
-                raise ValueError(MISSING)
-        if asked["action"] == "set" and not sharing.set_access(conv_id, who, asked["level"]):
-            raise ValueError(MISSING)
-        if asked["action"] == "leave" and not sharing.leave(conv_id, who):
-            raise ValueError(MISSING)
-    except access.Refused:
-        raise PermissionError(NOT_OWNER) from None
+    for one in asked["people"]:
+        email = one["email"]
+        if asked["action"] == "remove":
+            sharing.remove_member(conv_id, who, email, session=session)
+            continue
+        if one.get("new"):
+            # Why: venue depuis la proposition sous une autre adresse, la personne est ajoutée sous celle-là.
+            email = session.scalar(select(User.email).where(User.slack_id == one["slack_id"])) or email
+            users.heard_of(email, one["name"], one["slack_id"], session=session)
+        sharing.add_member(conv_id, who, email, session=session)
+    if asked["action"] == "set":
+        sharing.set_access(conv_id, who, asked["level"], session=session)
     if asked["action"] == "leave":
-        return {"status": "done", "conversation": conv_id}
-    return {"status": "done", **show(conv_id)}
+        sharing.leave(conv_id, who, session=session)
 
 
 def propose(asked: dict) -> dict:
@@ -227,37 +222,49 @@ def add_thread(link: str | None = None, thread: str | None = None) -> dict:
 
 
 def confirm(proposal_id: str) -> dict:
-    """Make a proposed change once the person it was shown to has written again; a proposal serves once."""
-    who = actor()
-    with get_db() as session:
-        proposal = session.get(AgentProposal, proposal_id)
-        if proposal is None or proposal.action != "share":
-            raise ValueError(f"proposition {proposal_id} introuvable")
-        if proposal.conversation_id != config.agent_conversation_id():
-            raise PermissionError("la confirmation vient de la conversation où la proposition a été montrée")
-        if (proposal.payload.get("proposed_to") or "").lower() != who:
-            raise PermissionError("seule la personne à qui la proposition a été montrée la confirme")
-        # Why: que ce message soit un oui, c'est l'agent qui le lit ; le code vérifie ce qui ne demande pas de
-        # comprendre : la même personne a écrit depuis que la proposition lui a été montrée.
-        answered = session.scalar(
-            select(Message.id)
-            .where(
-                Message.conversation_id == proposal.conversation_id,
-                func.coalesce(Message.type, Message.role) == "user",
-                Message.id > proposal.after_message_id,
-                Message.author_email == who,
+    """Make a proposed change once the person it was shown to answered in the turn that follows; a proposal serves once."""
+    who, asked = actor(), {}
+    try:
+        with get_db() as session:
+            proposal = session.get(AgentProposal, proposal_id)
+            if proposal is None or proposal.action != "share":
+                raise ValueError(f"proposition {proposal_id} introuvable")
+            if proposal.conversation_id != config.agent_conversation_id():
+                raise PermissionError("la confirmation vient de la conversation où la proposition a été montrée")
+            if (proposal.payload.get("proposed_to") or "").lower() != who:
+                raise PermissionError("seule la personne à qui la proposition a été montrée la confirme")
+            # Why: que la réponse soit un oui, c'est l'agent qui le lit ; le code vérifie ce qui ne demande pas de
+            # comprendre : la personne répond, elle-même, dans le tour qui suit la proposition.
+            here = Message.conversation_id == proposal.conversation_id
+            kind = func.coalesce(Message.type, Message.role)
+            written = session.execute(
+                select(Message.id, Message.author_email)
+                .where(here, kind == "user", Message.id > proposal.after_message_id)
+                .order_by(Message.id)
+            ).all()
+            if not written or written[-1].author_email != who:
+                raise PermissionError("aucune confirmation : attendre un message ultérieur de la personne")
+            # Why: une réponse de l'agent entre le premier message venu après la proposition et le dernier dit qu'un
+            # tour est passé sans oui.
+            answered = (here, kind == "assistant", Message.id > written[0].id, Message.id < written[-1].id)
+            if session.scalar(select(Message.id).where(*answered).limit(1)):
+                raise ValueError(
+                    f"proposition {proposal_id} abandonnée : elle n'a pas eu de oui au tour suivant ; en refaire une"
+                )
+            spent = session.scalar(
+                update(AgentProposal)
+                .where(AgentProposal.id == proposal_id, AgentProposal.status == "planned")
+                .values(status="applied", decided_by=who, decided_at=utcnow())
+                .returning(AgentProposal.id)
             )
-            .limit(1)
-        )
-        if answered is None:
-            raise PermissionError("aucune confirmation : attendre un message ultérieur de la personne")
-        spent = session.scalar(
-            update(AgentProposal)
-            .where(AgentProposal.id == proposal_id, AgentProposal.status == "planned")
-            .values(status="applied", decided_by=who, decided_at=utcnow())
-            .returning(AgentProposal.id)
-        )
-        if spent is None:
-            raise ValueError(f"proposition {proposal_id} déjà utilisée")
-        # Why: un changement refusé ou resté en chemin annule cette transaction : la proposition n'est pas dite faite.
-        return apply(dict(proposal.payload), who)
+            if spent is None:
+                raise ValueError(f"proposition {proposal_id} déjà utilisée")
+            asked = dict(proposal.payload)
+            apply(session, asked, who)
+    except access.Refused:
+        raise PermissionError(NOT_MEMBER if asked["action"] == "leave" else NOT_OWNER) from None
+    except sharing.UnknownPerson as unknown:
+        raise ValueError(f"{unknown} n'est pas une personne connue d'Autometa : rien n'a été changé") from None
+    if asked["action"] == "leave":
+        return {"status": "done", "conversation": asked["conversation"]}
+    return {"status": "done", **show(asked["conversation"])}
