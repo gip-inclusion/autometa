@@ -120,6 +120,9 @@ document.body.addEventListener('htmx:afterSwap', (e) => {
   if (shareFieldFocused) document.getElementById('convShareAdd')?.focus();
 });
 
+// Why: the access request sent to an owner links to her panel, open.
+if (window.location.hash === '#partage') document.getElementById('convSharePanel')?.showPopover();
+
 document.body.addEventListener('input', (e) => {
   if (e.target.id === 'convShareAdd') listPeople(e.target);
 });

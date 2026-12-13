@@ -11,7 +11,9 @@ RESTRICTED, SHARED, OPEN = "restricted", "shared", "open"
 
 
 class Refused(Exception):
-    """La personne n'a pas le droit de faire ce geste."""
+    """La personne n'a pas le droit de faire ce geste ; `unreadable` quand elle ne peut pas non plus lire la conversation."""
+
+    unreadable = False
 
 
 def is_admin(email: str | None) -> bool:
@@ -121,6 +123,8 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("invite", "conversation"): is_owner,
     ("uninvite", "conversation"): is_owner,
     ("leave", "conversation"): is_guest,
+    # Why: demander l'accès est le geste de qui ne lit pas ; la route ne dit rien de la conversation à qui demande.
+    ("request", "conversation"): signed_in,
     ("search", "user"): signed_in,
     ("delete", "conversation"): owner_or_admin,
     ("flag", "conversation"): can_read,

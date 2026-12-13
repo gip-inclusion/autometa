@@ -8,12 +8,12 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import access, config, conversation_actions, conversation_html, llm, sharing
+from web import access, access_requests, config, conversation_actions, conversation_html, llm, sharing
 from web.alerts import notify_alert_channel
 from web.can import can
 from web.concurrency import run_in_thread
@@ -21,7 +21,7 @@ from web.conversation_embeddings.query_embedding import embed_query, is_embeddin
 from web.database import page_entries, store
 from web.db import get_db
 from web.deps import get_current_user, templates
-from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
+from web.helpers import KNOWLEDGE_ROOT, get_staging_dir, validate_conv_id
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
 from web.stores.conversations import MEMBER_LINES
@@ -382,19 +382,36 @@ def add_conversation_member(
 
 
 @router.delete("/{conv_id}/members/{email}", dependencies=[can("uninvite", "conversation")])
-def remove_conversation_member(conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)):
+async def remove_conversation_member(
+    conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)
+):
     """Sa propriétaire retire un membre."""
     sharing.remove_member(conv_id, user_email, email)
+    # Why: le flux d'un tour en cours rejuge alors qui le lit ; celui d'un membre retiré d'une conversation privée s'arrête.
+    await runner.notify(conv_id, "queue")
     return share_fragment(request, conv_id, user_email)
 
 
 @router.delete("/{conv_id}/membership", dependencies=[can("leave", "conversation")])
-def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+async def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Un membre se retire lui-même de la conversation."""
     if not sharing.leave(conv_id, user_email):
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    await runner.notify(conv_id, "queue")
     # Why: qui vient de quitter n'y écrit plus, et ne la lit peut-être plus ; sa page entière est à relire.
     return Response(headers={"HX-Refresh": "true"})
+
+
+@router.post("/{conv_id}/access-requests", dependencies=[can("request", "conversation")])
+async def request_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Qui ne lit pas une conversation demande à y entrer : sa propriétaire est prévenue, sans être nommée."""
+    conv = validate_conv_id(conv_id) and store.get_conversation(conv_id, include_messages=False)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    if access.can_read(conv, user_email):
+        return RedirectResponse(f"/c/{conv_id}", status_code=303)
+    asked = await access_requests.ask(conv, user_email)
+    return templates.TemplateResponse(request, "refused.html", {"conv_id": conv_id, "asked": asked})
 
 
 @router.post("/{conv_id}/generate-title", dependencies=[can("write", "conversation")])
