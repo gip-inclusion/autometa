@@ -647,9 +647,8 @@ def approve_delivery(slug: str, delivery_id: str) -> dict:
         agent = active_agent(session, slug)
         row = agent_delivery.show(session, agent.id, delivery_id)
         approved_by = confirm(session, pending(session, slug, "approve_delivery", "envoi", delivery=row.id))
-        row_id = row.id
-    status = agent_delivery.approve(row_id, approved_by)
-    return {"id": row_id, "status": status, "approved_by": approved_by}
+        # Why: a delivery decided elsewhere since it was shown refuses here; the proposal is then not spent.
+        return {"id": row.id, "status": agent_delivery.approve(row.id, approved_by), "approved_by": approved_by}
 
 
 def agent_file(session: Session, slug: str, name: str) -> Agent:

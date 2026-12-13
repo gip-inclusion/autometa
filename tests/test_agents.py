@@ -7,7 +7,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from lib import agents
+from lib import agent_delivery, agents
 from skills.agents.scripts import agents as cli
 from tests.test_agent_connectors import FakeGitHub
 from tests.test_agent_delivery import FakeNotion, Rows
@@ -1255,6 +1255,22 @@ def test_jobs_are_not_deleted_once_the_agent_went_to_another_account_after_the_p
     removed.assert_not_called()
     with get_db() as session:
         assert session.scalar(select(AgentProposal.status).where(AgentProposal.action == "delete-jobs")) == "planned"
+
+
+def test_a_delivery_decided_elsewhere_before_the_yes_leaves_the_proposal_unused(store, conversation, engine, post):
+    created_agent(conversation)
+    agents.deliver_run(SLUG, RUN_ID)
+    delivery_id = store.delivery()["id"]
+    agents.present_delivery(SLUG, str(delivery_id))
+    agent_delivery.reject(delivery_id, "lj@example.org")
+    conversation.user_replies()
+
+    with pytest.raises(ValueError, match="est rejected, attendu"):
+        agents.approve_delivery(SLUG, str(delivery_id))
+    post.assert_not_called()
+    with get_db() as session:
+        status = session.scalar(select(AgentProposal.status).where(AgentProposal.action == "approve_delivery"))
+    assert status == "planned"
 
 
 def test_the_person_is_recognised_whatever_the_case_of_their_address(store, conversation, engine, mocker, preparations):
