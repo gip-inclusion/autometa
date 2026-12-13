@@ -108,6 +108,7 @@ def test_renaming_an_address_rewrites_every_declared_column_and_the_waiting_mess
     old, new = f"Alice.{tag}@Example.com", f"alice.martin.{tag}@example.com"
     add_user(old.lower(), name="Alice Martin", slack_id="U1")
     conv = store.create_conversation(user_id=old)
+    store.update_conversation(conv.id, access="open")
     store.start_turn(conv.id, "q0")
     store.queue_message(conv.id, "en attente", slack="{}", author=old, slack_user="U1")
     store.queue_message(conv.id, "d'une autre", slack="{}", author="bob@example.com", slack_user="U2")
