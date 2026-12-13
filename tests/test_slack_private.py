@@ -64,12 +64,12 @@ def asked_in(mocker, world, members=(), event=None, info=PRIVATE):
         (None, PUBLIC | {"is_org_shared": True}, "shared"),
         ("channel", PUBLIC | {"is_pending_ext_shared": True}, "shared"),
         (None, PRIVATE | {"is_ext_shared": True}, "private"),
-        (None, {}, "direct"),
-        (None, "missing_scope", "direct"),
-        ("channel", "channel_not_found", "direct"),
+        (None, {}, "unknown"),
+        (None, "missing_scope", "unknown"),
+        ("channel", "channel_not_found", "unknown"),
     ],
 )
-def test_a_request_is_placed_by_what_slack_says_of_its_channel_and_held_direct_in_doubt(mocker, hint, info, expected):
+def test_a_request_is_placed_by_what_slack_says_of_its_channel_and_unknown_in_doubt(mocker, hint, info, expected):
     web = slack(mocker, info=info if isinstance(info, dict) else None)
     if isinstance(info, str):
         web.conversations_info.side_effect = refused(mocker, info)
@@ -84,6 +84,14 @@ def test_a_request_in_a_public_channel_opens_a_conversation_open_to_all_with_no_
 
     assert (conv.access, conv.user_id, conv.members) == (access.OPEN, OWNER, [])
     web.conversations_members.assert_not_called()
+
+
+@pytest.mark.parametrize("channel", ["D0123456789", "U0123456789"])
+def test_a_direct_message_is_known_by_its_id_without_asking_slack(mocker, channel):
+    web = slack(mocker)
+
+    assert slack_ask.place(web, channel, None) == "direct"
+    web.conversations_info.assert_not_called()
 
 
 @pytest.mark.parametrize("event", [EVENT, EVENT | {"channel_type": "group"}], ids=["by info", "by hint"])
@@ -190,10 +198,12 @@ def test_a_later_request_in_the_thread_is_taken_from_a_member_and_refused_to_who
         (None, False, PUBLIC, False),
         ("group", False, PRIVATE, False),
         ("im", False, {"is_im": True}, False),
-        ("im", False, "channel_not_found", False),
+        ("im", False, "channel_not_found", True),
+        (None, True, "ratelimited", True),
     ],
     ids=["made private in a public channel", "made private in a channel shared outside", "still open"]
-    + ["private channel", "direct message", "direct message Slack will not describe"],
+    + ["private channel", "direct message", "private in a channel Slack will not describe"]
+    + ["made private in a channel Slack will not describe now"],
 )
 def test_the_answer_of_a_private_conversation_stays_out_of_a_channel_others_read(
     mocker, world, hint, restrict, info, withheld

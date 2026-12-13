@@ -147,20 +147,23 @@ def by_time(message: dict) -> float:
 
 
 def place(web: WebClient, channel: str, hint: str | None) -> str:
-    """Où se tient une demande : canal `public` de notre seul espace, canal public `shared` avec une autre organisation, canal `private`, ou `direct` (message direct, conversation de groupe, et dans le doute)."""
-    if hint in ("im", "mpim"):
+    """Où se tient une demande : canal `public`, `shared` avec une autre organisation ou `private`, message `direct`, ou `unknown`."""
+    # Why: l'identifiant d'un message direct commence par D, celui d'une personne par U : Slack n'a rien à en dire.
+    if hint in ("im", "mpim") or channel[:1] in ("D", "U"):
         return "direct"
     if hint == "group":
         return "private"
     try:
         info = web.conversations_info(channel=channel)["channel"]
     except SlackApiError as error:
-        # Why: Slack refuse ce que le bot n'a pas le droit de lire ; le fil n'est alors pas repris, et la conversation
-        # reste à la personne qui demande.
-        logger.info("Canal Slack %s tenu pour un message direct : %s", channel, error.response.get("error"))
+        # Why: Slack refuse ce que le bot n'a pas le droit de lire. Dans ce doute, le fil n'est pas repris, la
+        # conversation naît à la seule personne qui demande, et la réponse d'une conversation privée n'y est pas postée.
+        logger.info("Canal Slack %s de nature inconnue : %s", channel, error.response.get("error"))
+        return "unknown"
+    if info.get("is_im") or info.get("is_mpim"):
         return "direct"
-    if info.get("is_im") or info.get("is_mpim") or not (info.get("is_channel") or info.get("is_group")):
-        return "direct"
+    if not (info.get("is_channel") or info.get("is_group")):
+        return "unknown"
     if info.get("is_private") or info.get("is_group"):
         return "private"
     # Why: un canal partagé avec une autre organisation porte des messages de personnes extérieures.
@@ -177,16 +180,19 @@ def channel_people(web: WebClient, channel: str) -> list[tuple[str, dict]]:
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
             break
-    found = []
+    found, unread = [], 0
     for user_id in seen:
         try:
             who = slack_people.person(web, user_id)
         except (SlackApiError, SlackClientError, OSError) as error:
             # Why: une personne que Slack ne dit pas à cet instant n'empêche pas d'inviter les autres.
             logger.info("Membre %s du canal %s non lu dans Slack : %s", user_id, channel, error)
+            unread += 1
             continue
         if admitted(who):
             found.append((user_id, who))
+    if unread:
+        logger.warning("Canal privé %s : %s membres sur %s non lus dans Slack, non invités", channel, unread, len(seen))
     return found
 
 
@@ -291,11 +297,10 @@ async def finish(web: WebClient, conv_id: str, question_id: int, ts: str | None,
     if not conv or not ts:
         return
     said, blocks = await asyncio.to_thread(answer, conv_id, question_id)
-    # Why: une conversation devenue privée garde son fil dans un canal que d'autres lisent ; sa réponse n'y va plus.
-    if conv.access == access.RESTRICTED and await asyncio.to_thread(place, web, conv.slack_channel, None) in (
-        "public",
-        "shared",
-    ):
+    # Why: une conversation devenue privée garde son fil dans un canal que d'autres lisent ; sa réponse n'y va plus,
+    # ni dans un canal dont Slack ne dit pas la nature.
+    where = await asyncio.to_thread(place, web, conv.slack_channel, None)
+    if conv.access == access.RESTRICTED and where not in ("private", "direct"):
         said = "La réponse est dans Autometa, réservée aux membres de la conversation."
         blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
     charts = [block["source"] for block in blocks if block["type"] == "chart"]
@@ -702,7 +707,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     identity = who["email"]
     # Why: hors d'un canal public, la conversation naît privée ; dans un canal privé, ceux qui le voient y assistent
     # déjà, et en deviennent membres.
-    private = where in ("private", "direct")
+    private = where not in ("public", "shared")
     conv_id, created = (
         (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity, private)
     )
