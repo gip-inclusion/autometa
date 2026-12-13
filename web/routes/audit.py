@@ -2,10 +2,11 @@
 
 from collections import Counter
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from pydantic import StringConstraints
 from sqlalchemy import Text, case, cast, func, select
 
 from web import audit_notify, audit_ticket, audit_triage
@@ -343,10 +344,12 @@ def draft_notice(conversation_id: str, user_email: str = Depends(get_current_use
 @router.post("/api/audit/conversations/{conversation_id}/notice", dependencies=[Depends(same_origin)])
 def send_notice(
     conversation_id: str,
-    text: str = Body(embed=True, min_length=1, max_length=6000),
+    kind: Literal["dm", "thread", "stamp"] = Body(),
+    text: str = Body(min_length=1, max_length=6000),
+    corrections: dict[int, Annotated[str, StringConstraints(min_length=1, max_length=2000)]] = Body(),
     user_email: str = Depends(get_current_user),
 ):
-    return audit_notify.send(conversation_id, text, user_email)
+    return audit_notify.send(conversation_id, kind, text, corrections, user_email)
 
 
 def page(request: Request, user_email: str, context: dict):

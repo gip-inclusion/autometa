@@ -3,7 +3,7 @@
 import argparse
 import logging
 
-from web import audit_run, audit_weekly, config, scalingo
+from web import alerts, audit_run, audit_weekly, config, scalingo
 from web.audit_run import Policy
 from web.helpers import utcnow
 
@@ -33,7 +33,14 @@ def main() -> None:
         logger.info("audit: %s", f"run {run.id} closed unaudited" if run else "no run")
         return
     if not args.only_weekly:
-        run = audit_run.nightly(policy, args.after, args.last)
+        try:
+            run = audit_run.nightly(policy, args.after, args.last)
+        except Exception as error:
+            # Why: nobody reads the container's logs; the class alone, since the text may quote a conversation.
+            alerts.notify_alert_channel(
+                f":x: Audit des conversations : la nuit a échoué ({type(error).__name__}), voir les journaux du conteneur."
+            )
+            raise
         logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no nightly run")
     if args.weekly or args.only_weekly or utcnow().weekday() == 0:
         run = audit_weekly.weekly(policy)

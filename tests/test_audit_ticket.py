@@ -132,6 +132,35 @@ def test_an_issue_gets_one_ticket_only(page, backlog):
     assert backlog.call_count == 1
 
 
+@pytest.mark.parametrize("status", ["watched", "to_triage", "ignored"])
+def test_an_issue_with_a_ticket_gets_no_second_one_whatever_its_status(page, backlog, status):
+    make_issue()
+    page("POST", URL, json=TICKET)
+    page("POST", "/api/audit/issues/S3/status", json={"status": status})
+
+    assert page("POST", URL, json=TICKET).status_code == 409
+    assert backlog.call_count == 1
+    assert state() == (status, "1a2b3c4d-0000-0000-0000-000000000000", {status})
+
+
+def test_an_accept_that_arrives_while_notion_creates_the_ticket_is_refused(page, backlog):
+    concurrent = []
+    created = backlog.return_value
+
+    def notion(ticket):
+        if backlog.call_count == 1:
+            concurrent.append(page("POST", URL, json=TICKET).status_code)
+        return created
+
+    backlog.side_effect = notion
+    make_issue()
+
+    assert page("POST", URL, json=TICKET).status_code == 200
+
+    assert concurrent == [409]
+    assert backlog.call_count == 1
+
+
 def test_outside_production_no_ticket_is_created(page, mocker):
     create = mocker.patch("web.audit_ticket.backlog_creation.create_ticket")
     make_issue()

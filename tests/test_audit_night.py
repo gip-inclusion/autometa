@@ -34,3 +34,16 @@ def test_the_night_runs_the_nightly_audit_and_on_mondays_the_weekly_pass(mocker,
     audit_night.main()
 
     assert done == ran
+
+
+def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker):
+    mocker.patch("sys.argv", ["audit_night"])
+    mocker.patch("web.audit_night.audit_run.nightly", side_effect=KeyError("postgresql://app:hunter2secret@db"))
+    posted = mocker.patch("web.audit_night.alerts.notify_alert_channel")
+
+    with pytest.raises(KeyError):
+        audit_night.main()
+
+    (message,) = posted.call_args.args
+    assert "KeyError" in message
+    assert "hunter2secret" not in message
