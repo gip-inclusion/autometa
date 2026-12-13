@@ -1,11 +1,17 @@
-"""Tests de la table users : le passage d'une personne."""
+"""Tests de la table users : le passage d'une personne, le renommage d'une adresse."""
+
+import re
+import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from web import users
+from web.database import store
 from web.db import get_db
-from web.models import User
+from web.helpers import utcnow
+from web.models import Base, Conversation, Message, User, UserFavorite
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -15,12 +21,19 @@ def fresh():
     users.noted.clear()
     with get_db() as session:
         session.query(User).delete()
+        session.query(UserFavorite).delete()
 
 
 def known(email: str):
     with get_db() as session:
         columns = (User.name, User.slack_id, User.first_seen_at, User.last_seen_at)
         return session.execute(select(*columns).where(User.email == email)).one_or_none()
+
+
+def add_user(email: str, **given) -> None:
+    now = utcnow()
+    with get_db() as session:
+        session.add(User(**{"email": email, "first_seen_at": now, "last_seen_at": now} | given))
 
 
 def test_a_first_visit_creates_the_person_under_their_address_in_lowercase():
@@ -69,4 +82,67 @@ def test_a_slack_account_that_changed_address_takes_its_identifier_with_it():
     users.seen("alice.martin@example.com", "Alice Martin", "U1")
 
     assert known("alice@example.com").slack_id is None
+    assert known("alice.martin@example.com").slack_id == "U1"
+
+
+def test_every_column_that_looks_like_an_identity_is_declared_as_holding_an_address():
+    looks_like_one = re.compile(r"(^|_)(email|user|user_id|by|author|owner)$")
+    undeclared = [
+        f"{table.name}.{column.name}"
+        for table in Base.metadata.sorted_tables
+        for column in table.columns
+        if looks_like_one.search(column.name) and "email" not in column.info
+    ]
+
+    assert undeclared == [], f"à déclarer par info=EMAIL (ou info={{'email': False}}) dans web/models.py : {undeclared}"
+
+
+def test_renaming_an_address_rewrites_every_declared_column_and_the_waiting_messages():
+    tag = uuid.uuid4().hex[:8]
+    old, new = f"Alice.{tag}@Example.com", f"alice.martin.{tag}@example.com"
+    add_user(old.lower(), name="Alice Martin", slack_id="U1")
+    conv = store.create_conversation(user_id=old)
+    store.start_turn(conv.id, "q0")
+    store.queue_message(conv.id, "en attente", slack="{}", author=old, slack_user="U1")
+    store.queue_message(conv.id, "d'une autre", slack="{}", author="bob@example.com", slack_user="U2")
+    store.add_favorite(old, "conversation", conv.id)
+
+    counts = users.rename(old, new)
+
+    assert counts["conversations.user_id"] == 1
+    assert counts["messages.author_email"] == 1
+    assert counts["users.email"] == 1
+    assert counts["conversations.pending_messages"] == 1
+    with get_db() as session:
+        for column in users.email_columns():
+            assert old.lower() not in [(value or "").lower() for value in session.scalars(select(column))]
+        assert session.get(Conversation, conv.id).user_id == new
+        assert [e["author"] for e in session.get(Conversation, conv.id).pending_messages] == [new, "bob@example.com"]
+        assert session.scalars(select(Message.content).where(Message.author_email == new)).all() == ["q0"]
+        assert session.scalars(select(UserFavorite.user_id)).all() == [new]
+    assert (known(new).name, known(new).slack_id) == ("Alice Martin", "U1")
+
+
+def test_renaming_onto_an_address_already_seen_merges_the_two_people():
+    then = utcnow() - timedelta(days=30)
+    add_user("alice@example.com", name="Alice Martin", slack_id="U1", first_seen_at=then, last_seen_at=then)
+    add_user("alice.martin@example.com")
+    conv = store.create_conversation(user_id="alice@example.com")
+    for owner in ("alice@example.com", "alice.martin@example.com"):
+        store.add_favorite(owner, "conversation", conv.id)
+
+    users.rename("alice@example.com", "alice.martin@example.com")
+
+    alice = known("alice.martin@example.com")
+    assert known("alice@example.com") is None
+    assert (alice.name, alice.slack_id, alice.first_seen_at) == ("Alice Martin", "U1", then)
+    with get_db() as session:
+        assert session.scalars(select(UserFavorite.user_id)).all() == ["alice.martin@example.com"]
+
+
+def test_the_rename_command_runs_from_the_shell(capsys):
+    add_user("alice@example.com", slack_id="U1")
+
+    assert users.main(["rename", "alice@example.com", "alice.martin@example.com"]) == 0
+    assert "users.email: 1\n" in capsys.readouterr().out
     assert known("alice.martin@example.com").slack_id == "U1"
