@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+from contextlib import contextmanager
 
 from web import alerts, audit_run, audit_weekly, config, scalingo
 from web.audit_run import Policy
@@ -15,6 +16,19 @@ def launch() -> None:
     if config.ENV.audits_conversations:
         # Why: several auditors at once, each a model process, do not fit the default container.
         scalingo.start_one_off("python -m web.audit_night", size="L")
+
+
+@contextmanager
+def alerted(what: str):
+    """Says in the alert channel that `what` failed, with the class of the error alone, and lets the error go on."""
+    try:
+        yield
+    except Exception as error:
+        # Why: nobody reads the container's logs; the class alone, since the text may quote a conversation.
+        alerts.notify_alert_channel(
+            f":x: Audit des conversations : {what} a échoué ({type(error).__name__}), voir les journaux du conteneur."
+        )
+        raise
 
 
 def main() -> None:
@@ -34,20 +48,14 @@ def main() -> None:
         return
     try:
         if not args.only_weekly:
-            try:
+            with alerted("la nuit"):
                 run = audit_run.nightly(policy, args.after, args.last)
-            except Exception as error:
-                # Why: nobody reads the container's logs; the class alone, since the text may quote a conversation.
-                alerts.notify_alert_channel(
-                    f":x: Audit des conversations : la nuit a échoué ({type(error).__name__}), "
-                    "voir les journaux du conteneur."
-                )
-                raise
             logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no nightly run")
     finally:
         # Why: the weekly pass reads the findings already recorded; a failed night does not cost the week its pass.
         if args.weekly or args.only_weekly or utcnow().weekday() == 0:
-            run = audit_weekly.weekly(policy)
+            with alerted("la passe hebdomadaire"):
+                run = audit_weekly.weekly(policy)
             logger.info("audit: %s", f"weekly run {run.id}, {run.stats}" if run else "no weekly run")
 
 
