@@ -397,6 +397,28 @@ def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudit
     assert "2 conversation(s) abandonnée(s)" in models.posted.call_args_list[-2].args[0]
 
 
+def test_a_run_killed_before_planning_its_batches_is_closed_as_not_audited(mocker):
+    first, _ = make_conversation("aaa")
+    _, last = make_conversation("bbb")
+    start_after(first - 1)
+    models = Models(mocker)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, silent_run_minutes=0)
+    killed = mocker.patch("web.audit_run.plan_batches", side_effect=SystemExit)
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            audit_run.nightly(policy)
+    mocker.stop(killed)
+
+    audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.scalar(select(AuditRun).where(AuditRun.last_message_id == last))
+        assert (given_up.status, given_up.audited) == ("closed", False)
+        assert models.posted.call_args.args[0] == (
+            f":warning: Audit des conversations, run {given_up.id} : messages {first} à {last} non audités."
+        )
+
+
 def test_a_night_after_a_run_that_finished_says_nothing_at_the_start(mocker):
     start_after()
     make_conversation("aaa")

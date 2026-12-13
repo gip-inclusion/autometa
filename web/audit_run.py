@@ -402,6 +402,8 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
             session.flush()
             session.expunge(stored)
             return stored
+        # Why: a run killed before planning its batches names no conversation; its whole window goes unaudited.
+        stored.audited = bool(stored.batches)
         given_up = left(stored)
         stored.batches = [{**b, "status": "abandoned"} if b in given_up else b for b in stored.batches]
     run = close(run.id)
@@ -411,6 +413,12 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
 
 def announce(run: AuditRun, policy: Policy) -> None:
     """One message of counts in the alert channel, with the link to the page; no finding content."""
+    if not run.audited:
+        alerts.notify_alert_channel(
+            f":warning: Audit des conversations, run {run.id} : "
+            f"messages {run.after_message_id + 1} à {run.last_message_id} non audités."
+        )
+        return
     stats = run.stats
     counts = ", ".join(f"{stats['severities'][s]} {s}" for s in audit.SEVERITIES if stats["severities"].get(s))
     lines = [
