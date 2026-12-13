@@ -111,8 +111,10 @@ def test_the_copies_of_a_slack_request_given_back_to_its_asker_follow_it_at_ever
         assert [(m.content, m.author_email) for m in store.get_conversation(conv).messages] == expected
 
 
-def test_the_migration_lowercases_every_address_column_of_the_model_but_the_two_already_written_in_lowercase():
-    already_lower = [("users", "email"), ("messages", "author_email")]
+def test_the_migration_lowercases_every_address_column_of_the_model_but_those_only_ever_written_in_lowercase():
+    # Why: la table des membres naît après cette migration, et n'a jamais reçu que des adresses en minuscules.
+    members = [("conversation_members", "email"), ("conversation_members", "added_by")]
+    already_lower = [("users", "email"), ("messages", "author_email"), *members]
 
     assert sorted(load_migration().STORED_ADDRESSES + already_lower) == sorted(
         (column.table.name, column.name) for column in users.email_columns()
