@@ -179,6 +179,7 @@ def test_the_session_cookie_is_kept_from_scripts_and_from_other_sites(app_mode, 
         pytest.param(MEMBER, {"email_verified": "false"}, id="adresse non vérifiée, dite en texte"),
         pytest.param(MEMBER, {"email": None}, id="jeton sans adresse"),
         pytest.param(MEMBER, {"email": "inclusion.gouv.fr"}, id="adresse sans arobase"),
+        pytest.param(MEMBER, {"email": "eve@example.org@inclusion.gouv.fr"}, id="adresse à deux arobases"),
     ],
 )
 def test_an_address_the_entry_rule_does_not_admit_is_refused_and_gets_no_session(app_mode, client, seen, email, claims):
