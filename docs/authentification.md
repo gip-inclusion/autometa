@@ -25,9 +25,11 @@ Toute lecture d'identité passe par `web/identity.py`.
 - **Connexion.** Authlib : découverte, `state`, `nonce`, PKCE S256, vérification de la signature, de
   `iss`, `aud` et de l'expiration du jeton d'identité. L'adresse de retour est lue dans la
   configuration, jamais déduite de la requête.
-- **Règle d'entrée.** Une adresse d'un domaine admis, rien d'autre ; une adresse que le fournisseur
-  dit non vérifiée n'entre pas. La même fonction (`identity.allowed`) juge une demande venue de
-  Slack. Elle est rejouée à chaque requête : retirer un domaine ferme ses sessions au redémarrage.
+- **Règle d'entrée.** Le fournisseur d'identité décide : qui il connecte entre, quel que soit le
+  domaine de son adresse. L'application refuse seulement une adresse qu'il dit non vérifiée, ou mal
+  formée. Elle n'applique aucune règle de domaine : la restriction qu'oauth2-proxy appliquait
+  (`OAUTH2_PROXY_EMAIL_DOMAINS`) n'existe plus en mode `app`, et entre exactement qui le fournisseur
+  d'identité connecte. Une session ouverte vaut jusqu'à son expiration.
 - **Session.** Cookie signé, `HttpOnly`, `SameSite=Lax` ; sur un serveur, `Secure` et préfixe
   `__Host-`. Un jour à compter de la connexion, sans prolongation, puis retour par le fournisseur
   d'identité, qui reconnecte sans rien demander la personne qu'il connaît encore. Le cookie n'est pas révocable un par un : changer `SESSION_SECRET` ferme toutes les
@@ -72,12 +74,19 @@ demande pas de les recopier.
 | `OAUTH2_PROXY_OIDC_ISSUER_URL` | Émetteur OIDC. |
 | `OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` | Client OIDC. |
 | `OAUTH2_PROXY_REDIRECT_URL` | Adresse de retour, `…/oauth2/callback` dans les deux modes. |
-| `OAUTH2_PROXY_EMAIL_DOMAINS` | Domaines admis, égalité stricte. `*` ou `.domaine`, qu'oauth2-proxy accepte, arrêtent le démarrage dans les deux modes. |
+| `OAUTH2_PROXY_EMAIL_DOMAINS` | Lue par oauth2-proxy seul, en mode `proxy`. L'application ne la lit dans aucun mode. |
 | `ADMIN_USERS` | Admins. Sans cette variable, `admin@localhost` n'est admin que sur un poste local. |
 | `CORS_ALLOWED_ORIGINS` | Origines qui lisent et écrivent sur `/api/query` avec la session du visiteur. Sans cette variable : `https://matometa.osc-fr1.scalingo.io` et `https://autometa.inclusion.gouv.fr` partout, plus `http://localhost:5000` et `http://127.0.0.1:5000` sur un poste local seulement. Posée, elle remplace cette liste en entier, quel que soit l'environnement. |
 
 En mode `app`, l'application refuse de démarrer sans émetteur, client, adresse de retour ou secret
 de session.
+
+## Slack
+
+Une demande venue de Slack est admise quand la personne est membre à part entière de l'espace Slack
+de l'application (ni invitée, ni bot, ni compte désactivé) et que Slack donne son adresse. Aucune
+règle de domaine : la connexion à Slack passe par le même fournisseur d'identité. Avoir déjà une
+conversation dans Autometa n'ouvre plus rien à une personne qui n'est pas membre.
 
 ## Passer d'un mode à l'autre
 
@@ -121,8 +130,8 @@ AUTH_MODE=app SESSION_SECRET=<32 caractères au moins> \
 
 Les parcours de navigateur s'y connectent une fois pour toute la suite quand `E2E_LOGIN`
 (`adresse:mot de passe`) est posée ; `browser/test_login.py` joue alors la connexion, le refus d'une
-adresse (`E2E_REFUSED_LOGIN`), la déconnexion et la fin de session (`E2E_SESSION_SECONDS`, avec un
-serveur lancé sous le même `SESSION_SECONDS`).
+adresse que le fournisseur dit non vérifiée (`E2E_REFUSED_LOGIN`), la déconnexion et la fin de
+session (`E2E_SESSION_SECONDS`, avec un serveur lancé sous le même `SESSION_SECONDS`).
 
 ## Dans les tests
 

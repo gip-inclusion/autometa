@@ -564,12 +564,6 @@ class ConversationsMixin:
                 c.pending_messages = [e for e in c.pending_messages if e not in others] or None
             return others
 
-    def owns_conversations(self, user_id: str) -> bool:
-        """Vrai si cette personne a au moins une conversation."""
-        with get_db() as session:
-            owned = select(ConvModel.id).where(func.lower(ConvModel.user_id) == user_id.lower()).limit(1)
-            return session.scalar(owned) is not None
-
     def update_conversation(self, conv_id: str, **kwargs) -> bool:
         allowed = {
             *("title", "session_id", "engine_state", "user_id", "status", "pr_url", "needs_response"),

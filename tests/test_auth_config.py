@@ -55,41 +55,18 @@ def test_the_application_refuses_to_start_on_a_mode_it_cannot_serve(env):
     assert "AUTH_MODE" in result.stderr
 
 
-@pytest.mark.parametrize(
-    ("env", "domains"),
-    [
-        ({}, ["inclusion.gouv.fr"]),
-        ({"OAUTH2_PROXY_EMAIL_DOMAINS": "Inclusion.gouv.fr, autre.example"}, ["autre.example", "inclusion.gouv.fr"]),
-    ],
-    ids=["par défaut", "domaines du proxy"],
-)
-def test_the_entry_rule_reads_the_domains_the_proxy_admits(env, domains):
-    result = read_config("sorted(config.ALLOWED_EMAIL_DOMAINS)", **env)
-
-    assert result.stdout == f"{domains}\n"
-
-
-def test_an_address_outside_the_domains_stays_out_at_login_and_from_slack_even_listed_in_the_environment():
-    outsider, member = "invitee@ailleurs.example", "alice@inclusion.gouv.fr"
+@pytest.mark.parametrize("mode", [{}, APP_SETTINGS], ids=["mode proxy", "mode app"])
+@pytest.mark.parametrize("domains", [None, "*", ".inclusion.gouv.fr", "inclusion.gouv.fr", "autre.example"])
+def test_the_domains_setting_of_the_proxy_neither_stops_the_start_nor_closes_a_session(mode, domains):
+    session = {"user": {"email": "invitee@ailleurs.example", "expires": 9e12}}
     result = read_config(
-        f"identity.allowed({member!r}), identity.allowed({outsider!r}), "
-        f"identity.signed_in({{'user': {{'email': {outsider!r}, 'expires': 9e12}}}}), "
-        f"slack_ask.admitted({{'email': {outsider!r}, 'member': True}})",
-        setup="from web import identity, slack_ask; slack_ask.store.owns_conversations = lambda email: False",
-        OAUTH2_ALLOWED_EMAILS=outsider,
+        f"identity.signed_in({session}) == {session}['user']",
+        setup="from web import identity",
+        **mode,
+        **({"OAUTH2_PROXY_EMAIL_DOMAINS": domains} if domains else {}),
     )
 
-    assert result.stdout == "(True, False, None, False)\n"
-
-
-@pytest.mark.parametrize("mode", [{}, APP_SETTINGS], ids=["mode proxy", "mode app"])
-@pytest.mark.parametrize("domains", ["*", "inclusion.gouv.fr, .inclusion.gouv.fr", "*.inclusion.gouv.fr"])
-def test_the_application_refuses_to_start_on_a_domain_the_proxy_reads_as_a_wildcard(mode, domains):
-    result = read_config("config.ALLOWED_EMAIL_DOMAINS", **mode, OAUTH2_PROXY_EMAIL_DOMAINS=domains)
-
-    assert result.returncode != 0
-    assert "OAUTH2_PROXY_EMAIL_DOMAINS" in result.stderr
-    assert "domaines exacts" in result.stderr
+    assert result.stdout == "True\n", result.stderr
 
 
 @pytest.mark.parametrize(
