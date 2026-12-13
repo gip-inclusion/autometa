@@ -22,10 +22,9 @@ def public(endpoint: Callable) -> Callable:
 
 
 def allowed(email: str) -> bool:
-    """La règle d'entrée, pour la connexion comme pour Slack : un domaine admis ou une adresse de la liste."""
+    """La règle d'entrée, pour la connexion comme pour Slack : une adresse d'un domaine admis."""
     local, _, domain = email.lower().rpartition("@")
-    known = domain in config.ALLOWED_EMAIL_DOMAINS or email.lower() in config.ALLOWED_EMAILS
-    return bool(local) and "@" not in local and known
+    return bool(local) and "@" not in local and domain in config.ALLOWED_EMAIL_DOMAINS
 
 
 def signed_in(session: dict) -> dict | None:

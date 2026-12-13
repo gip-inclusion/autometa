@@ -20,7 +20,7 @@ from web import config, identity
 from web.app import app
 from web.routes import login
 
-MEMBER, LISTED, OUTSIDER, LOOKALIKE = IDP_ACCOUNTS
+MEMBER, OUTSIDER, LOOKALIKE = IDP_ACCOUNTS
 STATUS = "/api/auth/status"
 LOGIN_ROUTES = {("GET", "/login"), ("GET", "/oauth2/callback"), ("POST", "/logout"), ("GET", "/logout")}
 PUBLIC = LOGIN_ROUTES | {("OPTIONS", "/api/query")}
@@ -146,10 +146,8 @@ def test_login_goes_to_the_provider_with_state_nonce_and_pkce(app_mode, client):
     assert asked["code_challenge"][0]
 
 
-@pytest.mark.parametrize(("email", "name"), [(MEMBER, "Alice Martin"), (LISTED, "Inès Vité")])
-def test_someone_of_the_domain_or_of_the_list_signs_in_and_is_noted_with_the_name_of_the_token(
-    app_mode, client, seen, email, name
-):
+def test_someone_of_the_domain_signs_in_and_is_noted_with_the_name_of_the_token(app_mode, client, seen):
+    email, name = MEMBER, "Alice Martin"
     response = sign_in(client, email, wanted="/api/auth/status?after=login")
 
     assert response.status_code == 303
@@ -173,7 +171,7 @@ def test_the_session_cookie_is_kept_from_scripts_and_from_other_sites(app_mode, 
 @pytest.mark.parametrize(
     ("email", "claims"),
     [
-        pytest.param(OUTSIDER, {}, id="hors domaine et hors liste"),
+        pytest.param(OUTSIDER, {}, id="hors domaine"),
         pytest.param(LOOKALIKE, {}, id="domaine qui ressemble"),
         pytest.param(MEMBER, {"email_verified": False}, id="adresse non vérifiée"),
         pytest.param(MEMBER, {"email_verified": "false"}, id="adresse non vérifiée, dite en texte"),
