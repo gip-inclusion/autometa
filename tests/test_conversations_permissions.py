@@ -284,3 +284,25 @@ def test_the_stream_of_a_restricted_conversation_is_refused_to_the_others(client
     conv = conversation(access.RESTRICTED)
 
     assert client.get(f"/api/conversations/{conv.id}/stream", **signed_in(OTHER)).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "level, copier, copied_as",
+    [
+        (access.RESTRICTED, OWNER, access.RESTRICTED),
+        (access.RESTRICTED, ADMIN, access.RESTRICTED),
+        (access.SHARED, OTHER, access.SHARED),
+        (access.OPEN, OTHER, access.SHARED),
+    ],
+)
+def test_the_copy_of_a_restricted_conversation_is_restricted_and_any_other_takes_the_default(
+    client, level, copier, copied_as
+):
+    conv = conversation(level)
+
+    copy = client.post(f"/api/conversations/{conv.id}/fork", **signed_in(copier)).json()["id"]
+
+    assert store.get_conversation(copy).access == copied_as
+    assert client.get(f"/api/conversations/{copy}", **signed_in("zoe@example.com")).status_code == (
+        403 if copied_as == access.RESTRICTED else 200
+    )

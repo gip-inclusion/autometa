@@ -296,6 +296,7 @@ class ConversationsMixin:
                 file_path=source.file_path,
                 status="active",
                 forked_from=source_conv_id,
+                access=access.RESTRICTED if source.access == access.RESTRICTED else access.SHARED,
                 created_at=now,
                 updated_at=now,
             )

@@ -55,6 +55,8 @@ sa copie. Les listes et les recherches ne la suivent pas encore.
 Sa propriétaire ouvre une conversation, ou en réserve à nouveau l'écriture, depuis le menu de la conversation.
 `restricted` existe dans la règle, mais la page ne la propose pas : les listes ne la suivent pas encore.
 
+La copie d'une conversation `restricted` est `restricted` elle aussi ; toute autre copie prend le réglage par défaut.
+
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
 conversation d'un autre.
 
