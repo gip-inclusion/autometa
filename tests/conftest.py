@@ -174,14 +174,16 @@ def idp():
         port = probe.getsockname()[1]
     issuer = f"http://127.0.0.1:{port}"
     provider = provider_app(issuer, IDP_CLIENT_ID, IDP_CLIENT_SECRET, IDP_REDIRECT, IDP_ACCOUNTS)
-    server = uvicorn.Server(uvicorn.Config(provider, host="127.0.0.1", port=port, log_level="warning"))
+    # Why: sans borne, l'arrêt attend la fermeture de la dernière connexion gardée ouverte, et la fin des tests avec lui.
+    settings = uvicorn.Config(provider, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=1)
+    server = uvicorn.Server(settings)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:
         time.sleep(0.01)
     yield provider, issuer
     server.should_exit = True
-    thread.join()
+    thread.join(timeout=5)
 
 
 @pytest.fixture
