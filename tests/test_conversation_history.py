@@ -9,7 +9,7 @@ from sqlalchemy import text
 from skills import conversation_history as history
 from web.database import store
 from web.db import get_db
-from web.models import AuditFinding, AuditRun, Conversation, Message
+from web.models import AuditCriterion, AuditFinding, AuditRun, Conversation, Message
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("app")]
 
@@ -51,9 +51,14 @@ def message(conv_id, kind, content, days_ago=0, call_id=None):
         return added.id
 
 
-def audit(message_id, verification=None, correction=""):
+def audit(message_id, verification=None, correction="", status="to_triage", told=None):
     """Un run d'audit clos qui a couvert le message, et, si demandé, une erreur de contenu relevée sur lui."""
     with get_db() as session:
+        session.merge(
+            AuditCriterion(
+                code="A2", family="A", definition="A2", detection="lecture", status="active", about_content=True
+            )
+        )
         run = AuditRun(kind="daily", status="closed", after_message_id=message_id - 1, last_message_id=message_id)
         session.add(run)
         session.flush()
@@ -71,8 +76,9 @@ def audit(message_id, verification=None, correction=""):
                     evidence="La sortie donne 98.",
                     action="Calculer par le code.",
                     correction=correction,
+                    told_correction=told,
                     origin="audit",
-                    status="to_triage",
+                    status=status,
                 )
             )
 
@@ -168,6 +174,30 @@ def test_a_passage_says_so_only_when_the_audit_corrected_a_point_of_it(monkeypat
         in read
     ) is corrected
     assert "audit" not in found + read or corrected
+
+
+@pytest.mark.parametrize(
+    ("status", "told", "shown"),
+    [
+        ("to_triage", None, "98 et non 96."),
+        ("resolved", None, "98 et non 96."),
+        ("resolved", "Le total est 98.", "Le total est 98."),
+        ("ignored", None, None),
+    ],
+    ids=["non-triée", "traitée", "reformulée-par-un-admin", "écartée"],
+)
+def test_a_verified_correction_shows_without_waiting_for_an_admin_unless_one_ignored_it(
+    monkeypatch, capsys, status, told, shown
+):
+    conv = conversation(ALICE, "Bonjour")
+    answer = message(conv.id, "assistant", "Le total des orientations est 96.")
+    audit(answer, "partial", "98 et non 96.", status=status, told=told)
+
+    run(monkeypatch, "--search", "total orientations")
+
+    out = capsys.readouterr().out
+    assert ("Correction de l'audit" in out) is bool(shown)
+    assert f"Correction de l'audit : {shown}" in out or not shown
 
 
 def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, capsys):
