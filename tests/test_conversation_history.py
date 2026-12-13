@@ -32,10 +32,11 @@ def conversation(user_id, content, title="Sujet", conv_id=None):
     return store.get_conversation(conv_id, include_messages=False)
 
 
-def message(conv_id, kind, content, days_ago=0):
+def message(conv_id, kind, content, days_ago=0, call_id=None):
     """Un message daté, de n'importe quel type ; un appel d'outil s'écrit comme le fait l'application."""
     if kind == "tool_use":
-        content = json.dumps({"tool": "Bash", "input": {"command": content}})
+        call = {"tool": "Bash", "id": call_id, "input": {"command": content}, "category": "bash"}
+        content = json.dumps({key: value for key, value in call.items() if value is not None})
     with get_db() as session:
         session.add(
             Message(
@@ -127,19 +128,59 @@ def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, caps
     assert "#2 " not in calls
 
 
+def result(output, call_id=None, is_error=False):
+    """Une sortie d'outil comme l'application l'écrit ; avec l'appel auquel elle répond depuis qu'il est gardé."""
+    told = {"tool_use_id": call_id, "is_error": is_error} if call_id else {}
+    return json.dumps({"tool": "toolu_01", **told, "output": output})
+
+
 @pytest.mark.parametrize(
     ("output", "status"),
-    [("12 lignes", "[ok]"), ('relation "orientation" does not exist', "[échec]")],
-    ids=["abouti", "en-échec"],
+    [
+        ("12 lignes", "[ok]"),
+        ('Exit code 1\nrelation "orientation" does not exist', "[échec]"),
+        ("Traceback (most recent call last):\n  File", "[échec]"),
+        ("ErrorRate | n\n0.1 | 3", "[ok]"),
+    ],
+    ids=["abouti", "code-de-sortie", "trace-python", "colonne-nommée-Error"],
 )
 def test_queries_says_whether_a_past_tool_call_succeeded(monkeypatch, capsys, output, status):
     conv = conversation(ALICE, "Bonjour")
     message(conv.id, "tool_use", "select count(*) from orientations")
-    message(conv.id, "tool_result", json.dumps({"tool": "toolu_01", "output": output}))
+    message(conv.id, "tool_result", result(output))
 
     run(monkeypatch, "--queries", "orientations")
 
     assert f" tool_use {status} : " in capsys.readouterr().out
+
+
+def test_queries_takes_the_outcome_the_cli_gave_for_the_call_whatever_the_order_of_the_outputs(monkeypatch, capsys):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "tool_use", "select alpha from orientations", call_id="toolu_01AAAAAAAAAAAA")
+    message(conv.id, "tool_use", "select beta from orientations", call_id="toolu_01BBBBBBBBBBBB")
+    message(conv.id, "tool_result", result("Traceback (most recent call last) : cité", "toolu_01BBBBBBBBBBBB"))
+    message(conv.id, "tool_result", result("colonne inconnue", "toolu_01AAAAAAAAAAAA", is_error=True))
+
+    run(monkeypatch, "--queries", "alpha")
+    assert " tool_use [échec] : " in capsys.readouterr().out
+    run(monkeypatch, "--queries", "beta")
+    assert " tool_use [ok] : " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "then",
+    [[], [("tool_use", "select 2"), ("tool_result", result("12 lignes")), ("tool_result", result("Exit code 1"))]],
+    ids=["sans-sortie", "lancé-avec-un-autre"],
+)
+def test_queries_gives_no_outcome_for_a_call_whose_output_cannot_be_told(monkeypatch, capsys, then):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "tool_use", "select count(*) from orientations")
+    for kind, content in then:
+        message(conv.id, kind, content)
+
+    run(monkeypatch, "--queries", "orientations")
+
+    assert " tool_use [issue inconnue] : " in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("flag", ["--search", "--queries"])

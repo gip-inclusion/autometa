@@ -43,6 +43,19 @@ def print_messages(messages) -> None:
         print(f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}\n{content}")
 
 
+def outcome(output: str | None) -> str:
+    """L'issue d'un appel d'outil d'après le début de sa sortie ; inconnue quand aucune sortie n'est sûrement la sienne."""
+    if output is None:
+        return " [issue inconnue]"
+    # Why: l'issue dite par le CLI fait foi ; les sorties écrites avant qu'elle soit gardée se jugent aux deux seules
+    # traces qui, mesurées sur des sorties réelles, désignent neuf fois sur dix un échec.
+    told = re.search(r'"is_error": (true|false)', output[:200])
+    failed = (
+        told.group(1) == "true" if told else re.search(r"Exit code [1-9]|Traceback \(most recent call last\)", output)
+    )
+    return " [échec]" if failed else " [ok]"
+
+
 def search(text: str, types: tuple[str, ...], user_email: str) -> None:
     words = list(dict.fromkeys(re.findall(r"\w+", text)))
     hits = store.search_passages(words, user_email, types, exclude_id=config.agent_conversation_id())
@@ -66,12 +79,7 @@ def search(text: str, types: tuple[str, ...], user_email: str) -> None:
         )
         for hit in found:
             detail = details[hit.id]
-            status = ""
-            if hit.type == "tool_use":
-                failed = re.search(
-                    r"Traceback|Error|ERROR|Exit code [1-9]|does not exist|n'existe pas", detail.output or ""
-                )
-                status = " [échec]" if failed else " [ok]"
+            status = outcome(detail.output) if hit.type == "tool_use" else ""
             print(
                 f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status} : {' '.join(detail.snippet.split())}"
             )

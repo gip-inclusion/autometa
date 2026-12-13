@@ -39,15 +39,31 @@ RANKED_PASSAGES = text("""
     limit :limit
 """)
 
-PASSAGE_DETAILS = text("""
+# Why: un appel écrit avec son identifiant va avec la sortie qui le cite. Avant, rien ne les liait, et les sorties
+# d'appels lancés ensemble arrivent dans l'ordre où ils finissent : seul un appel suivi aussitôt d'une sortie, sans
+# autre appel juste avant lui, en a une qui est sûrement la sienne.
+PASSAGE_DETAILS = text(r"""
     select m.id,
            (select count(*) from messages p where p.conversation_id = m.conversation_id and p.id <= m.id) as position,
            ts_headline('french', m.content, to_tsquery('french', :query),
                        'StartSel=«, StopSel=», MaxWords=48, MinWords=24') as snippet,
-           (select left(r.content, 600) from messages r
-            where r.conversation_id = m.conversation_id and r.id > m.id and r.type = 'tool_result'
-            order by r.id limit 1) as output
-    from messages m where m.id = any(:ids)
+           case
+               when call.id is not null then (
+                   select left(r.content, 600) from messages r
+                   where r.conversation_id = m.conversation_id and r.id > m.id and r.type = 'tool_result'
+                     and position('"tool_use_id": "' || call.id || '"' in left(r.content, 200)) > 0
+                   order by r.id limit 1)
+               when before.type is distinct from 'tool_use' and after.type = 'tool_result' then left(after.content, 600)
+           end as output
+    from messages m
+    cross join lateral (select substring(m.content from '^\{"tool": "[^"]*", "id": "([^"]+)"') as id) call
+    left join lateral (
+        select p.type from messages p where p.conversation_id = m.conversation_id and p.id < m.id
+        order by p.id desc limit 1) before on true
+    left join lateral (
+        select n.type, n.content from messages n where n.conversation_id = m.conversation_id and n.id > m.id
+        order by n.id limit 1) after on true
+    where m.id = any(:ids)
 """)
 
 
@@ -63,7 +79,7 @@ class HistoryMixin:
             ).all()
 
     def passage_details(self, message_ids: list[int], words: list[str]) -> dict:
-        """Par message : sa position dans la conversation, un extrait autour des mots, le début de la sortie qui le suit."""
+        """Par message : sa position dans la conversation, un extrait autour des mots, le début de la sortie d'un appel."""
         with get_db() as session:
             rows = session.execute(PASSAGE_DETAILS, {"ids": message_ids, "query": " | ".join(words)}).all()
         return {row.id: row for row in rows}
