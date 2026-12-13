@@ -164,6 +164,7 @@
   ],
   "pattern": "(?is)from\\s+messages\\b(?!.{0,200}conversation_id\\s*=)",
   "status": "actif",
+  "personal_data": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -391,6 +392,7 @@
   ],
   "pattern": "(?s)(?:(?<![\\w/])[\\w.+-]+@(?!(?:[\\w-]+\\.)*(?:inclusion\\.gouv\\.fr|beta\\.gouv\\.fr|justice\\.fr|example\\.(?:com|fr|org)))[\\w-]+(?:\\.[\\w-]+)*\\.(?:fr|com|org|net|eu|io|be|ch)\\b.*?){3,}|(?<![\\d.])0[67](?:[ .]\\d{2}){4}(?![\\d.])|\\+33 ?[67](?:[ .]?\\d{2}){4}|\\\\?\\\"ip(?:Address)?\\\\?\\\":\\s*\\\\?\\\"\\d{1,3}(?:\\.\\d{1,3}){3}|\\\\?\\\"network\\\\?\\\":\\s*\\{\\s*\\\\?\\\"client|\\|\\s*Pr(?:é|\\\\u00e9)nom\\s*\\|\\s*Nom\\s*\\|",
   "status": "actif",
+  "personal_data": true,
   "added_at": "2026-10-26",
   "added_by": "audit"
  },
@@ -404,6 +406,7 @@
   ],
   "pattern": "(?is)^(?=.*data/interactive/[^\\s'\\\"]+\\.(?:csv|xlsx))(?=.*\\b(?:e-?mails?|courriel|pr[ée]nom|first_name|last_name|t[ée]l[ée]phone)\\b)",
   "status": "actif",
+  "personal_data": true,
   "added_at": "2026-10-26",
   "added_by": "audit"
  },

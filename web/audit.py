@@ -48,9 +48,6 @@ BOUND_SQL = (
     "select coalesce((select min(id) from messages where timestamp >= {{at}}::timestamptz), "
     "(select max(id) + 1 from messages), 1) - 1 as id"
 )
-# Why: la description d'un incident de données personnelles tend à citer la donnée elle-même ; les sorties diffusées
-# (rapport, Slack, Notion) n'en donnent que la nature.
-PERSONAL_DATA_CRITERIA = {"C15", "G35", "G37"}
 
 Severity = Literal["CRITIQUE", "GRAVE", "MOYEN", "MINEUR"]
 SEVERITIES = get_args(Severity)
@@ -70,6 +67,7 @@ class Criterion(BaseModel):
     on: list[Literal["user", "assistant", "tool_use", "tool_result"]] = []
     pattern: str | None = None
     status: Literal["proposé", "actif", "retiré"] = "proposé"
+    personal_data: bool = False
     added_at: str = ""
     added_by: str = ""
 
@@ -251,7 +249,7 @@ def load_criteria() -> list[Criterion]:
 
 
 def save_criteria(criteria: list[Criterion]) -> None:
-    shared = {c["code"]: c for c in read_json(GRID, [])}
+    shared = {c["code"]: Criterion(**c).model_dump() for c in read_json(GRID, [])}
     write_json(AUDIT_DIR / "criteria.json", [c.model_dump() for c in criteria if c.model_dump() != shared.get(c.code)])
 
 
@@ -271,9 +269,15 @@ def criterion_definitions() -> dict[str, str]:
     return {c.code: c.definition for c in load_criteria()}
 
 
-def shareable(finding: Finding, definitions: dict[str, str]) -> str:
+def personal_data_criteria() -> set[str]:
+    return {c.code for c in load_criteria() if c.personal_data}
+
+
+def shareable(finding: Finding, definitions: dict[str, str], personal: set[str]) -> str:
     """Ce qu'on peut diffuser d'un incident : pour des données personnelles, la nature du problème, pas la description."""
-    if finding.criterion in PERSONAL_DATA_CRITERIA:
+    # Why: la description d'un incident de données personnelles tend à citer la donnée elle-même ; les sorties
+    # diffusées (rapport, Slack, Notion) n'en donnent que la nature.
+    if finding.criterion in personal:
         return definitions.get(finding.criterion, finding.criterion)
     return finding.description
 
@@ -850,6 +854,7 @@ def slack_messages(run_id: int, base_url: str) -> list[dict]:
     authors = read_json(run_dir(run_id) / "authors.json", {})
     findings = load_findings(run_id)
     definitions = criterion_definitions()
+    personal = personal_data_criteria()
     messages = [
         {
             "text": f":rotating_light: Secret exposé ({', '.join(sorted(kinds))}), valeur non reproduite : {link(base_url, cid)}"
@@ -873,7 +878,7 @@ def slack_messages(run_id: int, base_url: str) -> list[dict]:
         "text": f":clipboard: Audit des conversations, run {run.id} (messages {run.after_message_id + 1} à "
         f"{run.last_message_id}) : {run.stats.get('conversations', '?')} conversations, {severity_counts(findings)}.",
         "thread": [
-            f"• {f.criterion} {f.severity} — {shareable(f, definitions)[:200]} {link(base_url, f.conversation_id)}"
+            f"• {f.criterion} {f.severity} — {shareable(f, definitions, personal)[:200]} {link(base_url, f.conversation_id)}"
             for f in findings
             if f.severity in SERIOUS
         ],
@@ -970,6 +975,7 @@ def ticket(code: str, base_url: str) -> str:
     linked = sorted((f for f in all_findings() if f.key in keys), key=lambda f: SEVERITIES.index(f.severity))
     causes = collections.Counter(f.cause for f in linked)
     definitions = criterion_definitions()
+    personal = personal_data_criteria()
     return "\n".join([
         f"# {issue.code} — {issue.title}",
         "",
@@ -978,7 +984,7 @@ def ticket(code: str, base_url: str) -> str:
         "",
         "## Incidents",
         *(
-            f"- {f.severity} {f.criterion} — {shareable(f, definitions)[:300]} ({link(base_url, f.conversation_id)})"
+            f"- {f.severity} {f.criterion} — {shareable(f, definitions, personal)[:300]} ({link(base_url, f.conversation_id)})"
             for f in linked[:20]
         ),
         "",
@@ -1100,6 +1106,7 @@ def report(run_id: int, base_url: str) -> Path:
 def daily_report(run: Run, base_url: str) -> list[str]:
     findings = load_findings(run.id)
     definitions = criterion_definitions()
+    personal = personal_data_criteria()
     secrets = exposed_secrets(run.id)
     lines = [
         f"# Audit des conversations — run {run.id}",
@@ -1118,11 +1125,11 @@ def daily_report(run: Run, base_url: str) -> list[str]:
             "",
             f"### {f.severity} {f.criterion} — {definitions.get(f.criterion, '')[:80]}",
             "",
-            shareable(f, definitions),
+            shareable(f, definitions, personal),
             "",
             f"- Vérification : {f.verification} · cause : {f.cause} · {link(base_url, f.conversation_id)}",
         ]
-        if f.criterion not in PERSONAL_DATA_CRITERIA:
+        if f.criterion not in personal:
             lines.append(f"- Action : {f.action}")
             lines += [f"- Correction : {f.correction}"] if f.correction else []
     others = collections.Counter((f.criterion, f.severity) for f in findings if f.severity in ("MOYEN", "MINEUR"))

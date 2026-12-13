@@ -293,7 +293,7 @@
               {% for value, label in [("watched", "Suivre"), ("resolved", "Marquer résolu"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
               <button class="btn btn-sm btn-outline-primary" type="button" onclick="auditDecide(this, '{{ value }}')">{{ label }}</button>
               {% endfor %}
-              {% if i.status != "accepted" %}
+              {% if i.notion_page_id is none %}
               <button class="btn btn-sm btn-primary" type="button" onclick="auditTicket(this)">Accepter : créer un ticket…</button>
               {% endif %}
               <button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditRename(this)">Renommer</button>
@@ -304,7 +304,7 @@
                 {% endfor %}
                 <option value="+">+ nouveau thème…</option>
               </select>
-              {% if i.status != "accepted" %}
+              {% if i.notion_page_id is none %}
               <select class="form-select form-select-sm" aria-label="Fusionner dans un autre problème" onchange="auditMerge(this)">
                 <option value="">Fusionner dans…</option>
                 {% for code, title in problems if code != i.code %}
@@ -333,6 +333,7 @@
             <div class="audit-item-text">{{ c.definition }}</div>
             <div class="audit-item-meta">
               <span>détection : {{ c.detection }}</span>
+              {% if c.personal_data %}<span>données personnelles : ni prévenu, ni cité hors de cette page</span>{% endif %}
               {% if c.pattern %}<code>{{ c.pattern | truncate(120) }}</code>{% endif %}
               {% if c.added_by %}<span>ajouté par {{ c.added_by }}{% if c.added_at %}, le {{ c.added_at }}{% endif %}</span>{% endif %}
             </div>
@@ -468,13 +469,22 @@ async function auditNotice(button) {
     stamp: 'Aucun message Slack ne partira (auteur introuvable, ou hors production) : la correction sera seulement marquée dans la conversation.',
   }[draft.kind];
   box.replaceChildren();
-  const note = Object.assign(document.createElement('p'), { textContent: `${draft.findings} incident(s) de cette conversation. ${where}` });
+  const note = Object.assign(document.createElement('p'), { textContent: `${draft.findings.length} incident(s) de cette conversation. ${where}` });
   const text = Object.assign(document.createElement('textarea'), { className: 'form-control', value: draft.text });
+  // Why: la marque que voient les lecteurs de la conversation est la correction que l'admin garde ici, pas celle du modèle.
+  const corrections = draft.findings.map(finding => {
+    const field = Object.assign(document.createElement('input'), { className: 'form-control form-control-sm', value: finding.correction });
+    const label = Object.assign(document.createElement('p'), { textContent: `Correction marquée dans la conversation pour « ${finding.description} »` });
+    return { id: finding.id, label, field };
+  });
   const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Envoyer' });
   const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
-  send.onclick = () => { send.disabled = true; auditAct(url, { text: text.value }); };
+  send.onclick = () => {
+    send.disabled = true;
+    auditAct(url, { kind: draft.kind, text: text.value, corrections: Object.fromEntries(corrections.map(c => [c.id, c.field.value])) });
+  };
   cancel.onclick = () => auditLoad(new URL(window.location.href));
-  box.append(note, text, send, cancel);
+  box.append(note, text, ...corrections.flatMap(c => [c.label, c.field]), send, cancel);
 }
 
 // Why: l'admin lit et peut réécrire le ticket avant sa création ; un ticket par problème, jamais par incident.

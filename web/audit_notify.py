@@ -7,17 +7,22 @@ from sqlalchemy import select, update
 from lib import slack
 from web import audit, config
 from web.db import get_db
-from web.models import AuditFinding, AuditSend, Conversation
+from web.models import AuditCriterion, AuditFinding, AuditSend, Conversation
 
 
-def correctable(finding) -> bool:
+def personal_data(session) -> set[str]:
+    """The criteria whose findings point at personal data: never told, never quoted outside the admin page."""
+    return set(session.scalars(select(AuditCriterion.code).where(AuditCriterion.personal_data)))
+
+
+def correctable(finding, personal: set[str]) -> bool:
     """A finding worth telling its author: checked by a second model, with the right answer, about content not people."""
     # Why: an apology that carries an unchecked correction risks being wrong in turn; a finding about personal data
     # would point at the data.
     return (
         finding.verification in ("confirmed", "partial")
         and bool(finding.correction)
-        and finding.criterion not in audit.PERSONAL_DATA_CRITERIA
+        and finding.criterion not in personal
         and finding.status != "ignored"
     )
 
@@ -29,7 +34,8 @@ def untold(session, conversation_id: str) -> list[AuditFinding]:
         .where(AuditFinding.conversation_id == conversation_id, AuditFinding.send_id.is_(None))
         .order_by(AuditFinding.message_id, AuditFinding.id)
     )
-    return [finding for finding in rows if correctable(finding)]
+    personal = personal_data(session)
+    return [finding for finding in rows if correctable(finding, personal)]
 
 
 def wording(conversation_id: str, title: str, findings: list[AuditFinding]) -> str:
@@ -66,13 +72,13 @@ def notice(conversation_id: str) -> dict:
         return {
             "kind": kind,
             "recipient": author,
-            "findings": len(findings),
+            "findings": [{"id": f.id, "description": f.description, "correction": f.correction} for f in findings],
             "text": wording(conversation_id, title, findings),
         }
 
 
-def send(conversation_id: str, text: str, admin: str) -> dict:
-    """Takes the findings once, then tells the author; a refusal from Slack gives them back untold."""
+def send(conversation_id: str, seen: str, text: str, corrections: dict[int, str], admin: str) -> dict:
+    """Takes the findings the admin read once, then tells the author; a refusal from Slack gives them back untold."""
     with get_db() as session:
         findings = untold(session, conversation_id)
         if not findings:
@@ -82,6 +88,10 @@ def send(conversation_id: str, text: str, admin: str) -> dict:
         conversation = session.get(Conversation, conversation_id)
         author = conversation.user_id if conversation else findings[0].author_email
         kind, channel = destination(conversation, author)
+        if kind != seen or set(corrections) != {f.id for f in findings}:
+            raise HTTPException(
+                status_code=409, detail="les incidents ou le destinataire ont changé : relire le message"
+            )
         thread = conversation.slack_thread_ts if kind == "thread" else None
         sent = AuditSend(
             conversation_id=conversation_id,
@@ -95,9 +105,16 @@ def send(conversation_id: str, text: str, admin: str) -> dict:
         session.add(sent)
         session.flush()
         send_id = sent.id
-        session.execute(
-            update(AuditFinding).where(AuditFinding.id.in_([f.id for f in findings])).values(send_id=send_id)
-        )
+        claimed = session.scalars(
+            update(AuditFinding)
+            .where(AuditFinding.id.in_([f.id for f in findings]), AuditFinding.send_id.is_(None))
+            .values(send_id=send_id)
+            .returning(AuditFinding.id)
+        ).all()
+        if len(claimed) != len(findings):
+            raise HTTPException(status_code=409, detail="un autre envoi vient de prévenir l'auteur")
+        for finding in findings:
+            finding.told_correction = corrections[finding.id]
     ts = None
     if kind != "stamp":
         try:
@@ -116,10 +133,10 @@ def send(conversation_id: str, text: str, admin: str) -> dict:
 
 
 def notes(conversation_id: str) -> dict[int, list[str]]:
-    """The corrections to show in a conversation, by message: those its author has been told, unless ignored since."""
+    """The corrections an admin approved, by message: those its author has been told, unless ignored since."""
     with get_db() as session:
         rows = session.execute(
-            select(AuditFinding.message_id, AuditFinding.correction)
+            select(AuditFinding.message_id, AuditFinding.told_correction)
             .join(AuditSend, AuditSend.id == AuditFinding.send_id)
             .where(
                 AuditFinding.conversation_id == conversation_id,

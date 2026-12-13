@@ -783,6 +783,8 @@ class AuditFinding(Base):
     grouped_by: Mapped[str | None] = mapped_column(Text)
     # Why: the message that told the author; a finding is told once, and shows in its conversation from then on.
     send_id: Mapped[int | None] = mapped_column(ForeignKey("audit_sends.id", ondelete="SET NULL"))
+    # Why: readers of the conversation see what an admin approved, which may differ from the model's correction.
+    told_correction: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
@@ -822,5 +824,7 @@ class AuditCriterion(Base):
     message_types: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     pattern: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: a finding on personal data tends to quote the data; its description is shown on the admin page only.
+    personal_data: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     added_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     added_by: Mapped[str] = mapped_column(Text, nullable=False, server_default="")

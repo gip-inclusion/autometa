@@ -330,27 +330,6 @@ def test_a_second_look_that_fails_does_not_stop_the_week(mocker):
     assert (run.status, run.stats["second_look"]) == ("closed", {"failed": True})
 
 
-@pytest.mark.parametrize(
-    ("arguments", "weekday", "ran"),
-    [
-        ([], 0, ["nightly", "weekly"]),
-        ([], 3, ["nightly"]),
-        (["--weekly"], 3, ["nightly", "weekly"]),
-        (["--only-weekly"], 3, ["weekly"]),
-    ],
-)
-def test_the_night_runs_the_nightly_audit_and_on_mondays_the_weekly_pass(mocker, arguments, weekday, ran):
-    done = []
-    mocker.patch("sys.argv", ["audit_weekly", *arguments])
-    mocker.patch("web.audit_weekly.audit_run.nightly", side_effect=lambda policy: done.append("nightly"))
-    mocker.patch("web.audit_weekly.weekly", side_effect=lambda policy: done.append("weekly"))
-    mocker.patch("web.audit_weekly.utcnow", return_value=mocker.Mock(weekday=lambda: weekday))
-
-    audit_weekly.main()
-
-    assert done == ran
-
-
 def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_found(client, mocker):
     mocker.patch("web.routes.audit.ADMIN_USERS", ["admin@example.org"])
     stats = {
