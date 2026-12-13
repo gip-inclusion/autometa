@@ -801,8 +801,11 @@ class ConversationsMixin:
             if flush and group and author_of(c, group[0]) == author_of(c):
                 sent, asked, _ = leave(session, c, group)
                 return [*sent[:-1], replace(sent[-1], content=asked)]
-            if not (flush and waiting and followed):
-                c.pending_messages = [*returned, *({**e, "status": "returned"} for e in waiting)] or None
+            # Why: une mention de qui ne peut plus écrire est écartée par le suivi Slack ; un message du site, non :
+            # il revient à son auteur, sinon il attendrait pour toujours.
+            kept = [e for e in waiting if e.get("slack") or e in sendable(c)] if flush and followed else []
+            handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
+            c.pending_messages = [*returned, *handed, *kept] or None
             c.needs_response = 0
             c.updated_at = utcnow()
             return []

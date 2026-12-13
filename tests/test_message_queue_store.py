@@ -558,3 +558,19 @@ def test_someone_who_can_no_longer_write_has_their_waiting_message_handed_back_n
 
     assert [m.content for m in store.get_conversation(conv.id).messages] == ["q0", "q1"]
     assert contents(conv.id, "returned") == ["q2"]
+
+
+def test_a_site_message_of_someone_who_can_no_longer_write_comes_back_even_while_slack_follows_the_conversation():
+    conv_id, _ = store.slack_thread_conversation("C0BACK", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
+    store.start_turn(conv_id, "q0", ALICE, from_slack=True)
+    store.update_conversation(conv_id, slack_message_ts="1.0")
+    store.queue_message(conv_id, "de Bob, du site", BOB)
+    store.queue_message(conv_id, "de Bob, par Slack", slack=thread("a"), author=BOB, slack_user="U2")
+    store.update_conversation(conv_id, access=access.SHARED)
+
+    assert store.end_turn(conv_id, flush=True) == []
+
+    assert contents(conv_id, "returned") == ["de Bob, du site"]
+    assert contents(conv_id, "waiting") == ["de Bob, par Slack"]
+    assert [e["content"] for e in store.turned_away(conv_id)] == ["de Bob, par Slack"]
+    assert store.next_turn(conv_id) is None
