@@ -14,7 +14,7 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import access, conversation_html, helpers, slack_ask
+from web import access, conversation_html, helpers, sharing, slack_ask
 from web.can import can
 from web.database import store
 from web.deps import get_current_user, templates
@@ -24,6 +24,7 @@ from web.helpers import (
     validate_conv_id,
     validate_knowledge_path,
 )
+from web.routes.conversations import share_view
 from web.search_filters import build_search_facets
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ def get_sidebar_data(user_email: str | None, request: Request):
         "is_admin": access.is_admin(user_email),
         "user_email": user_email,
         "pinned_conversations": pinned_conversations,
+        "shared_conversations": sharing.shared_with(user_email, limit=5) if user_email else [],
         "is_htmx_request": request.headers.get("HX-Request") == "true",
         "favorite_ids": store.get_favorite_ids(user_email) if user_email else set(),
     }
@@ -291,12 +293,13 @@ def conversations(
 ):
     """Universal conversation list (also reports). Renamed from /rechercher."""
     # Parse show param: single value, empty = all
-    show_convos = show in ("", "convos", "mine", "slack")
+    show_convos = show in ("", "convos", "mine", "shared", "slack")
     origin = "slack" if show == "slack" else None
     show_mine = show == "mine"
     show_reports = show in ("", "reports")
 
     filter_user = user_email if show_mine else None
+    member = user_email if show == "shared" else None
 
     # Drop tags that no longer match any conversation or report, so a stale link cannot
     # silently empty the list or leave a "ghost" filter marked active.
@@ -304,7 +307,9 @@ def conversations(
     usage: dict[str, int] = {}
     used_tags = []
     if show_convos:
-        used_tags += store.get_used_conversation_tags_by_type(user_id=filter_user, origin=origin).values()
+        used_tags += store.get_used_conversation_tags_by_type(
+            user_id=filter_user, origin=origin, member=member
+        ).values()
     if show_reports:
         used_tags += store.get_used_report_tags_by_type().values()
     for used in used_tags:
@@ -323,8 +328,9 @@ def conversations(
     if show_convos:
         if q:
             conversations_with_tags = store.list_ranked_conversations_with_tags(
-                store.search_conversation_ids_by_keyword(q, user_id=filter_user, limit=100),
+                store.search_conversation_ids_by_keyword(q, user_id=filter_user, limit=100, member=member),
                 user_id=filter_user,
+                member=member,
                 tag_names=active_tags or None,
                 authors=active_authors or None,
                 origin=origin,
@@ -332,6 +338,7 @@ def conversations(
         else:
             conversations_with_tags = store.list_conversations_with_tags(
                 user_id=filter_user,
+                member=member,
                 tag_names=active_tags or None,
                 limit=100,
                 authors=active_authors or None,
@@ -563,6 +570,7 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
             "is_shared": is_shared,
             "can_write": can_write,
             "is_owner": access.is_owner(current_conv, user_email),
+            "share": share_view(current_conv, user_email),
             "owner_email": owner_email,
             "user_email": user_email,
             "can_upload": can_upload,

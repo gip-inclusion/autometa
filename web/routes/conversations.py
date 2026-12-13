@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import access, config, conversation_actions, conversation_html, llm
+from web import access, config, conversation_actions, conversation_html, llm, sharing
 from web.alerts import notify_alert_channel
 from web.can import can
 from web.concurrency import run_in_thread
@@ -319,20 +319,69 @@ async def update_conversation(conv_id: str, request: Request, user_email: str = 
     return JSONResponse({"error": "No valid fields to update"}, status_code=400)
 
 
-@router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
-async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    """Sa propriétaire règle qui écrit dans la conversation : elle seule (« shared ») ou tout le monde (« open »)."""
+def share_view(conv, user_email: str) -> dict:
+    """Ce que montrent le bouton de partage et son panneau à cette personne."""
+    return {
+        "conv": conv,
+        "people": sharing.members(conv.id, user_email),
+        "is_owner": access.is_owner(conv, user_email),
+        "is_guest": access.is_guest(conv, user_email),
+        "user_email": user_email.lower(),
+    }
+
+
+def share_fragment(request: Request, conv_id: str, user_email: str) -> Response:
     conv = store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    level = (await request.json()).get("access")
-    # Why: « restricted » existe dans la règle, mais tant que les lectures ne la suivent pas la page ne la propose pas.
-    if level not in (access.SHARED, access.OPEN):
+    return templates.TemplateResponse(request, "_share.html", {"share": share_view(conv, user_email)})
+
+
+@router.get("/{conv_id}/sharing", dependencies=[can("read", "conversation")])
+def conversation_sharing(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Le bouton de partage et son panneau : le réglage et les membres."""
+    return share_fragment(request, conv_id, user_email)
+
+
+@router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
+async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Sa propriétaire règle qui écrit dans la conversation : ses membres (« shared ») ou tout le monde (« open »)."""
+    from_panel = request.headers.get("HX-Request") == "true"
+    level = (await request.form() if from_panel else await request.json()).get("access")
+    if level not in sharing.LEVELS:
         return JSONResponse({"error": "Réglage inconnu"}, status_code=422)
-    # Why: régler une conversation venue de Slack, c'est en reprendre la main : son fil n'y invite plus personne.
-    store.update_conversation(conv_id, access=level, **({"slack_locked": True} if conv.origin == "slack" else {}))
+    if not sharing.set_access(conv_id, user_email, level):
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     await runner.notify(conv_id, "queue")
-    return {"access": level}
+    return share_fragment(request, conv_id, user_email) if from_panel else {"access": level}
+
+
+@router.post("/{conv_id}/members", dependencies=[can("invite", "conversation")])
+def add_conversation_member(
+    conv_id: str, request: Request, email: str = Form(max_length=320), user_email: str = Depends(get_current_user)
+):
+    """Sa propriétaire ajoute un membre, choisi parmi les personnes connues."""
+    try:
+        sharing.add_member(conv_id, user_email, email)
+    except sharing.UnknownPerson:
+        return JSONResponse({"error": "Personne inconnue"}, status_code=422)
+    return share_fragment(request, conv_id, user_email)
+
+
+@router.delete("/{conv_id}/members/{email}", dependencies=[can("uninvite", "conversation")])
+def remove_conversation_member(conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Sa propriétaire retire un membre."""
+    sharing.remove_member(conv_id, user_email, email)
+    return share_fragment(request, conv_id, user_email)
+
+
+@router.delete("/{conv_id}/membership", dependencies=[can("leave", "conversation")])
+def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+    """Un membre se retire lui-même de la conversation."""
+    if not sharing.leave(conv_id, user_email):
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    # Why: qui vient de quitter n'y écrit plus, et ne la lit peut-être plus ; sa page entière est à relire.
+    return Response(headers={"HX-Refresh": "true"})
 
 
 @router.post("/{conv_id}/generate-title", dependencies=[can("write", "conversation")])
@@ -438,12 +487,13 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
         queue = store.queue_message(conv_id, content, user_email)
         if queue is not None:
             await runner.notify(conv_id, "queue")
-            return {"status": "queued", "queue": queue}
+            return {"status": "queued", "queue": queue, "added": sharing.add_mentioned(conv_id, user_email, content)}
 
     is_first_message = len(conv.messages) == 0
     user_msg = store.start_turn(conv_id, content, user_email)
     if user_msg is None:
         return JSONResponse(TURN_RUNNING, status_code=409)
+    added = sharing.add_mentioned(conv_id, user_email, content)
     if conv.origin == "slack":
         # Why: la conversation vient d'être verrouillée pour Slack ; le suivi écarte les mentions qui attendaient.
         await runner.notify(conv_id, "queue")
@@ -518,6 +568,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     return {
         "status": "started",
         "after_id": user_msg.id,
+        "added": added,
         "links": {
             "stream": f"/api/conversations/{conv_id}/stream",
             "cancel": f"/api/conversations/{conv_id}/cancel",

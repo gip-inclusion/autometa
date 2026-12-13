@@ -198,6 +198,7 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     if (response.ok) {
       // Why: the server's block for the question takes the place of the bubble that bears its id.
       if (bubble) bubble.dataset.msgId = data.after_id;
+      showAddedMembers(data.added);
       startStream();
       if (document.querySelectorAll('#chatOutput .event-user').length === 1) {
         loadSimilarConversations(convId);

@@ -100,7 +100,7 @@
       </ul>
 
       <!-- Recent conversations — refreshed out-of-band on every htmx navigation -->
-      <div class="sidebar-conversations{% if not conversations %} is-empty{% endif %}" id="sidebar-recents"
+      <div class="sidebar-conversations{% if not conversations and not shared_conversations %} is-empty{% endif %}" id="sidebar-recents"
            {% if is_htmx_request %}hx-swap-oob="true"{% endif %}>
         {% if conversations %}
         <ul class="nav flex-column">
@@ -117,6 +117,26 @@
           {% endfor %}
         </ul>
         <a href="/conversations?show=mine" class="sidebar-view-more"
+           hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true">
+          Voir plus...
+        </a>
+        {% endif %}
+        {% if shared_conversations %}
+        <p class="sidebar-shared-title" id="sidebar-shared-title">Partagées avec moi</p>
+        <ul class="nav flex-column" id="sidebar-shared" aria-labelledby="sidebar-shared-title">
+          {% for conv in shared_conversations %}
+          <li class="nav-item">
+            <a href="/c/{{ conv.id }}"
+               class="nav-link nav-link-conversation {% if current_conv and current_conv.id == conv.id %}active{% endif %}"
+               hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true"
+               title="{{ conv.title or 'Sans titre' }}">
+              <i class="ri-user-shared-line" aria-hidden="true"></i>
+              <span class="conv-title-text">{{ conv.title or 'Sans titre' }}</span>
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+        <a href="/conversations?show=shared" class="sidebar-view-more"
            hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true">
           Voir plus...
         </a>
@@ -251,6 +271,7 @@
   <script src="{{ static_url('js/permalinks.js') }}"></script>
   <script src="{{ static_url('js/queue.js') }}"></script>
   <script src="{{ static_url('js/notify.js') }}"></script>
+  <script src="{{ static_url('js/share.js') }}"></script>
   <script src="{{ static_url('js/chat.js') }}"></script>
 
   <!-- Allow cmd/ctrl+click to open links in new tabs (bypass htmx) -->

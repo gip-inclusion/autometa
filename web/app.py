@@ -254,6 +254,7 @@ from .routes import (  # noqa: E402
     jobs,
     knowledge,
     login,
+    people,
     query,
     reports,
     sources,
@@ -271,6 +272,7 @@ app.include_router(knowledge.router)
 app.include_router(reports.api_router)
 app.include_router(conversations.router)
 app.include_router(favorites.router)
+app.include_router(people.router)
 app.include_router(tag_manager.router)
 # Template-serving routers last (they have catch-all-ish paths)
 app.include_router(reports.html_router)

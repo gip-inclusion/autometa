@@ -27,9 +27,6 @@
               {% if current_conv.forked_from %}
                 · <a href="/c/{{ current_conv.forked_from }}" class="text-muted"><i class="ri-git-branch-line"></i> fork</a>
               {% endif %}
-              {% if current_conv.access == "open" %}
-                · <span id="convAccessLabel" title="Tout le monde peut écrire dans cette conversation"><i class="ri-team-line"></i> Ouverte</span>
-              {% endif %}
               {% if current_conv.origin == "slack" %}
                 · <a href="{{ slack_thread_url }}" class="text-muted" target="_blank" rel="noopener"><i class="ri-slack-line"></i> Depuis Slack</a>
               {% endif %}
@@ -47,13 +44,6 @@
               {% if can_write %}
               <button type="button" class="conv-action-btn" id="editTitleBtn"><i class="ri-pencil-line"></i> Renommer</button>
               <button type="button" class="conv-action-btn d-none" id="autoTitleBtn"><i class="ri-magic-line"></i> Générer titre</button>
-              {% endif %}
-              {% if is_owner %}
-                {% if current_conv.access == "open" %}
-              <button type="button" class="conv-action-btn" id="convAccessBtn" data-access="shared" title="Vous seul pourrez y écrire ; tout le monde pourra encore la lire"><i class="ri-lock-line"></i> Réserver l'écriture</button>
-                {% else %}
-              <button type="button" class="conv-action-btn" id="convAccessBtn" data-access="open" title="Tout le monde pourra écrire dans cette conversation"><i class="ri-team-line"></i> Ouvrir à tous</button>
-                {% endif %}
               {% endif %}
               <button type="button" class="conv-action-btn" id="forkConvBtn"><i class="ri-git-branch-line"></i> Dupliquer</button>
               {% if is_admin %}
@@ -96,9 +86,11 @@
           <span class="badge bg-secondary" id="actionCountBadge">0</span>
         </button>
         {% endif %}
-        <a href="https://tally.so/r/9qdZvp{% if user_email %}?email={{ user_email }}{% endif %}" target="_blank" rel="noopener" class="feedback-badge">
-          <i class="ri-feedback-line"></i> Donnez votre avis
+        <a href="https://tally.so/r/9qdZvp{% if user_email %}?email={{ user_email }}{% endif %}" target="_blank" rel="noopener"
+           class="btn btn-sm btn-link btn-ico feedback-badge" title="Donnez votre avis" aria-label="Donnez votre avis">
+          <i class="ri-feedback-line" aria-hidden="true"></i>
         </a>
+        {% if current_conv %}{% include "_share.html" %}{% endif %}
       </div>
     </div>
   </div>
@@ -285,8 +277,11 @@
       {% else %}
       <!-- Read-only notice for shared conversations -->
       <div class="chat-bar chat-bar-readonly">
-        <i class="ri-lock-line text-muted"></i>
-        <span class="text-muted">Consultation seule{% if owner_email %} — cette conversation appartient à {{ owner_email }}{% endif %}</span>
+        <span class="text-muted">Lecture seule. Dupliquez la conversation pour continuer de votre côté.</span>
+        <button type="button" class="btn btn-sm btn-outline-primary btn-ico" id="forkFromNotice">
+          <i class="ri-git-branch-line" aria-hidden="true"></i>
+          <span>Dupliquer</span>
+        </button>
         {% include "_flag_button.html" %}
       </div>
       {% endif %}
@@ -299,6 +294,7 @@
           <i class="ri-close-line"></i>
         </button>
       </div>
+      <div class="share-notice" id="shareNotice" role="status" hidden></div>
       <div class="chat-bar"{% if not can_upload %} data-upload-disabled{% endif %}>
         {% if can_upload %}
         <input type="file" id="chatFileInput" class="chat-file-input" multiple style="display: none;">
@@ -314,6 +310,7 @@
             <textarea
               class="chat-input"
               id="chatInput"
+              {% if is_new or is_owner %}data-mention-people{% endif %}
               placeholder="Posez une question sur vos données…"
               rows="1"
             ></textarea>
