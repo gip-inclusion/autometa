@@ -1,5 +1,7 @@
-"""Tests de la table users : le passage d'une personne, le renommage d'une adresse."""
+"""Tests de la table users : le passage d'une personne, le renommage d'une adresse, la reprise depuis Slack."""
 
+import hashlib
+import json
 import re
 import uuid
 from datetime import timedelta
@@ -34,6 +36,10 @@ def add_user(email: str, **given) -> None:
     now = utcnow()
     with get_db() as session:
         session.add(User(**{"email": email, "first_seen_at": now, "last_seen_at": now} | given))
+
+
+def digest(email: str) -> str:
+    return hashlib.sha256(email.encode()).hexdigest()
 
 
 def test_a_first_visit_creates_the_person_under_their_address_in_lowercase():
@@ -140,8 +146,38 @@ def test_renaming_onto_an_address_already_seen_merges_the_two_people():
         assert session.scalars(select(UserFavorite.user_id)).all() == ["alice.martin@example.com"]
 
 
-def test_the_rename_command_runs_from_the_shell(capsys):
-    add_user("alice@example.com", slack_id="U1")
+def test_the_slack_list_fills_only_empty_fields_and_is_safe_to_replay():
+    add_user("alice@example.com")
+    add_user("bob@example.com", name="Robert", slack_id="U2")
+    add_user("chloe@example.com")
+    add_user("dan@example.com")
+    PEOPLE = ("alice", "bob", "chloe", "dan")
+    people = [
+        [digest("alice@example.com"), "U1", "Alice Martin"],
+        [digest("bob@example.com"), "U9", "Bob Durand"],
+        [digest("chloe@example.com"), None, "Chloé Petit"],
+        [digest("dan@example.com"), "U2", "Dan Roux"],
+        [digest("inconnue@example.com"), "U5", "Inconnue"],
+    ]
+
+    assert users.fill_from_slack(people) == 3
+    assert users.fill_from_slack(people) == 0
+
+    assert {user: (known(f"{user}@example.com").name, known(f"{user}@example.com").slack_id) for user in PEOPLE} == {
+        "alice": ("Alice Martin", "U1"),
+        "bob": ("Robert", "U2"),
+        "chloe": ("Chloé Petit", None),
+        "dan": ("Dan Roux", None),
+    }
+    assert known("inconnue@example.com") is None
+
+
+def test_the_commands_run_from_the_shell(capsys):
+    add_user("alice@example.com")
+    people = json.dumps([[digest("alice@example.com"), "U1", "Alice Martin"]])
+
+    assert users.main(["fill-from-slack", people]) == 0
+    assert capsys.readouterr().out == "1 personnes complétées\n"
 
     assert users.main(["rename", "alice@example.com", "alice.martin@example.com"]) == 0
     assert "users.email: 1\n" in capsys.readouterr().out

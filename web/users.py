@@ -1,6 +1,8 @@
 """Les personnes connues d'Autometa : la table users, écrite par la seule fonction `seen`."""
 
 import argparse
+import hashlib
+import json
 import re
 import sys
 import time
@@ -93,15 +95,37 @@ def rename(old: str, new: str) -> dict[str, int]:
         return renamed | {"conversations.pending_messages": waiting}
 
 
+def fill_from_slack(people: list[list]) -> int:
+    """Remplit les noms et identifiants Slack encore vides, d'après (empreinte SHA-256 de l'adresse, identifiant, nom)."""
+    found = {digest: (slack_id, name) for digest, slack_id, name in people}
+    filled = 0
+    with get_db() as session:
+        taken = set(session.scalars(select(User.slack_id).where(User.slack_id.is_not(None))))
+        for user in session.scalars(select(User)):
+            slack_id, name = found.get(hashlib.sha256(user.email.encode()).hexdigest(), (None, None))
+            # Why: un identifiant déjà porté par une autre ligne y reste ; il est unique.
+            slack_id = None if slack_id in taken else slack_id
+            if (name and not user.name) or (slack_id and not user.slack_id):
+                user.name, user.slack_id = user.name or name, user.slack_id or slack_id
+                taken.add(user.slack_id)
+                filled += 1
+    return filled
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m web.users")
     commands = parser.add_subparsers(dest="command", required=True)
     renaming = commands.add_parser("rename", help="remplace une adresse par une autre dans toutes les colonnes")
     renaming.add_argument("old")
     renaming.add_argument("new")
+    filling = commands.add_parser("fill-from-slack", help="remplit les noms et identifiants Slack vides")
+    filling.add_argument("people", nargs="?", help="liste JSON de [empreinte, identifiant, nom] ; lue sur stdin sinon")
     args = parser.parse_args(argv)
-    for column, count in rename(args.old, args.new).items():
-        print(f"{column}: {count}")
+    if args.command == "rename":
+        for column, count in rename(args.old, args.new).items():
+            print(f"{column}: {count}")
+    else:
+        print(f"{fill_from_slack(json.loads(args.people or sys.stdin.read()))} personnes complétées")
     return 0
 
 
