@@ -195,7 +195,12 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     const data = await response.json();
     if (currentConversationId !== convId) return;
 
-    if (response.ok) {
+    if (response.ok && data.status === 'queued') {
+      // Why: a turn this page did not know of was running: the message waits for its end, and the stream this
+      // opens draws it under the thread, with the turn it now follows.
+      bubble?.remove();
+      startStream();
+    } else if (response.ok) {
       // Why: the server's block for the question takes the place of the bubble that bears its id.
       if (bubble) bubble.dataset.msgId = data.after_id;
       showAddedMembers(data.added);
@@ -206,10 +211,10 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     } else if (response.status === 404) {
       await recover({ createNew: true });
     } else {
-      if (data.code === 'conversation_running') {
+      if (data.code === 'conversation_running' || data.code === 'queue_full') {
         bubble?.remove();
         if (draft) appendToComposer(draft);
-        // Why: a turn started elsewhere (another tab) — follow it, so this page can stop it or send later.
+        // Why: a turn started elsewhere that this message cannot wait for — follow it, so this page can stop it.
         startStream();
       }
       showError(data.error || "Erreur lors de l'envoi");
@@ -358,6 +363,8 @@ function startStream({ quiet = false } = {}) {
   if (!currentConversationId) return;
 
   closeEventSource();
+  // Why: what this stream brings is known to the page; the watch at rest starts again from what it then finds.
+  watched.conversation = null;
 
   if (!quiet) {
     setTurnState('running');
@@ -390,6 +397,13 @@ function startStream({ quiet = false } = {}) {
   });
   listen('returned', (e) => takeReturned(convId, JSON.parse(e.data).returned));
 
+  // Why: the reader lost the right to read while the turn ran. The stream stops there, and the page gives way to
+  // the refusal, as it would at its next request.
+  listen('refused', () => {
+    closeEventSource();
+    window.location.reload();
+  });
+
   // Why: the server rotates the stream every few minutes while the agent keeps working.
   listen('timeout', () => startStream({ quiet: turnState === 'idle' }));
 
@@ -418,8 +432,9 @@ function startStream({ quiet = false } = {}) {
   source.onerror = whileShown(async () => {
     closeEventSource();
     brought?.();
-    // Why: an EventSource does not say why it failed. A plain request does: refused, it reloads the page (utils.js).
-    fetch('/api/conversations/running').catch(() => {});
+    // Why: an EventSource does not say why it failed. A plain request to the conversation does: refused, because the
+    // session ended or the conversation is no longer theirs to read, it reloads the page (utils.js).
+    fetch(`/api/conversations/${convId}/tags`).catch(() => {});
 
     if (retryCount >= MAX_RETRIES) {
       if (turnState === 'idle') return;
@@ -691,6 +706,26 @@ function _scheduleSpinnerPoll() {
   const hasSpinners = document.querySelector('a.nav-link-conversation i.ri-loader-4-line.ri-spin');
   if (hasSpinners) {
     _spinnerPollTimer = setTimeout(reconcileSidebarSpinners, 5000);
+  }
+}
+
+// Why: a page at rest holds no stream, and someone else may write in the conversation: it asks now and then
+// whether a turn runs or a question came, and only then opens the stream that brings what it lacks.
+const watched = { conversation: null, question: null };
+
+async function watchWhileIdle() {
+  const convId = currentConversationId;
+  if (!convId || turnState !== 'idle' || eventSource || sending || document.hidden) return;
+  try {
+    const response = await fetch(`/api/conversations/${convId}/turn`);
+    if (!response.ok) return;
+    const { running, question } = await response.json();
+    if (currentConversationId !== convId || turnState !== 'idle' || eventSource || sending) return;
+    const known = watched.conversation === convId ? watched.question : question;
+    Object.assign(watched, { conversation: convId, question });
+    if (running || question !== known) startStream({ quiet: true });
+  } catch {
+    // Best effort: the next round asks again
   }
 }
 

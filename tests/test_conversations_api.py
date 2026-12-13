@@ -186,17 +186,15 @@ def test_send_message_requires_content(client, submit_mock):
     assert r.status_code == 400
 
 
-def test_send_message_conflict_while_running(client, submit_mock):
+def test_a_message_sent_while_a_turn_runs_waits_for_its_end_whatever_the_page_knew(client, submit_mock, mocker):
+    mocker.patch("web.routes.conversations.runner.notify", new=mocker.AsyncMock())
     conv = store.create_conversation(user_id=ALICE)
     store.update_conversation(conv.id, needs_response=True)
 
     r = client.post(f"/api/conversations/{conv.id}/messages", headers=headers(), json={"content": "hi"})
 
-    assert r.status_code == 409
-    assert r.json() == {
-        "error": "Une réponse est déjà en cours dans cette conversation.",
-        "code": "conversation_running",
-    }
+    assert (r.status_code, r.json()["status"]) == (200, "queued")
+    assert [e["content"] for e in store.pending_messages(conv.id)] == ["hi"]
     assert store.get_conversation(conv.id).messages == []
     submit_mock.assert_not_called()
 
@@ -220,9 +218,9 @@ def test_send_message_persists_and_submits(client, submit_mock):
 
     assert r.status_code == 200
     assert r.json()["status"] == "started"
-    submit_mock.assert_awaited_once()
 
     updated = store.get_conversation(conv.id, include_messages=True)
+    submit_mock.assert_awaited_once_with(conv.id, updated.messages[0].id, "salut")
     assert updated.needs_response
     assert updated.session_id
     assert [m.content for m in updated.messages] == ["salut"]
@@ -288,7 +286,7 @@ def test_a_knowledge_conversation_tells_the_agent_where_to_write(
 
     client.post(f"/api/conversations/{conv.id}/messages", headers=headers(), json={"content": "ajoute"})
 
-    sent = submit_mock.await_args.args[1]
+    sent = submit_mock.await_args.args[2]
     assert sent.startswith(opening)
     assert sent.endswith(ending)
 
@@ -344,7 +342,7 @@ def test_dod_1_send_message_injects_job_mention_context(client, submit_mock, moc
     assert send(client, "relance @veille-dora").status_code == 200
 
     build.assert_called_once_with("relance @veille-dora")
-    assert submit_mock.call_args.args[1] == "[job]\n\nUser request: relance @veille-dora"
+    assert submit_mock.call_args.args[2] == "[job]\n\nUser request: relance @veille-dora"
     assert stored_messages(submit_mock) == ["relance @veille-dora"]
 
 
@@ -358,7 +356,7 @@ def test_send_message_goes_without_job_context_over_budget(client, submit_mock, 
     assert send(client, "relance @veille-dora").status_code == 200
 
     assert wait_for.call_args.kwargs == {"timeout": 5}
-    assert submit_mock.call_args.args[1] == "relance @veille-dora"
+    assert submit_mock.call_args.args[2] == "relance @veille-dora"
 
 
 def test_an_unexpected_job_context_error_releases_the_turn(client, submit_mock, mocker):
@@ -378,7 +376,7 @@ def test_dod_3_send_message_with_unknown_mention_goes_as_written(client, submit_
 
     assert send(client, "et @inconnu ?").status_code == 200
 
-    assert submit_mock.call_args.args[1] == "et @inconnu ?"
+    assert submit_mock.call_args.args[2] == "et @inconnu ?"
     assert stored_messages(submit_mock) == ["et @inconnu ?"]
 
 
@@ -390,7 +388,7 @@ def test_dod_4_send_message_with_mention_launches_nothing(client, submit_mock, m
 
     assert send(client, "relance @veille-dora").status_code == 200
 
-    assert "« oui » explicite" in submit_mock.call_args.args[1]
+    assert "« oui » explicite" in submit_mock.call_args.args[2]
     trigger.assert_not_called()
     jobs.trigger_run.assert_not_called()
 

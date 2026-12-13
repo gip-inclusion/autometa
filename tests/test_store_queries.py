@@ -1,7 +1,7 @@
 """Tests for ConversationStore list/aggregation queries."""
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, true
 
 from web.database import store
 from web.db import get_db
@@ -83,7 +83,7 @@ def test_list_conversations_with_tags_requires_all_tags(client):
     both = make_conv(tags=["emplois", "trafic"])
     make_conv(tags=["emplois"])
 
-    results = store.list_conversations_with_tags(tag_names=["emplois", "trafic"])
+    results = store.list_conversations_with_tags(true(), tag_names=["emplois", "trafic"])
 
     assert [conv.id for conv, _ in results] == [both.id]
     assert sorted(t.name for t in results[0][1]) == ["emplois", "trafic"]
@@ -114,7 +114,7 @@ def test_conversation_filter_expands_implications(client):
     _implication("siae", "solutions-structurees")
     precise = make_conv(tags=["siae"])
 
-    results = store.list_conversations_with_tags(tag_names=["solutions-structurees"])
+    results = store.list_conversations_with_tags(true(), tag_names=["solutions-structurees"])
 
     assert [conv.id for conv, _ in results] == [precise.id]
 
@@ -123,7 +123,7 @@ def test_conversation_filter_does_not_expand_in_reverse(client):
     _implication("siae", "solutions-structurees")
     make_conv(tags=["solutions-structurees"])
 
-    assert store.list_conversations_with_tags(tag_names=["siae"]) == []
+    assert store.list_conversations_with_tags(true(), tag_names=["siae"]) == []
 
 
 def test_report_filter_expands_implications(client):
@@ -163,9 +163,11 @@ def test_get_used_conversation_tags_counts_by_user(client):
     make_conv(ALICE, tags=["emplois", "trafic"])
     make_conv(BOB, tags=["emplois"])
 
-    counts = {t.name: t.count for tags in store.get_used_conversation_tags_by_type().values() for t in tags}
+    counts = {t.name: t.count for tags in store.get_used_conversation_tags_by_type(true()).values() for t in tags}
     alice_counts = {
-        t.name: t.count for tags in store.get_used_conversation_tags_by_type(user_id=ALICE).values() for t in tags
+        t.name: t.count
+        for tags in store.get_used_conversation_tags_by_type(true(), user_id=ALICE).values()
+        for t in tags
     }
 
     assert counts == {"emplois": 2, "trafic": 1}
@@ -177,7 +179,7 @@ def test_get_used_conversation_tags_counts_expand_implications_like_the_listing(
     make_conv(ALICE, tags=["siae", "emplois"])
     make_conv(BOB, tags=["solutions-structurees", "emplois"])
 
-    by_type = store.get_used_conversation_tags_by_type(active_tag_names=["solutions-structurees"])
+    by_type = store.get_used_conversation_tags_by_type(true(), active_tag_names=["solutions-structurees"])
     counts = {t.name: t.count for tags in by_type.values() for t in tags}
 
     assert counts == {"emplois": 2, "siae": 1, "solutions-structurees": 1}
@@ -188,7 +190,7 @@ def test_get_used_conversation_tags_with_active_filter(client):
     make_conv(ALICE, tags=["emplois", "trafic"])
     make_conv(BOB, tags=["emplois"])
 
-    by_type = store.get_used_conversation_tags_by_type(active_tag_names=["trafic"])
+    by_type = store.get_used_conversation_tags_by_type(true(), active_tag_names=["trafic"])
     counts = {t.name: t.count for tags in by_type.values() for t in tags}
 
     assert counts == {"emplois": 1, "trafic": 1}
@@ -200,12 +202,12 @@ def test_conversations_and_their_tag_counts_can_be_kept_to_those_that_came_from_
     with get_db() as session:
         session.get(ConvModel, asked.id).origin = "slack"
 
-    listed = store.list_conversations_with_tags(origin="slack")
-    ranked = store.list_ranked_conversations_with_tags([asked.id, other.id], origin="slack")
-    used = store.get_used_conversation_tags_by_type(origin="slack")
+    listed = store.list_conversations_with_tags(true(), origin="slack")
+    ranked = store.list_ranked_conversations_with_tags([asked.id, other.id], true(), origin="slack")
+    used = store.get_used_conversation_tags_by_type(true(), origin="slack")
 
     assert [conv.id for conv, _ in listed] == [asked.id] == [conv.id for conv, _ in ranked]
-    assert (listed[0][0].origin, store.list_conversations_with_tags()[0][0].origin) == ("slack", "web")
+    assert (listed[0][0].origin, store.list_conversations_with_tags(true())[0][0].origin) == ("slack", "web")
     assert [(tag.name, tag.count) for tags in used.values() for tag in tags if tag.name == "emplois"] == [
         ("emplois", 1)
     ]

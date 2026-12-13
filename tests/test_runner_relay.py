@@ -9,7 +9,8 @@ import pytest
 
 from web import runner
 from web.agents.base import AgentMessage
-from web.runner import EngineTurn, TaskRunner
+from web.runner import EngineTurn, Running, TaskRunner
+from web.stores.turns import Closed, Turn
 
 
 def status(**raw) -> AgentMessage:
@@ -41,9 +42,10 @@ def play(mocker, *events) -> list[tuple[str, str]]:
     mocker.patch("web.runner.uploads")
     store = mocker.patch.object(runner, "store")
     store.get_conversation.return_value = None
-    store.end_turn.return_value = []
+    store.close_turn.return_value = Closed(1)
+    mocker.patch("web.runner.prepare_turn", return_value=EngineTurn("cli", "sess-1", [], 7))
     mocker.patch("web.runner.get_agent", return_value=mocker.MagicMock(send_message=send_message))
-    asyncio.run(TaskRunner()._run_agent("c1", "p", None, None, EngineTurn("cli", "sess-1", [], 7)))
+    asyncio.run(TaskRunner()._run_turn(Running(Turn(1, "c1", 7, "p", None))))
     return [call.args[1:] for call in store.add_message.call_args_list]
 
 

@@ -6,8 +6,6 @@
 } %}
 {% set conv = share.conv %}
 {% set base = "/api/conversations/" ~ conv.id %}
-{# Why: « Privé » n'est pas encore proposé ; il n'est montré que sur une conversation qui l'est déjà. #}
-{% set offered = (["restricted"] if conv.access == "restricted" else []) + ["shared", "open"] %}
 <div class="conv-share" id="convShare">
   <button type="button" class="btn btn-sm btn-outline-primary conv-share-btn" id="convShareBtn"
           popovertarget="convSharePanel" data-access="{{ conv.access }}" title="Partage de la conversation">
@@ -28,10 +26,9 @@
     {% endif %}
     <fieldset class="conv-share-levels"{% if not share.is_owner %} disabled{% endif %}>
       <legend class="visually-hidden">Qui lit et qui écrit</legend>
-      {% for level in offered %}
+      {% for level in levels %}
       <label class="conv-share-level">
         <input type="radio" name="access" value="{{ level }}"{% if conv.access == level %} checked{% endif %}
-               {% if level == "restricted" %}disabled{% endif %}
                hx-put="{{ base }}/access" hx-target="#convShare" hx-swap="outerHTML">
         <i class="{{ levels[level][0] }}" aria-hidden="true"></i>
         <strong>{{ levels[level][1] }}</strong>
@@ -52,7 +49,7 @@
     <ul class="conv-share-members" id="convShareMembers">
       {% for person in share.people %}
       <li data-member="{{ person.email }}">
-        <span class="conv-share-name">{{ person.name }}{% if person.email == share.user_email %} (vous){% endif %}</span>
+        <span class="conv-share-name">{{ person.name }}{% if person.email == share.user_email %} (vous){% endif %}{% if person.from_channel %} <i class="ri-slack-line text-muted" aria-hidden="true"></i>{% endif %}</span>
         {% if person.owner %}
         <span class="text-muted small">Propriétaire</span>
         {% elif share.is_owner %}
@@ -65,6 +62,9 @@
       </li>
       {% endfor %}
     </ul>
+    {% if share.people | selectattr("from_channel") | list %}
+    <p class="conv-share-note" id="convShareFromChannel"><i class="ri-slack-line" aria-hidden="true"></i> Ajoutés depuis le canal Slack à la création.</p>
+    {% endif %}
     </div>
     <div class="conv-share-part">
     <button type="button" class="btn btn-sm btn-link btn-ico conv-share-link" id="convShareLink" data-link="/c/{{ conv.id }}">

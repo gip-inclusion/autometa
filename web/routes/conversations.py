@@ -8,12 +8,12 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import access, config, conversation_actions, conversation_html, llm, sharing
+from web import access, access_requests, config, conversation_actions, conversation_html, llm, sharing
 from web.alerts import notify_alert_channel
 from web.can import can
 from web.concurrency import run_in_thread
@@ -21,10 +21,11 @@ from web.conversation_embeddings.query_embedding import embed_query, is_embeddin
 from web.database import page_entries, store
 from web.db import get_db
 from web.deps import get_current_user, templates
-from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
+from web.helpers import KNOWLEDGE_ROOT, get_staging_dir, validate_conv_id
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
 from web.stores.conversations import MEMBER_LINES
+from web.stores.turns import FAILED
 from web.uploads import (
     AVScanFailedError,
     BlockedFileTypeError,
@@ -180,12 +181,20 @@ def flag_conversation(
     is_new_flag = conv.flagged_at is None
     store.flag_conversation(conv_id, user_email, reason)
     if is_new_flag:
+        title, said = flag_words(conv, reason)
         threading.Thread(
             target=notify_alert_channel,
-            args=(_format_flag_notification(conv_id, conv.title, user_email, reason),),
+            # Why: le canal d'alerte n'est pas fait des membres d'une conversation privée : ni son titre ni la raison
+            # donnée, qui la raconte, n'y vont.
+            args=(_format_flag_notification(conv_id, title, user_email, said),),
             daemon=True,
         ).start()
     return _render_flag_button(request, conv_id, user_email)
+
+
+def flag_words(conv, reason: str) -> tuple[str | None, str]:
+    """Le titre et la raison qu'un signalement donne au canal d'alerte : rien d'une conversation privée."""
+    return (access.PRIVATE_TITLE, "") if conv.access == access.RESTRICTED else (conv.title, reason)
 
 
 def _format_flag_notification(conv_id: str, title: str | None, user_email: str, reason: str) -> str:
@@ -233,6 +242,15 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     }
 
 
+@router.get("/{conv_id}/turn", dependencies=[can("read", "conversation")])
+def turn_state(conv_id: str):
+    """Si un tour tourne et quelle est la dernière question : ce qu'une page sans flux demande pour savoir s'en ouvrir un."""
+    conv = store.get_conversation(conv_id, include_messages=False)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    return {"running": conv.needs_response, "question": store.last_user_message_id(conv_id)}
+
+
 @router.get("/{conv_id}/messages/{message_id}/value", dependencies=[can("read", "conversation")])
 def message_value(
     conv_id: str,
@@ -260,13 +278,17 @@ def similar_conversations(conv_id: str, user_email: str = Depends(get_current_us
     if not first_message.strip() or not is_embedding_model_ready():
         return {"conversations": []}
 
+    # Why: une suggestion est une liste ; un admin n'y trouve pas plus les conversations privées des autres que sur la
+    # vue des conversations. Filtrer avant de garder les trois plus proches, pas après.
+    readable = access.readable_by(user_email, as_admin=False)
     ids = store.search_conversation_ids_by_embedding(
         embed_query(first_message),
         max_distance=config.SIMILAR_CONVERSATIONS_MAX_DISTANCE,
         exclude_id=conv_id,
         limit=3,
+        readable=readable,
     )
-    conversations = store.get_conversations_by_ids(ids)
+    conversations = store.get_conversations_by_ids(ids, readable)
     return {"conversations": [{"id": cid, "title": conversations[cid].title} for cid in ids if cid in conversations]}
 
 
@@ -346,7 +368,7 @@ def conversation_sharing(conv_id: str, request: Request, user_email: str = Depen
 
 @router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
 async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    """Sa propriétaire règle qui écrit dans la conversation : ses membres (« shared ») ou tout le monde (« open »)."""
+    """Sa propriétaire règle qui lit et qui écrit dans la conversation : l'un des trois réglages."""
     from_panel = request.headers.get("HX-Request") == "true"
     level = (await request.form() if from_panel else await request.json()).get("access")
     if level not in sharing.LEVELS:
@@ -370,19 +392,36 @@ def add_conversation_member(
 
 
 @router.delete("/{conv_id}/members/{email}", dependencies=[can("uninvite", "conversation")])
-def remove_conversation_member(conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)):
+async def remove_conversation_member(
+    conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)
+):
     """Sa propriétaire retire un membre."""
     sharing.remove_member(conv_id, user_email, email)
+    # Why: le flux d'un tour en cours rejuge alors qui le lit ; celui d'un membre retiré d'une conversation privée s'arrête.
+    await runner.notify(conv_id, "queue")
     return share_fragment(request, conv_id, user_email)
 
 
 @router.delete("/{conv_id}/membership", dependencies=[can("leave", "conversation")])
-def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+async def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Un membre se retire lui-même de la conversation."""
     if not sharing.leave(conv_id, user_email):
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    await runner.notify(conv_id, "queue")
     # Why: qui vient de quitter n'y écrit plus, et ne la lit peut-être plus ; sa page entière est à relire.
     return Response(headers={"HX-Refresh": "true"})
+
+
+@router.post("/{conv_id}/access-requests", dependencies=[can("request", "conversation")])
+async def request_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Qui ne lit pas une conversation demande à y entrer : sa propriétaire est prévenue, sans être nommée."""
+    conv = validate_conv_id(conv_id) and store.get_conversation(conv_id, include_messages=False)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    if access.can_read(conv, user_email):
+        return RedirectResponse(f"/c/{conv_id}", status_code=303)
+    asked = await access_requests.ask(conv, user_email)
+    return templates.TemplateResponse(request, "refused.html", {"conv_id": conv_id, "asked": asked})
 
 
 @router.post("/{conv_id}/generate-title", dependencies=[can("write", "conversation")])
@@ -469,12 +508,24 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     content = data["content"]
 
-    if data.get("queue") and conv.conv_type != "knowledge":
-        # Why: le plafond est celui des messages de la page ; les mentions venues de Slack n'y comptent pas.
-        waiting = page_entries(conv.pending_messages, "waiting", user_email, conv.user_id)
-        # Why: les messages d'un groupe, sauf le dernier, passent par le rattrapage, plafonné à 30 000 caractères ;
-        # au-delà, le texte de l'utilisateur serait coupé sans qu'il le sache.
-        if sum(len(e["content"]) for e in waiting) + len(content) > 20_000:
+    # Why: le plafond est celui des messages de la page ; les mentions venues de Slack n'y comptent pas. Les messages
+    # d'un groupe, sauf le dernier, passent par le rattrapage, plafonné à 30 000 caractères ; au-delà, le texte de
+    # l'utilisateur serait coupé sans qu'il le sache.
+    waiting = page_entries(conv.pending_messages, "waiting", user_email, conv.user_id)
+    full = sum(len(e["content"]) for e in waiting) + len(content) > 20_000
+    queues = conv.conv_type != "knowledge" and not full
+    is_first_message = all(msg.type in MEMBER_LINES for msg in conv.messages)
+    # Why: un envoi part ou attend, que la page ait su ou non qu'un tour tournait : le serveur seul le sait. Le
+    # tour a pu s'ouvrir ou finir entre deux essais, d'où le second essai de mise en attente.
+    queue = store.queue_message(conv_id, content, user_email) if queues else None
+    user_msg = store.start_turn(conv_id, content, user_email) if queue is None else None
+    if queue is None and user_msg is None and queues:
+        queue = store.queue_message(conv_id, content, user_email)
+    if queue is not None:
+        await runner.notify(conv_id, "queue")
+        return {"status": "queued", "queue": queue, "added": sharing.add_mentioned(conv_id, user_email, content)}
+    if user_msg is None:
+        if full and conv.conv_type != "knowledge":
             return JSONResponse(
                 {
                     "error": "Trop de messages en attente : attendez la fin de la réponse pour en ajouter.",
@@ -482,14 +533,6 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
                 },
                 status_code=409,
             )
-        queue = store.queue_message(conv_id, content, user_email)
-        if queue is not None:
-            await runner.notify(conv_id, "queue")
-            return {"status": "queued", "queue": queue, "added": sharing.add_mentioned(conv_id, user_email, content)}
-
-    is_first_message = all(msg.type in MEMBER_LINES for msg in conv.messages)
-    user_msg = store.start_turn(conv_id, content, user_email)
-    if user_msg is None:
         return JSONResponse(TURN_RUNNING, status_code=409)
     if conv.origin == "slack":
         # Why: la conversation vient d'être verrouillée pour Slack ; le suivi écarte les mentions qui attendaient.
@@ -502,18 +545,8 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     # Session management: generate session_id on first message,
     # reuse on subsequent messages. The CLI resumes the full conversation
     # context (including tool calls/results) from the session file.
-    session_id = conv.session_id
-    if not session_id:
-        session_id = str(uuid.uuid4())
-        store.update_conversation(conv_id, session_id=session_id)
-
-    # History is only needed when there's no session to resume (first message).
-    # On resume, the CLI loads the full context from the session file.
-    history = []
-    if is_first_message:
-        for msg in conv.messages:
-            if msg.type in ("user", "assistant"):
-                history.append({"role": msg.type, "content": msg.content})
+    if not conv.session_id:
+        store.update_conversation(conv_id, session_id=str(uuid.uuid4()))
 
     mentions = None
     try:
@@ -526,7 +559,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     finally:
         if mentions is None:
             # Why: le tour est déjà réservé ; une erreur imprévue laisserait la conversation bloquée en needs_response.
-            store.end_turn(conv_id, flush=False)
+            store.close_turn(conv_id, FAILED)
     prompt = mentions + content
 
     # Inject knowledge editing context for knowledge conversations
@@ -561,7 +594,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
         prompt = f"{knowledge_context} {prompt}"
 
-    await runner.submit(conv_id, prompt, history, user_email, session_id=session_id)
+    await runner.submit(conv_id, user_msg.id, prompt)
 
     return {
         "status": "started",
@@ -590,14 +623,6 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
     if not last_user_msg:
         return JSONResponse({"error": "No user message found"}, status_code=400)
 
-    # Build history (all messages before the last user message)
-    history = []
-    for msg in conv.messages:
-        if msg.id >= last_user_msg.id:
-            break
-        if msg.type in ("user", "assistant"):
-            history.append({"role": msg.type, "content": msg.content})
-
     # Why: la dernière question d'une conversation venue de Slack peut être celle d'une autre personne, posée avec
     # son fil ; la rejouer ici la ferait passer pour celle de la propriétaire, sans ce fil.
     if conv.origin == "slack":
@@ -607,7 +632,7 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         )
     # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
     author = last_user_msg.author_email or conv.user_id
-    claimed = store.restart_turn(conv_id, author)
+    claimed = store.restart_turn(conv_id, last_user_msg.id, author)
     if claimed is None:
         return JSONResponse(
             {"error": "La personne qui a posé cette question ne peut plus écrire dans cette conversation."},
@@ -615,7 +640,7 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         )
     if not claimed:
         return JSONResponse(TURN_RUNNING, status_code=409)
-    await runner.submit(conv_id, last_user_msg.content, history, author, session_id=conv.session_id)
+    await runner.submit(conv_id, last_user_msg.id, last_user_msg.content)
 
     return {"status": "relaunched", "after_id": last_user_msg.id}
 
@@ -694,7 +719,17 @@ async def stream_conversation(
             ended = await runner.is_done(conv_id, question_id) or not conv.needs_response
             due = queue_due = True
             looked_at = pace = 0.0
+            judged_at, rejudge = time.monotonic(), False
             while True:
+                # Why: le droit de lire peut cesser pendant le tour (la conversation devient privée, la personne est
+                # retirée). Il est rejugé à chaque signal qui n'est pas une ligne de réponse, et toutes les cinq
+                # secondes ; le flux s'arrête alors sans rien rendre de plus.
+                if rejudge or time.monotonic() - judged_at >= fallback_interval:
+                    judged_at, rejudge = time.monotonic(), False
+                    held = await asyncio.to_thread(store.get_conversation, conv_id, False)
+                    if not held or not access.can_read(held, user_email):
+                        yield _sse_event("refused", {})
+                        return
                 # Why: une réponse qui s'écrit signale chaque ajout ; la rendre à chacun occuperait le serveur à ne
                 # faire que cela. Un regard attend donc son tour, sauf le dernier : la fin du tour se rend aussitôt.
                 # Lire les lignes après avoir appris la fin du tour — le runner les écrit avant de la signaler.
@@ -725,6 +760,7 @@ async def stream_conversation(
                     # Why: les mises à jour de réponse arrivent par dizaines par tour ; seuls les autres signaux et le
                     # sondage de secours relisent la file.
                     queue_due = queue_due or msg["data"] != "update"
+                    rejudge = rejudge or msg["data"] != "update"
                     ended = ended or (
                         msg["data"].startswith("done:") and int(msg["data"].removeprefix("done:")) >= question_id
                     )

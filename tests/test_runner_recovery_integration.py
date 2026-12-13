@@ -1,68 +1,58 @@
-"""Démarré pendant une coupure de la file, le runner reprend seul la distribution à son retour."""
+"""Redis injoignable, le runner démarre, prend les tours et les joue jusqu'au bout : seuls les signaux se perdent."""
 
 import asyncio
 import socket
-from urllib.parse import urlparse
 
 import pytest
+from sqlalchemy import select
 
-from web import config
+from tests.conftest import truncate_all_tables
+from web.agents.fake import FakeBackend
+from web.database import store
+from web.db import get_db
+from web.models import Turn
 from web.runner import TaskRunner
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
-async def pipe(reader, writer):
-    while data := await reader.read(65536):
-        writer.write(data)
-        await writer.drain()
-    writer.close()
+def turn_ends(conv_id: str) -> list[tuple[str, str | None]]:
+    with get_db() as session:
+        return [
+            tuple(row) for row in session.execute(select(Turn.status, Turn.outcome).filter_by(conversation_id=conv_id))
+        ]
 
 
 @pytest.mark.parametrize("outage", ["refused", "silent"])
-def test_dod_1_dod_4_runner_dispatches_a_message_sent_after_redis_comes_back(mocker, outage):
-    """Une file qui refuse ou qui se tait, puis revient : le message suivant est distribué sans redémarrage."""
-    upstream = urlparse(config.REDIS_URL)
-    with socket.create_server(("127.0.0.1", 0)) as probe:
-        port = probe.getsockname()[1]
-    mocker.patch("web.config.REDIS_URL", f"redis://127.0.0.1:{port}{upstream.path}")
-    mocker.patch("web.redis_conn.SOCKET_TIMEOUT", 1.5)
-    mocker.patch("web.redis_conn._pool", None)
-    mocker.patch("web.runner.PREFIX", f"test-recovery-{outage}")
-    mocker.patch("web.runner.get_agent")
-    mocker.patch("web.runner.schema_ready", return_value=True)
-    store = mocker.patch("web.runner.store")
-    store.get_running_conversation_ids.return_value = []
-    store.get_conversation.return_value = None
+def test_a_turn_is_played_and_closed_while_redis_is_unreachable(mocker, outage):
+    """Un Redis qui refuse la connexion ou qui l'accepte sans répondre : le tour finit quand même, clos dans la base."""
+    truncate_all_tables()
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.get_agent", return_value=FakeBackend())
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "bonjour")
     runner = TaskRunner()
 
-    async def _run():
-        restored = asyncio.Event()
-
-        async def relay(reader, writer):
-            # Why: une connexion acceptée pendant le silence reste muette pour de bon, comme pendant l'incident.
-            if not restored.is_set():
-                await asyncio.Event().wait()
-            up_reader, up_writer = await asyncio.open_connection(upstream.hostname, upstream.port)
-            await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer), return_exceptions=True)
-
-        if outage == "silent":
-            server = await asyncio.start_server(relay, "127.0.0.1", port)
+    async def scenario():
         await runner.startup()
-        await asyncio.sleep(2)
-        if outage == "refused":
-            server = await asyncio.start_server(relay, "127.0.0.1", port)
-        restored.set()
-        await runner.submit("dod-recovery", "bonjour", [])
-        for _ in range(100):
-            if store.get_conversation.called:
-                break
-            await asyncio.sleep(0.1)
-        loops = [runner._consumer_task, runner._heartbeat_task, runner._sweep_task]
-        for task in loops:
-            task.cancel()
-        await asyncio.gather(*loops, return_exceptions=True)
-        server.close()
+        submitted = await runner.submit(conv_id, question.id, question.content)
+        async with asyncio.timeout(30):
+            while store.get_conversation(conv_id, include_messages=False).needs_response:
+                await asyncio.sleep(0.05)
+        await runner.shutdown()
+        return submitted
 
-    asyncio.run(_run())
-    store.get_conversation.assert_called_with("dod-recovery", include_messages=False)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        mocker.patch("web.config.REDIS_URL", f"redis://127.0.0.1:{server.getsockname()[1]}/0")
+        if outage == "refused":
+            server.close()
+        mocker.patch("web.redis_conn.SOCKET_TIMEOUT", 0.2)
+        mocker.patch("web.redis_conn._pool", None)
+        assert asyncio.run(scenario())
+
+    assert turn_ends(conv_id) == [("done", "clean")]
+    assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
+        ("user", "bonjour"),
+        ("assistant", "Réponse factice : bonjour"),
+    ]

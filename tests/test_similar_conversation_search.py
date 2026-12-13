@@ -3,6 +3,7 @@
 import math
 
 import pytest
+from sqlalchemy import true
 
 from web import config
 from web.database import store
@@ -88,7 +89,7 @@ def test_embedding_search_includes_conversations_from_different_users():
     alice = embedded_conversation("Question Alice", axis=0, user_id=ALICE)
     bob = embedded_conversation("Question Bob", axis=1, user_id=BOB)
 
-    results = store.search_conversation_ids_by_embedding(unit_vector(0), 1.0, "excluded", limit=3)
+    results = store.search_conversation_ids_by_embedding(unit_vector(0), 1.0, "excluded", limit=3, readable=true())
 
     assert results == [alice.id, bob.id]
 
@@ -97,7 +98,9 @@ def test_embedding_search_includes_conversations_from_different_users():
 def test_embedding_search_distance_threshold_is_inclusive(max_distance, included):
     conv = embedded_conversation("Question orthogonale", axis=1)
 
-    results = store.search_conversation_ids_by_embedding(unit_vector(0), max_distance, "excluded", limit=3)
+    results = store.search_conversation_ids_by_embedding(
+        unit_vector(0), max_distance, "excluded", limit=3, readable=true()
+    )
 
     assert results == ([conv.id] if included else [])
 
@@ -113,6 +116,6 @@ def test_embedding_search_excludes_wrong_type_or_model(conv_type, embedding_mode
     conv = store.create_conversation(user_id=ALICE, conv_type=conv_type)
     embed_message(conv, "Question identique", unit_vector(0), embedding_model=embedding_model)
 
-    results = store.search_conversation_ids_by_embedding(unit_vector(0), 0.75, "excluded", limit=3)
+    results = store.search_conversation_ids_by_embedding(unit_vector(0), 0.75, "excluded", limit=3, readable=true())
 
     assert results == []

@@ -2,13 +2,14 @@
 
 import json
 from dataclasses import replace
-from itertools import takewhile
+from itertools import count, takewhile
 
 from slack_sdk.errors import SlackApiError
 
 from tests.module_copy import module_copy
 from web import access, config, slack_ask, slack_context, slack_people
-from web.stores.records import Conversation
+from web.stores.records import Conversation, Message
+from web.stores.turns import CLEAN, Closed, Turn
 
 BASE = "https://autometa.example"
 BOT = "U0BOT"
@@ -50,6 +51,7 @@ def slack(mocker, replies=(), info=None):
     web.users_info.side_effect = users_info
     web.conversations_replies.return_value = {"messages": list(replies)}
     web.conversations_info.return_value = {"channel": info or {"is_channel": True, "is_private": False}}
+    web.conversations_members.return_value = {"members": []}
     web.chat_postMessage.side_effect = lambda **given: {
         "channel": given["channel"],
         "ts": f"17000009{next(posted):02d}.0",
@@ -62,12 +64,13 @@ class Store:
 
     def __init__(self):
         self.convs, self.messages, self.ids = {}, {}, iter(range(1, 1000))
+        self.opening, self.turns, self.turn_ids = {}, [], count(1)
 
     def slack_conversation(self, channel, thread_ts):
         found = [c.id for c in self.convs.values() if (c.slack_channel, c.slack_thread_ts) == (channel, thread_ts)]
         return found[0] if found else None
 
-    def slack_thread_conversation(self, channel, thread_ts, user_id):
+    def slack_thread_conversation(self, channel, thread_ts, user_id, private=False):
         existing = self.slack_conversation(channel, thread_ts)
         if existing:
             return existing, False
@@ -78,10 +81,16 @@ class Store:
             origin="slack",
             slack_channel=channel,
             slack_thread_ts=thread_ts,
-            access=access.OPEN,
+            access=access.RESTRICTED if private else access.OPEN,
         )
         self.messages[conv_id] = []
         return conv_id, True
+
+    def invite_at_creation(self, conv_id, emails, added_by):
+        conv = self.convs[conv_id]
+        self.update_conversation(
+            conv_id, members=[*conv.members, *(e for e in emails if not access.is_member(conv, e))]
+        )
 
     def get_conversation(self, conv_id, include_messages=True):
         return self.convs.get(conv_id)
@@ -116,12 +125,28 @@ class Store:
             return None
         self.take_back(conv_id, author, from_slack)
         self.update_conversation(conv_id, needs_response=True, turn_user=author)
-        return self.add_message(conv_id, "user", content)
+        question = Message(id=self.add_message(conv_id, "user", content), conversation_id=conv_id, content=content)
+        self.opening[conv_id] = (question.id, author or conv.user_id)
+        return question
+
+    def submit_turn(self, conv_id, question_id, prompt, trace_headers=None):
+        question, user = self.opening.get(conv_id, (None, None))
+        if question != question_id:
+            return False
+        del self.opening[conv_id]
+        self.turns.append(Turn(next(self.turn_ids), conv_id, question_id, prompt, user))
+        return True
+
+    def depart(self, conv_id, group):
+        """Le tour, prêt à jouer, des messages en attente qui partent."""
+        sent, asked, from_slack = self.leave(conv_id, group)
+        user = group[0].get("author") or self.convs[conv_id].user_id
+        self.turns.append(Turn(next(self.turn_ids), conv_id, sent[-1], asked, user, from_slack))
+        return self.turns[-1]
 
     def queue_message(self, conv_id, content, author=None, **slack):
         conv = self.convs[conv_id]
-        waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
-        if not (conv.needs_response or (slack and waiting)) or self.shut_out(conv_id, author):
+        if not conv.needs_response or self.shut_out(conv_id, author):
             return None
         self.take_back(conv_id, author, bool(slack))
         mention = {"author": author, **slack} if author else slack
@@ -144,26 +169,23 @@ class Store:
         self.add_message(conv_id, "slack_context", slack_context.merged(threads))
         return sent, slack_context.prompt(slack_context.merged(threads), group[-1]["content"]), True
 
-    def end_turn(self, conv_id, flush):
+    def close_turn(self, conv_id, outcome, turn_id=None, note=None):
         conv = self.convs[conv_id]
-        group = self.head_run(conv_id)
-        mine = group and self.author_of(conv_id, group[0]) == self.author_of(conv_id)
-        if flush and group and (mine or not any(e.get("slack") for e in group)):
+        if not conv.needs_response:
+            return None
+        self.opening.pop(conv_id, None)
+        group = self.head_run(conv_id) if outcome == CLEAN else []
+        if group:
             self.update_conversation(conv_id, turn_user=group[0].get("author"))
-            return self.leave(conv_id, group)[0]
-        if not (flush and group):
-            returned = [{**e, "status": "returned"} for e in conv.pending_messages]
+            return Closed(None, self.depart(conv_id, group))
+        if not group:
+            kept = [e for e in conv.pending_messages if outcome == CLEAN and e.get("slack")]
+            returned = [e if e in kept else {**e, "status": "returned"} for e in conv.pending_messages]
             self.update_conversation(conv_id, pending_messages=returned)
         self.update_conversation(conv_id, needs_response=False)
-        return []
-
-    def next_turn(self, conv_id):
-        group = self.head_run(conv_id) if conv_id in self.convs else []
-        if not group or self.convs[conv_id].needs_response:
-            return None
-        self.update_conversation(conv_id, needs_response=True, turn_user=group[0].get("author"))
-        sent, asked, from_slack = self.leave(conv_id, group)
-        return sent[-1], asked, group[0].get("author") or self.convs[conv_id].user_id, from_slack
+        if note:
+            self.add_message(conv_id, "assistant", note)
+        return Closed(None)
 
     def turned_away(self, conv_id):
         conv = self.convs[conv_id]
@@ -266,7 +288,7 @@ def instance(mocker, monkeypatch):
     mocker.patch.object(slack_ask, "generate_conversation_tags")
     store = mocker.patch.object(slack_ask, "store", Store())
     runner = mocker.patch.object(slack_ask, "runner")
-    runner.submit, runner.notify = mocker.AsyncMock(), mocker.AsyncMock()
+    runner.notify = mocker.AsyncMock()
     runner.subscribe, runner.is_done = mocker.AsyncMock(return_value=Signals()), mocker.AsyncMock(return_value=False)
     redis = Redis()
     mocker.patch.object(slack_ask, "get_redis", mocker.AsyncMock(return_value=redis))
