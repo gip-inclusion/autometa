@@ -14,7 +14,7 @@ from .helpers import format_relative_date
 
 
 def get_current_user(request: Request) -> str:
-    email = request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER
+    email = (request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER).lower()
     users.seen(email)
     return email
 

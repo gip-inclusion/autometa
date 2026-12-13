@@ -458,14 +458,6 @@ def test_queueing_gives_the_page_its_own_messages_never_a_mention_waiting_from_s
     ]
 
 
-def test_a_person_from_slack_is_written_as_the_site_already_writes_them():
-    spelled = f"Zoe.{uuid.uuid4().hex[:6]}@Example.com"
-    store.create_conversation(user_id=spelled)
-
-    assert store.owner_spelling(spelled.lower()) == spelled
-    assert store.owner_spelling("inconnue@example.com") == "inconnue@example.com"
-
-
 def test_only_conversations_with_a_living_message_or_requests_really_waiting_are_followed_again():
     conv_id, _ = store.slack_thread_conversation("C0WAIT", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "q0", ALICE)

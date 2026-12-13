@@ -539,16 +539,6 @@ class ConversationsMixin:
             found = session.execute(stmt.where(ConvModel.origin == "slack", unsettled)).all()
             return [conv_id for conv_id, live, pending in found if live or with_status(pending or [], "waiting")]
 
-    def owner_spelling(self, email: str) -> str:
-        """L'adresse d'une personne telle que le site l'écrit pour ses conversations ; à défaut, telle que donnée."""
-        # Why: le site reconnaît la propriétaire d'une conversation à l'adresse exacte que lui donne son proxy.
-        with get_db() as session:
-            stmt = select(ConvModel.user_id).where(func.lower(ConvModel.user_id) == email.lower())
-            known = session.scalar(
-                stmt.order_by((ConvModel.origin == "web").desc(), ConvModel.created_at.desc()).limit(1)
-            )
-            return known or email
-
     def turned_away(self, conv_id: str) -> list[dict]:
         """Retire et rend les mentions en attente d'autres que la propriétaire, une fois la conversation verrouillée."""
         with get_db() as session:

@@ -59,7 +59,6 @@ class Store:
 
     def __init__(self, owners=()):
         self.convs, self.messages, self.owners, self.ids = {}, {}, set(owners), iter(range(1, 1000))
-        self.spellings = {}
 
     def owns_conversations(self, user_id):
         return user_id in self.owners
@@ -99,9 +98,6 @@ class Store:
     def shut_out(self, conv_id, author):
         conv = self.convs[conv_id]
         return bool(conv.slack_locked and author and author.lower() != (conv.user_id or "").lower())
-
-    def owner_spelling(self, email):
-        return self.spellings.get(email.lower(), email)
 
     def start_turn(self, conv_id, content, author=None):
         conv = self.convs[conv_id]
