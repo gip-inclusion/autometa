@@ -115,6 +115,14 @@ def test_hearing_of_a_person_or_a_slack_account_already_there_changes_nothing(em
     assert known("other@example.com") is None
 
 
+def test_a_person_heard_of_within_a_transaction_that_is_undone_is_not_kept():
+    with get_db() as session:
+        users.heard_of("noa@example.com", "Noa Bernard", "U9", session=session)
+        session.rollback()
+
+    assert known("noa@example.com") is None
+
+
 def test_a_system_identity_heard_of_never_becomes_a_person():
     users.heard_of("cron@autometa", "Cron")
 
