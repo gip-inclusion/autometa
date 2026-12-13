@@ -507,13 +507,7 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
                     "conversations": len(index),
                     "messages": len(dates),
                     "policy": asdict(policy),
-                    "criteria": list(
-                        session.scalars(
-                            select(AuditCriterion.code)
-                            .where(AuditCriterion.status == "active")
-                            .order_by(AuditCriterion.code)
-                        )
-                    ),
+                    "criteria": sorted(c.code for c in active_criteria(session)),
                 }
             run.batches = batches
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
