@@ -84,6 +84,21 @@ def test_a_lookalike_domain_a_missing_address_or_a_bot_is_not_admitted(who):
     assert slack_ask.admitted(who) is False
 
 
+@pytest.mark.parametrize(
+    ("email", "admitted"),
+    [
+        ("invitee@ailleurs.example", True),
+        ("autre@ailleurs.example", False),
+        ("x@equipe.inclusion.gouv.fr", False),
+    ],
+    ids=["address of the list", "address outside the list", "subdomain"],
+)
+def test_admission_follows_the_entry_rule_of_the_login_domain_or_listed_address(mocker, world, email, admitted):
+    mocker.patch("web.identity.config.ALLOWED_EMAILS", {"invitee@ailleurs.example"})
+
+    assert slack_ask.admitted({"email": email, "member": True}) is admitted
+
+
 def test_the_thread_since_the_previous_request_is_context_written_by_people_of_the_workspace(mocker, world):
     replies = [
         reply("U2", "Avant la première demande", "1700000000.000100"),

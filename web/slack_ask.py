@@ -20,6 +20,7 @@ from web import (
     complexity,
     config,
     conversation_html,
+    identity,
     slack_charts,
     slack_context,
     slack_excerpts,
@@ -70,10 +71,9 @@ def introduce(web: WebClient) -> None:
 
 
 def admitted(who: dict) -> bool:
-    """Vrai pour un membre dont l'adresse est d'inclusion.gouv.fr, ou qui a déjà une conversation dans Autometa."""
-    domain = who["email"].rpartition("@")[2]
-    ours = domain == "inclusion.gouv.fr" or domain.endswith(".inclusion.gouv.fr")
-    return who["member"] and bool(who["email"]) and (ours or store.owns_conversations(who["email"]))
+    """Vrai pour un membre que la règle d'entrée admet, ou qui a déjà une conversation dans Autometa."""
+    email = who["email"]
+    return who["member"] and bool(email) and (identity.allowed(email) or store.owns_conversations(email))
 
 
 def readable(web: WebClient, text: str) -> str:
