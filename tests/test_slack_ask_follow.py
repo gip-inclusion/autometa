@@ -415,7 +415,6 @@ def test_a_restart_without_slack_still_follows_what_it_can(mocker, world, caplog
 
 
 def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity_and_its_own_message(mocker, world):
-    world.store.owners = {"louis@ailleurs.example"}
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
     first = lambda: answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True) or "done:1"  # noqa: E731
@@ -436,7 +435,6 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
 
 
 def test_queued_requests_leave_one_person_at_a_time_in_order_of_arrival(mocker, world):
-    world.store.owners = {"louis@ailleurs.example"}
     web, conv_id, _ = started(mocker, world)
     for user, ts, text in (("U2", "401", "Louis 1"), ("U5", "402", "Noa"), ("U2", "403", "Louis 2")):
         slack_ask.begin(web, EVENT | {"user": user, "ts": f"1700000{ts}.000100", "text": text})
@@ -453,7 +451,6 @@ def test_queued_requests_leave_one_person_at_a_time_in_order_of_arrival(mocker, 
 
 
 def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are_turned_away(mocker, world):
-    world.store.owners = {"louis@ailleurs.example"}
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
     slack_ask.begin(web, EVENT | {"ts": "1700000402.000100", "text": "de Camille, par Slack"})
@@ -474,7 +471,6 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
 
 
 def test_a_request_whose_turn_cannot_be_submitted_gives_its_turn_back_and_is_said_not_to_have_left(mocker, world):
-    world.store.owners = {"louis@ailleurs.example"}
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100"})
     world.runner.submit.side_effect = ConnectionError("redis")
@@ -488,7 +484,6 @@ def test_a_request_whose_turn_cannot_be_submitted_gives_its_turn_back_and_is_sai
 
 
 def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker, world, caplog):
-    world.store.owners = {"louis@ailleurs.example"}
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
     real, calls = world.store.next_turn, []
@@ -539,7 +534,6 @@ def swept(web, rounds: int) -> list[str]:
 
 
 def test_conversations_waiting_without_a_follower_get_one_from_the_first_round(mocker, world):
-    world.store.owners = {"louis@ailleurs.example"}
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
     answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True)

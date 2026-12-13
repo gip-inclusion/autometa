@@ -180,6 +180,18 @@ def test_someone_of_the_domain_signs_in_and_is_noted_with_the_name_of_the_token(
     assert set(session_of(client)) == {"user"}
 
 
+@pytest.mark.parametrize("email", [OUTSIDER, LOOKALIKE])
+def test_whoever_the_provider_signs_in_with_a_verified_address_gets_a_session_whatever_the_domain(
+    app_mode, client, seen, email
+):
+    response = sign_in(client, email)
+
+    assert response.status_code == 303
+    assert client.get(STATUS).status_code == 200
+    assert session_of(client)["user"]["email"] == email
+    seen.assert_called_once()
+
+
 def test_the_session_cookie_is_kept_from_scripts_and_from_other_sites(app_mode, client):
     cookie = sign_in(client, MEMBER).headers["set-cookie"].lower()
 
@@ -191,16 +203,16 @@ def test_the_session_cookie_is_kept_from_scripts_and_from_other_sites(app_mode, 
 @pytest.mark.parametrize(
     ("email", "claims"),
     [
-        pytest.param(OUTSIDER, {}, id="hors domaine"),
-        pytest.param(LOOKALIKE, {}, id="domaine qui ressemble"),
         pytest.param(MEMBER, {"email_verified": False}, id="adresse non vérifiée"),
         pytest.param(MEMBER, {"email_verified": "false"}, id="adresse non vérifiée, dite en texte"),
         pytest.param(MEMBER, {"email": None}, id="jeton sans adresse"),
         pytest.param(MEMBER, {"email": "inclusion.gouv.fr"}, id="adresse sans arobase"),
         pytest.param(MEMBER, {"email": "eve@example.org@inclusion.gouv.fr"}, id="adresse à deux arobases"),
+        pytest.param(MEMBER, {"email": "@inclusion.gouv.fr"}, id="adresse sans partie locale"),
+        pytest.param(MEMBER, {"email": "alice@"}, id="adresse sans domaine"),
     ],
 )
-def test_an_address_the_entry_rule_does_not_admit_is_refused_and_gets_no_session(app_mode, client, seen, email, claims):
+def test_an_unverified_or_malformed_address_is_refused_and_gets_no_session(app_mode, client, seen, email, claims):
     app_mode.state.faults = {"claims": claims}
 
     response = sign_in(client, email)
@@ -216,6 +228,7 @@ def test_a_refused_login_closes_the_session_that_was_open_in_this_browser(app_mo
     sign_in(client, MEMBER)
     assert client.get(STATUS).status_code == 200
 
+    app_mode.state.faults = {"claims": {"email_verified": False}}
     assert sign_in(client, OUTSIDER).status_code == 403
 
     assert client.get(STATUS).status_code == 401
@@ -297,11 +310,10 @@ def signed_long_ago(mocker) -> dict:
             id="session expirée",
         ),
         pytest.param(signed_long_ago, id="cookie signé il y a plus d'un jour"),
-        pytest.param(lambda mocker: signed_in_as(OUTSIDER), id="adresse qui n'est plus admise"),
         pytest.param(lambda mocker: {"Cookie": "autometa_session=n-importe-quoi"}, id="illisible"),
     ],
 )
-def test_a_cookie_that_is_tampered_expired_or_no_longer_admitted_is_anonymous(mocker, app_mode, client, cookie):
+def test_a_cookie_that_is_tampered_or_expired_is_anonymous(mocker, app_mode, client, cookie):
     assert client.get(STATUS, headers=signed_in_as(MEMBER)).status_code == 200
     assert client.get(STATUS, headers=cookie(mocker)).status_code == 401
 

@@ -414,13 +414,6 @@ def test_the_threads_kept_by_a_conversation_are_read_in_order_and_from_a_message
     assert store.slack_contexts(conv.id, later.id) == ["deux"]
 
 
-def test_a_person_owns_conversations_whatever_the_case_of_their_address():
-    make_conversation()
-
-    assert store.owns_conversations("Alice@Example.com") is True
-    assert store.owns_conversations("personne@example.com") is False
-
-
 def test_once_closed_and_removed_the_mention_of_another_person_neither_waits_nor_starts_nor_gets_a_turn():
     conv_id, _ = store.slack_thread_conversation("C0SHUT", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "q0", ALICE, from_slack=True)
