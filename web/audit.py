@@ -25,7 +25,7 @@ from .redaction import EMAIL, redact, secret_kinds
 logger = logging.getLogger(__name__)
 
 AUDIT_DIR = config.DATA_DIR / "audit"
-GRID = config.BASE_DIR / "plugins" / "retrospect" / "skills" / "conversations" / "grille.json"
+GRID = config.BASE_DIR / "config" / "audit_grid.json"
 # Même valeur que le `limit` des requêtes paginées : une page pleine en annonce une autre.
 PAGE = 1000
 MESSAGES_SQL = (
