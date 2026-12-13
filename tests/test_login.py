@@ -72,15 +72,15 @@ def gated_routes() -> list[tuple[str, str]]:
 def test_every_route_names_one_rule_and_only_the_login_routes_are_open_to_everyone():
     routes = [route for route in app.routes if isinstance(route, APIRoute)]
     mounts = [route for route in app.routes if isinstance(route, Mount)]
+
+    assert {type(route) for route in app.routes} == {APIRoute, Mount}
+    assert [route.path for route in routes if len(can.declared(route)) != 1] == []
     open_to_everyone = {
         (method, route.path)
         for route in routes
         for method in route.methods
         if access.RULES[can.declared(route)[0]] is access.everyone
     }
-
-    assert {type(route) for route in app.routes} == {APIRoute, Mount}
-    assert [route.path for route in routes if len(can.declared(route)) != 1] == []
     assert open_to_everyone == PUBLIC
     assert all(isinstance(mount.app, identity.SessionOnly) for mount in mounts)
 
