@@ -105,12 +105,7 @@ async def query(request: Request):
     Returns:
         JSON with success, data, error, execution_time_ms
     """
-    origin = request.headers.get("Origin")
-    cors = cors_headers(origin)
-
-    # Check origin
-    if origin and origin not in CORS_ALLOWED_ORIGINS:
-        return JSONResponse({"error": "Origin not allowed"}, status_code=403, headers=cors)
+    cors = cors_headers(request.headers.get("Origin"))
 
     try:
         data = await request.json()

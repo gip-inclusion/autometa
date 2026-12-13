@@ -231,6 +231,65 @@ def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_e
     assert outside.submit.await_args.args[3] == replayed_as
 
 
+def asked(owner: str, author: str, level: str) -> str:
+    """Une conversation de `owner` au réglage `level`, dont la dernière question, de `author`, attend sa réponse."""
+    conv = store.create_conversation(user_id=owner)
+    store.update_conversation(conv.id, access=access.OPEN)
+    store.start_turn(conv.id, "sans réponse", author)
+    store.update_conversation(conv.id, needs_response=False, access=level)
+    return conv.id
+
+
+def copied_by_someone_else() -> str:
+    """La copie par OTHER d'une conversation d'OWNER : elle est à OTHER, ses questions gardent OWNER pour auteur."""
+    return store.fork_conversation(asked(OWNER, OWNER, access.SHARED), OTHER).id
+
+
+@pytest.mark.parametrize(
+    "stuck",
+    [
+        pytest.param(lambda: asked(OWNER, OTHER, access.SHARED), id="l'écriture réservée à nouveau"),
+        pytest.param(lambda: asked(OWNER, OTHER, access.RESTRICTED), id="la conversation devenue privée"),
+        pytest.param(copied_by_someone_else, id="la copie d'une autre personne"),
+    ],
+)
+def test_an_admin_s_relaunch_is_refused_when_the_question_s_author_can_no_longer_write(client, outside, stuck):
+    conv_id = stuck()
+
+    r = client.post(f"/api/conversations/{conv_id}/relaunch", **signed_in(ADMIN))
+
+    assert (r.status_code, r.json()) == (
+        409,
+        {"error": "La personne qui a posé cette question ne peut plus écrire dans cette conversation."},
+    )
+    assert not store.get_conversation(conv_id).needs_response
+    outside.submit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "author, level",
+    [(OWNER, access.SHARED), (OWNER, access.RESTRICTED), (OTHER, access.OPEN)],
+)
+def test_an_admin_s_relaunch_replays_the_question_of_whoever_can_still_write(client, outside, author, level):
+    conv_id = asked(OWNER, author, level)
+
+    r = client.post(f"/api/conversations/{conv_id}/relaunch", **signed_in(ADMIN))
+
+    assert r.status_code == 200
+    assert store.get_conversation(conv_id).turn_user == author
+    assert outside.submit.await_args.args[3] == author
+
+
+def test_a_relaunch_while_a_turn_runs_says_so_even_when_its_author_can_still_write(client, outside):
+    conv_id = asked(OWNER, OWNER, access.SHARED)
+    store.update_conversation(conv_id, needs_response=True)
+
+    r = client.post(f"/api/conversations/{conv_id}/relaunch", **signed_in(ADMIN))
+
+    assert (r.status_code, r.json()["code"]) == (409, "conversation_running")
+    outside.submit.assert_not_called()
+
+
 REPORT = {"title": "Rapport", "content": "contenu"}
 
 
@@ -340,6 +399,25 @@ def test_the_copy_of_a_restricted_conversation_is_restricted_and_any_other_takes
     assert client.get(f"/api/conversations/{copy}", **signed_in("zoe@example.com")).status_code == (
         403 if copied_as == access.RESTRICTED else 200
     )
+
+
+@pytest.mark.parametrize(
+    "flagged_by, email, status",
+    [(None, OTHER, 403), (OTHER, OTHER, 403), (None, OWNER, 200), (OWNER, OWNER, 200), (OTHER, ADMIN, 200)],
+)
+def test_the_flag_of_a_restricted_conversation_is_removed_only_by_whoever_can_read_it(
+    client, flagged_by, email, status
+):
+    conv = conversation(access.RESTRICTED)
+    if flagged_by:
+        store.flag_conversation(conv.id, flagged_by, "hors sujet")
+
+    r = client.delete(f"/api/conversations/{conv.id}/flag", **signed_in(email))
+
+    assert r.status_code == status
+    assert store.get_conversation(conv.id).flag_user_id == (None if status == 200 else flagged_by)
+    if status == 403:
+        assert r.json() == {"error": REFUSED}
 
 
 @pytest.mark.parametrize("email, status", [(OTHER, 403), (OWNER, 200), (ADMIN, 200)])

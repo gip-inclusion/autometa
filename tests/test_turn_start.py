@@ -55,15 +55,15 @@ def test_concurrent_starts_store_a_single_question():
 def test_restart_turn_claims_only_once():
     conv = make_conversation()
 
-    assert store.restart_turn(conv.id) is True
-    assert store.restart_turn(conv.id) is False
+    assert store.restart_turn(conv.id, "alice@example.com") is True
+    assert store.restart_turn(conv.id, "alice@example.com") is False
 
 
 def test_restart_turn_moves_the_conversation_up():
     conv = make_conversation()
     before = store.get_conversation(conv.id).updated_at
 
-    store.restart_turn(conv.id)
+    store.restart_turn(conv.id, "alice@example.com")
 
     assert store.get_conversation(conv.id).updated_at > before
 
