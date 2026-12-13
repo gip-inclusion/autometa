@@ -1,8 +1,9 @@
 # Utilisateurs
 
 La table `users` garde une ligne par personne : son adresse en minuscules (la clé), son nom, son identifiant Slack,
-sa première et sa dernière visite. Elle est écrite par une seule fonction, `web.users.seen`, appelée à chaque requête
-du site et à chaque demande Slack admise. Une identité de système (`…@autometa`, `admin@localhost`, une valeur sans
+sa première et sa dernière visite. Elle est écrite par `web.users.seen`, appelée à chaque requête du site et à chaque
+demande Slack admise. Une personne qu'on apprend sans qu'elle soit venue (ajoutée à une conversation depuis un fil
+Slack) y entre par `web.users.heard_of`, sans date de visite, jusqu'à son premier passage. Une identité de système (`…@autometa`, `admin@localhost`, une valeur sans
 `@`) n'y entre pas.
 
 L'admin n'est pas dans la table : il reste dans la variable `ADMIN_USERS`.
@@ -80,11 +81,12 @@ Le réglage et les membres se changent aussi hors d'une requête, par les foncti
 agit, et juge elle-même sa ligne de la table.
 
 L'agent passe par elles, avec le skill `conversation_sharing` : il agit au nom de la personne pour qui tourne le
-tour, et n'a donc que ses droits. Ce que son dernier message écrit lui-même (le nom d'une personne, le mot du
-réglage, le lien d'une autre conversation) se fait tout de suite ; tout autre changement lui est montré et attend son
-oui dans un message ultérieur, comme pour le skill `agents`. « Les membres d'un fil Slack » sont les membres à part
-entière de l'espace qui ont écrit dans le fil d'un canal public ; un fil de canal privé n'est jamais lu. C'est une
-garde, pas une barrière : l'agent contrôle son propre environnement.
+tour, et n'a donc que ses droits. Chaque changement est d'abord une proposition, que l'agent montre à la personne ;
+il ne se fait qu'après son oui dans un message ultérieur. C'est l'agent qui lit ce oui ; le code vérifie que la même
+personne a écrit, dans la même conversation, depuis la proposition, et que celle-ci n'a pas déjà servi. « Les membres
+d'un fil Slack » sont les membres à part entière de l'espace qui ont écrit dans le fil d'un canal public ; un fil de
+canal privé n'est jamais lu. Une personne du fil qu'Autometa ne connaît pas est enregistrée au moment du oui, sans
+date de visite (`users.heard_of`). C'est une garde, pas une barrière : l'agent contrôle son propre environnement.
 
 La copie d'une conversation `restricted` est `restricted` elle aussi ; toute autre copie prend le réglage par défaut.
 

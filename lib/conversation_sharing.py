@@ -1,16 +1,16 @@
-"""Conversation sharing asked of the agent: who has access, and the changes made for the person the turn runs for."""
+"""Conversation sharing asked of the agent: who has access, and changes proposed, then made once the person says yes."""
 
 import re
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from lib import agents
 from web import access, config, sharing, slack_ask, slack_people, users
 from web.db import get_db
-from web.helpers import CONV_ID, validate_conv_id
-from web.models import AgentProposal, Conversation, User
+from web.helpers import CONV_ID, utcnow, validate_conv_id
+from web.models import AgentProposal, Conversation, Message, User
 
 # The word shown for each setting, as the person writes it: the agent passes it, the page shows it.
 LEVELS = {"prive": access.RESTRICTED, "visible": access.SHARED, "ouvert": access.OPEN}
@@ -26,7 +26,12 @@ UNREAD = (
     "canal privé, d'un canal partagé avec une autre organisation ou d'un message direct"
 )
 
-__all__ = ["add_thread", "change", "confirm", "needs_yes", "show"]
+__all__ = ["add_thread", "change", "confirm", "offered", "show"]
+
+
+def offered() -> list[str]:
+    """The settings a conversation can be given today, by the word shown for each."""
+    return [word for word, level in LEVELS.items() if level in sharing.LEVELS]
 
 
 def actor() -> str:
@@ -97,32 +102,19 @@ def person(query: str, who: str) -> dict:
     return found[0]
 
 
-def spelled_out(who: dict, text: str, words: set[str]) -> bool:
-    """Whether a message names this person: their address, their full name, or the word that designates them alone."""
-    key = sharing.key
-    alone = bool(who.get("handle")) and key(who["handle"]) in words
-    return key(who["email"]) in text or (bool(who.get("name")) and key(who["name"]) in text) or alone
-
-
-def needs_yes(asked: dict, said: str) -> bool:
-    """Whether a change waits for the person's yes in a later message: whatever their latest message did not spell out."""
-    text = sharing.key(said)
-    words = set(re.findall(r"[\w.-]+", text))
-    if asked["conversation"] != config.agent_conversation_id() and asked["conversation"] not in said:
-        return True
-    if asked["action"] == "set":
-        return not any(word.startswith(asked["word"]) for word in words)
-    return not all(spelled_out(who, text, words) for who in asked["people"])
-
-
 def apply(asked: dict, who: str) -> dict:
     """Make the change as this person, through the functions that judge it under the conversation's lock."""
     conv_id = asked["conversation"]
+    if asked["action"] == "add":
+        with get_db() as session:
+            gone = [p["name"] for p in asked["people"] if not p.get("new") and session.get(User, p["email"]) is None]
+        if gone:
+            raise ValueError(f"{', '.join(gone)} n'est plus une personne connue d'Autometa : rien n'a été fait")
     try:
         for one in asked["people"]:
             if asked["action"] == "add":
                 if one.get("new"):
-                    users.seen(one["email"], one["name"], one.get("slack_id"))
+                    users.heard_of(one["email"], one["name"], one.get("slack_id"))
                 done = sharing.add_member(conv_id, who, one["email"])
             else:
                 done = sharing.remove_member(conv_id, who, one["email"])
@@ -134,8 +126,6 @@ def apply(asked: dict, who: str) -> dict:
             raise ValueError(MISSING)
     except access.Refused:
         raise PermissionError(NOT_OWNER) from None
-    except sharing.UnknownPerson as unknown:
-        raise ValueError(f"{unknown} n'est plus une personne connue d'Autometa") from None
     if asked["action"] == "leave":
         return {"status": "done", "conversation": conv_id}
     return {"status": "done", **show(conv_id)}
@@ -144,26 +134,32 @@ def apply(asked: dict, who: str) -> dict:
 def propose(asked: dict) -> dict:
     """Record a change and what to show of it; nothing is changed until the person's yes in a later message."""
     with get_db() as session:
+        # Why: la table des propositions est celle du skill agents ; ce nom n'est pas celui d'un agent, qui ne peut
+        # pas porter de « : ».
         proposal = agents.propose(session, f"conversation:{asked['conversation']}", "share", asked)
+        # Why: l'adresse d'une personne qu'Autometa ne connaît pas vient de Slack ; elle sert à l'ajout, pas à la liste.
+        people = [
+            {k: v for k, v in p.items() if k in ("name", "new" if p.get("new") else "email")} for p in asked["people"]
+        ]
         return {
             "status": "proposed",
             "proposal": proposal.id,
-            **{k: v for k, v in asked.items() if k not in ("word", "level")},
-            "next": "Montrer ce changement à la personne, chaque nom compris, et attendre son oui dans un message "
-            "ultérieur ; alors seulement, `confirm` avec cette proposition.",
+            **{k: v for k, v in asked.items() if k not in ("level", "people")},
+            "people": people,
+            "next": "Rien n'est changé. Montrer ce changement à la personne, chaque nom compris, et lui demander si "
+            "elle confirme ; à son oui dans un message ultérieur, et seulement alors, `confirm` avec cette proposition.",
         }
 
 
 def change(action: str, link: str | None = None, people: list[str] | None = None, level: str | None = None) -> dict:
-    """Add or remove known people, set who reads and writes, or leave: at once when spelled out, else proposed."""
+    """Propose to add or remove known people, to set who reads and writes, or to leave; nothing is changed yet."""
     who = actor()
     conv = judged(cited(link), RULE[action], who)
     asked = {"action": action, "conversation": conv["id"], "title": conv["title"], "people": []}
     if action == "set":
-        offered = [word for word, value in LEVELS.items() if value in sharing.LEVELS]
-        if level not in offered:
-            raise ValueError(f"réglage inconnu : {level} ; possibles : {', '.join(offered)}")
-        asked |= {"word": level, "level": LEVELS[level], "from": SHOWN[conv["level"]], "to": SHOWN[LEVELS[level]]}
+        if level not in offered():
+            raise ValueError(f"réglage inconnu : {level} ; possibles : {', '.join(offered())}")
+        asked |= {"level": LEVELS[level], "from": SHOWN[conv["level"]], "to": SHOWN[LEVELS[level]]}
     for query in people or []:
         one = person(query, who)
         inside = one["email"] in conv["members"]
@@ -171,10 +167,8 @@ def change(action: str, link: str | None = None, people: list[str] | None = None
             raise ValueError(f"{one['name']} est déjà membre")
         if action == "remove" and not inside:
             raise ValueError(f"{one['name']} n'est pas membre")
-        asked["people"].append(one)
-    current = config.agent_conversation_id()
-    said = agents.last_user_message(current)[1] if current else ""
-    return propose(asked) if needs_yes(asked, said) else apply(asked, who)
+        asked["people"].append({"email": one["email"], "name": one["name"]})
+    return propose(asked)
 
 
 def thread_of(link: str | None, conv: dict) -> tuple[str, str]:
@@ -233,12 +227,37 @@ def add_thread(link: str | None = None, thread: str | None = None) -> dict:
 
 
 def confirm(proposal_id: str) -> dict:
-    """Make a proposed change, once the person it was shown to said yes in a later message; a proposal serves once."""
+    """Make a proposed change once the person it was shown to has written again; a proposal serves once."""
     who = actor()
     with get_db() as session:
         proposal = session.get(AgentProposal, proposal_id)
         if proposal is None or proposal.action != "share":
             raise ValueError(f"proposition {proposal_id} introuvable")
-        agents.confirm(session, proposal)
-        asked = dict(proposal.payload)
-    return apply(asked, who)
+        if proposal.conversation_id != config.agent_conversation_id():
+            raise PermissionError("la confirmation vient de la conversation où la proposition a été montrée")
+        if (proposal.payload.get("proposed_to") or "").lower() != who:
+            raise PermissionError("seule la personne à qui la proposition a été montrée la confirme")
+        # Why: que ce message soit un oui, c'est l'agent qui le lit ; le code vérifie ce qui ne demande pas de
+        # comprendre : la même personne a écrit depuis que la proposition lui a été montrée.
+        answered = session.scalar(
+            select(Message.id)
+            .where(
+                Message.conversation_id == proposal.conversation_id,
+                func.coalesce(Message.type, Message.role) == "user",
+                Message.id > proposal.after_message_id,
+                Message.author_email == who,
+            )
+            .limit(1)
+        )
+        if answered is None:
+            raise PermissionError("aucune confirmation : attendre un message ultérieur de la personne")
+        spent = session.scalar(
+            update(AgentProposal)
+            .where(AgentProposal.id == proposal_id, AgentProposal.status == "planned")
+            .values(status="applied", decided_by=who, decided_at=utcnow())
+            .returning(AgentProposal.id)
+        )
+        if spent is None:
+            raise ValueError(f"proposition {proposal_id} déjà utilisée")
+        # Why: un changement refusé ou resté en chemin annule cette transaction : la proposition n'est pas dite faite.
+        return apply(dict(proposal.payload), who)
