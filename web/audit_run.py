@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -442,7 +442,18 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
             with get_db() as session:
                 stored = session.get(AuditRun, run.id)
                 stored.batches, stored.status = batches, "running"
-                stored.stats = {"conversations": len(index), "messages": len(dates)}
+                stored.stats = {
+                    "conversations": len(index),
+                    "messages": len(dates),
+                    "policy": asdict(policy),
+                    "criteria": list(
+                        session.scalars(
+                            select(AuditCriterion.code)
+                            .where(AuditCriterion.status == "active")
+                            .order_by(AuditCriterion.code)
+                        )
+                    ),
+                }
             run.batches = batches
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
             list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), left(run)))

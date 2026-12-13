@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import subprocess
 from datetime import timedelta
@@ -148,6 +149,16 @@ def test_a_night_audits_the_new_messages_and_moves_the_watermark(mocker):
         assert session.scalar(select(AuditObservation.symptom)) == "s"
     assert run.stats["severities"] == {"GRAVE": 1, "MINEUR": 1}
     assert audit_run.nightly(POLICY) is None
+
+
+def test_a_run_keeps_the_rules_it_ran_with(mocker):
+    start_after()
+    make_conversation("aaa")
+    Models(mocker)
+
+    run = audit_run.nightly(POLICY)
+
+    assert (run.stats["policy"], run.stats["criteria"]) == (dataclasses.asdict(POLICY), ["A2", "B6", "G28"])
 
 
 def test_the_alert_channel_gets_counts_and_a_link_but_nothing_of_the_findings(mocker):
