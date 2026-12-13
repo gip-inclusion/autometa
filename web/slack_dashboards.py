@@ -5,7 +5,7 @@ from urllib.parse import unquote, urlsplit
 
 from lib import variants
 from lib.taxonomy import load_vocabulary
-from web import config, cron, publications, slack_entities
+from web import access, config, cron, publications, slack_entities
 from web.database import store
 from web.db import get_db
 
@@ -55,7 +55,9 @@ def pane(dashboard: dict, published: dict | None) -> list[dict]:
         and run["started_at"]
         and field("last_run", "Dernière actualisation", int(run["started_at"].timestamp()), "slack#/types/timestamp"),
         published and field("public", "Version publique", published["url"].split("://")[-1], link=published["url"]),
+        # Why: le volet se lit dans Slack par qui ne lit pas forcément la conversation : privée, elle n'y est pas citée.
         origin
+        and origin.access != access.RESTRICTED
         and field(
             "origin",
             "Conversation d'origine",

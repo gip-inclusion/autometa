@@ -180,12 +180,20 @@ def flag_conversation(
     is_new_flag = conv.flagged_at is None
     store.flag_conversation(conv_id, user_email, reason)
     if is_new_flag:
+        title, said = flag_words(conv, reason)
         threading.Thread(
             target=notify_alert_channel,
-            args=(_format_flag_notification(conv_id, conv.title, user_email, reason),),
+            # Why: le canal d'alerte n'est pas fait des membres d'une conversation privée : ni son titre ni la raison
+            # donnée, qui la raconte, n'y vont.
+            args=(_format_flag_notification(conv_id, title, user_email, said),),
             daemon=True,
         ).start()
     return _render_flag_button(request, conv_id, user_email)
+
+
+def flag_words(conv, reason: str) -> tuple[str | None, str]:
+    """Le titre et la raison qu'un signalement donne au canal d'alerte : rien d'une conversation privée."""
+    return ("Conversation privée", "") if conv.access == access.RESTRICTED else (conv.title, reason)
 
 
 def _format_flag_notification(conv_id: str, title: str | None, user_email: str, reason: str) -> str:

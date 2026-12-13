@@ -3,10 +3,11 @@
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, insert
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, insert, select, update
 
 from lib import dashboard_storage
 from web.db import get_engine
+from web.models import Conversation
 
 SCHEMA = "dashboard_storage"
 
@@ -51,6 +52,9 @@ FAILURE_MARKERS = [
 ]
 
 
+PRIVATE_TITLE = "Conversation privée"
+
+
 def ensure_schema() -> None:
     dashboard_storage.create_tables(_metadata)
 
@@ -59,16 +63,29 @@ def record_failure(
     conversation_id: str, title: str, marker: str, snippet: str, url: str, user_id: str | None = None
 ) -> None:
     with get_engine().begin() as conn:
+        # Why: toute personne connectée lit cette table par /api/query ; d'une conversation privée, elle ne garde ni le
+        # titre ni l'extrait de la réponse.
+        private = conn.scalar(select(Conversation.access).where(Conversation.id == conversation_id)) == "restricted"
         conn.execute(
             insert(conversation_failures).values(
                 conversation_id=conversation_id,
                 user_id=user_id,
-                title=title,
+                title=PRIVATE_TITLE if private else title,
                 marker=marker,
-                snippet=snippet,
+                snippet="" if private else snippet,
                 url=url,
                 detected_at=datetime.now(timezone.utc),
             )
+        )
+
+
+def hide(conversation_id: str) -> None:
+    """Retire le titre et l'extrait des échecs déjà notés d'une conversation qui devient privée."""
+    with get_engine().begin() as conn:
+        conn.execute(
+            update(conversation_failures)
+            .where(conversation_failures.c.conversation_id == conversation_id)
+            .values(title=PRIVATE_TITLE, snippet="")
         )
 
 

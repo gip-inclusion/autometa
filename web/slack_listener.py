@@ -17,6 +17,7 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import (
+    access,
     config,
     slack_ask,
     slack_charts,
@@ -97,7 +98,7 @@ def card(conv: Conversation, excerpt: list[dict] = ()) -> dict:
     }
 
 
-def cards(urls: list[str]) -> dict[str, dict]:
+def cards(urls: list[str], replacing: bool = False) -> dict[str, dict]:
     """La carte et l'objet éventuel de chaque adresse qui mène à une conversation ou un tableau de bord connus."""
     found = {}
     for url in urls:
@@ -107,6 +108,13 @@ def cards(urls: list[str]) -> dict[str, dict]:
         if dashboard:
             found[url] = {"blocks": None, "entity": dashboard}
         if not conv:
+            continue
+        if conv.access == access.RESTRICTED:
+            # Why: ceux qui voient un lien dans Slack ne sont pas les membres d'une conversation privée : son lien
+            # reste nu. Une carte posée avant qu'elle le devienne est vidée quand quelqu'un l'actualise.
+            if replacing:
+                private = {"type": "mrkdwn", "verbatim": True, "text": bold("Conversation privée")}
+                found[url] = {"blocks": [{"type": "section", "text": private}], "entity": None}
             continue
         try:
             excerpt = slack_excerpts.excerpt(conv, message_id, anchor)
@@ -297,7 +305,8 @@ def panes(url: str) -> list[dict] | None:
             return None
         return [shown for shown in (slack_dashboards.entity(url, detailed=True), slack_dashboards.entity(url)) if shown]
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
+    # Why: le volet d'une conversation privée la dit introuvable, comme celui d'une conversation qui n'existe pas.
+    if not conv or conv.access == access.RESTRICTED:
         return []
     try:
         details = slack_entities.details(conv)
@@ -388,7 +397,7 @@ def handle(client: SocketModeClient, request: SocketModeRequest) -> None:
             present(client.web_client, event)
             return
         urls, target = found
-        unfurls = cards(urls)
+        unfurls = cards(urls, replacing=request.type == "interactive")
         if unfurls:
             post(client.web_client, target, unfurls)
     except SlackApiError as error:

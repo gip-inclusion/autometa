@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, select
+from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from lib.prompts import prompt
@@ -68,7 +68,9 @@ def dashboard_subjects(session, limit: int | None = None, exclude_ids: frozenset
 
 
 def conversation_subjects(session, limit: int | None = None, exclude_ids: frozenset = frozenset()) -> list[Subject]:
-    stmt = select(Conversation)
+    # Why: ce qui est proposé ici se lit par /api/query (titre) et part vers un job (début de la demande) : une
+    # conversation privée n'y entre pas, et garde les tags reçus à sa création.
+    stmt = select(Conversation).where(Conversation.access != "restricted")
     if exclude_ids:
         stmt = stmt.where(Conversation.id.not_in(exclude_ids))
     stmt = stmt.order_by(Conversation.updated_at.desc())
@@ -228,6 +230,16 @@ def ingest_job_output(csv_text: str, model: str = "autometa-jobs", apply: bool =
         "tag-suggestions: ingestion job ingested=%d rejected=%d non_appliques=%d", ingested, rejected, not_applied
     )
     return {"ingested": ingested, "rejected": rejected, "not_applied": not_applied}
+
+
+def forget_conversation(conversation_id: str) -> None:
+    """Retire la proposition gardée pour une conversation qui devient privée : elle porte son titre."""
+    with get_engine().begin() as conn:
+        conn.execute(
+            delete(tag_suggestions).where(
+                tag_suggestions.c.object_type == "conversation", tag_suggestions.c.object_id == conversation_id
+            )
+        )
 
 
 def already_suggested(object_type: str) -> set[str]:
