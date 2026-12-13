@@ -144,19 +144,15 @@ def confirm(session: Session, proposal: AgentProposal) -> str:
     asked = proposal.payload.get("proposed_to")
     if asked and asked.lower() != (config.agent_user_email() or "").lower():
         raise PermissionError("seule la personne à qui la proposition a été faite peut la confirmer")
+    replies = select(Message.id).where(
+        Message.conversation_id == conversation_id, func.coalesce(Message.type, Message.role) == "assistant"
+    )
+    # Why: the proposing turn may end before the agent wrote anything; a proposal nobody read has no answer.
+    if session.scalar(replies.where(Message.id > proposal.after_message_id, Message.id < first).limit(1)) is None:
+        raise PermissionError("proposition jamais montrée à l'utilisateur : la proposer à nouveau")
     # Why: a proposal left unanswered, refused or followed by another subject must not stay confirmable; the
     # agent has answered since when one of its messages sits between the first reply and the latest.
-    answered_since = session.scalar(
-        select(Message.id)
-        .where(
-            Message.conversation_id == conversation_id,
-            func.coalesce(Message.type, Message.role) == "assistant",
-            Message.id > first,
-            Message.id < latest,
-        )
-        .limit(1)
-    )
-    if answered_since is not None:
+    if session.scalar(replies.where(Message.id > first, Message.id < latest).limit(1)) is not None:
         raise PermissionError(
             "proposition périmée : elle se confirme au tour qui suit, pas après ; la proposer à nouveau"
         )

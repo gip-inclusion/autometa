@@ -189,6 +189,16 @@ def test_a_proposal_is_confirmed_in_the_turn_that_follows_it_or_not_at_all(store
     assert agents.apply(again["id"])["status"] == "applied"
 
 
+def test_a_proposal_the_agent_never_showed_is_not_confirmed(store, conversation, engine):
+    proposal = agents.plan(CONFIG, "Tu es analyste produit.")
+    for reply in ("?", "oui"):
+        conversations.add_message(conversation.id, "user", reply)
+    with pytest.raises(PermissionError, match="proposition jamais montrée"):
+        agents.apply(proposal["id"])
+    engine.create_pipeline.assert_not_called()
+    assert agents.show(proposal["id"])["status"] == "planned"
+
+
 def test_messages_sent_together_after_a_proposal_are_one_answer(store, conversation, engine):
     proposal = agents.plan(CONFIG, "Tu es analyste produit.")
     conversation.user_replies("oui")
@@ -991,6 +1001,7 @@ def test_dod_14_guide_me_to_an_agent_with_a_classifier_a_summary_and_two_crons(
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "alexis@example.org")
 
     def user_says(text):
+        conversations.add_message(conv.id, "assistant", "Voici ce que je propose.")
         conversations.add_message(conv.id, "user", text)
 
     user_says("Guide-moi pour créer un agent équipé d'un sous-agent classificateur et de 2 crons")
@@ -1139,6 +1150,7 @@ def test_dod_19_alexis_example_tickets_from_notion_and_github_labelled_by_clef_i
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "alexis@example.org")
 
     def user_says(text):
+        conversations.add_message(conv.id, "assistant", "Voici ce que je propose.")
         conversations.add_message(conv.id, "user", text)
 
     user_says("Je veux un agent qui identifie des tickets pour le backlog commun, deux fois par semaine")
@@ -1346,6 +1358,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     consigne.write_text("Tu lis le blog et rends un envoi par billet utile.")
 
     def user_says(text):
+        conversations.add_message(conv.id, "assistant", "Voici ce que je propose.")
         conversations.add_message(conv.id, "user", text)
 
     def run_cli(*argv):
