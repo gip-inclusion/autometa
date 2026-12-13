@@ -174,6 +174,20 @@ def test_the_alert_channel_gets_counts_and_a_link_but_nothing_of_the_findings(mo
     assert "Chiffre faux" not in message
 
 
+def test_an_auditor_gets_the_rules_shared_with_the_local_audit_inside_its_own_instructions(mocker):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    asked = mocker.spy(models, "ask")
+    mocker.patch("web.audit_run.ask", models.ask)
+
+    audit_run.nightly(POLICY)
+
+    prompt = asked.call_args.args[0]
+    assert prompt.index("## Matériau") < prompt.index("## Barème de sévérité") < prompt.index("## Problèmes connus")
+    assert "{rules}" not in prompt
+
+
 def test_a_refuted_finding_is_not_recorded(mocker):
     start_after()
     _, answer = make_conversation("aaa")
@@ -347,31 +361,37 @@ def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_w
         given_up = session.get(AuditRun, first.id)
         assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
     assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
-    assert "1 conversation(s) abandonnée(s) après 2 nuits en échec" in models.posted.call_args_list[-2].args[0]
+    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
 
 
 def resumed_lines(posted) -> list[str]:
     return [call.args[0] for call in posted.call_args_list if "est repris" in call.args[0]]
 
 
-def test_a_night_that_takes_up_an_unfinished_run_says_so_before_working(mocker):
+@pytest.mark.parametrize(("status", "said"), [("running", True), ("incomplete", False)])
+def test_a_night_says_it_takes_up_a_run_only_when_the_night_before_was_killed(mocker, status, said):
     start_after()
     make_conversation("aaa")
     models = Models(mocker)
     with get_db() as session:
-        session.add(AuditRun(kind="daily", status="incomplete", after_message_id=0, last_message_id=2))
+        run = AuditRun(kind="daily", status=status, after_message_id=0, last_message_id=2)
+        session.add(run)
         session.flush()
-        run_id = session.scalar(select(AuditRun.id).where(AuditRun.status == "incomplete"))
+        run_id = run.id
     mocker.patch("web.audit_run.write_material", side_effect=KeyError("aaa"))
 
     with pytest.raises(KeyError):
         audit_run.nightly(POLICY)
 
-    (line,) = resumed_lines(models.posted)
-    assert f"run {run_id}, il est repris" in line
-    assert "aaa" not in line
+    lines = resumed_lines(models.posted)
+    assert lines == (
+        [f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run_id}, il est repris."]
+        if said
+        else []
+    )
     with get_db() as session:
-        assert session.get(AuditRun, run_id).stats["resumes"] == 1
+        stored = session.get(AuditRun, run_id)
+        assert (stored.status, stored.stats["resumes"]) == ("running", 1)
 
 
 def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudited_and_the_next_window_opens(mocker):
@@ -394,7 +414,29 @@ def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudit
         assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["aaa", "bbb"])
     assert (run.status, run.after_message_id, run.last_message_id) == ("closed", last, later)
     assert len(resumed_lines(models.posted)) == 2
-    assert "2 conversation(s) abandonnée(s)" in models.posted.call_args_list[-2].args[0]
+    assert "2 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
+
+
+def test_a_run_killed_before_planning_its_batches_is_closed_as_not_audited(mocker):
+    first, _ = make_conversation("aaa")
+    _, last = make_conversation("bbb")
+    start_after(first - 1)
+    models = Models(mocker)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, silent_run_minutes=0)
+    killed = mocker.patch("web.audit_run.plan_batches", side_effect=SystemExit)
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            audit_run.nightly(policy)
+    mocker.stop(killed)
+
+    audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.scalar(select(AuditRun).where(AuditRun.last_message_id == last))
+        assert (given_up.status, given_up.audited) == ("closed", False)
+        assert models.posted.call_args.args[0] == (
+            f":warning: Audit des conversations, run {given_up.id} : messages {first} à {last} non audités."
+        )
 
 
 def test_a_night_after_a_run_that_finished_says_nothing_at_the_start(mocker):

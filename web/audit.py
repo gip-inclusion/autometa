@@ -53,6 +53,8 @@ Severity = Literal["CRITIQUE", "GRAVE", "MOYEN", "MINEUR"]
 SEVERITIES = get_args(Severity)
 # Les incidents qui passent par une contre-vérification et peuvent donner une correction.
 SERIOUS = ("CRITIQUE", "GRAVE")
+# La vérification d'un incident, telle que les tables d'audit l'écrivent.
+VERIFICATION = {"confirmé": "confirmed", "partiel": "partial", "non vérifié": "unverified"}
 
 
 class AuditError(Exception):
