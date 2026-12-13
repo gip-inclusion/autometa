@@ -13,7 +13,7 @@ from web.stores.records import Conversation as Record
 
 OWNER, OTHER, ADMIN = "owner@example.org", "other@example.org", "boss@example.org"
 LEVELS = (access.RESTRICTED, access.SHARED, access.OPEN)
-PEOPLE = (OWNER, OWNER.upper(), OTHER, ADMIN, None)
+PEOPLE = (OWNER, OWNER.upper(), OTHER, ADMIN, None, "")
 
 READS = {
     access.RESTRICTED: {OWNER, OWNER.upper(), ADMIN},
@@ -58,7 +58,7 @@ def test_nobody_owns_a_conversation_without_owner(level):
 @pytest.mark.parametrize("email", PEOPLE)
 def test_the_sql_filter_lists_exactly_what_the_rule_lets_read(email):
     made = {}
-    for level, owner in itertools.product(LEVELS, (OWNER, OTHER, None)):
+    for level, owner in itertools.product(LEVELS, (OWNER, OTHER, None, "")):
         conv = store.create_conversation(user_id=owner)
         store.update_conversation(conv.id, access=level)
         made[conv.id] = store.get_conversation(conv.id, include_messages=False)

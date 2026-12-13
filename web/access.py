@@ -30,7 +30,9 @@ def readable_by(email: str | None) -> ColumnElement[bool]:
     """Le filtre des conversations que cette personne peut lire : la même règle que `can_read`."""
     if is_admin(email):
         return true()
-    return or_(Conversation.access != RESTRICTED, func.lower(Conversation.user_id) == (email or "").lower())
+    if not email:
+        return Conversation.access != RESTRICTED
+    return or_(Conversation.access != RESTRICTED, func.lower(Conversation.user_id) == email.lower())
 
 
 def everyone(item, email: str | None) -> bool:
