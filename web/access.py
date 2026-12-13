@@ -63,9 +63,9 @@ def reader_and_flagger_or_admin(conv, email: str | None) -> bool:
     return can_read(conv, email) and flagger_or_admin(conv, email)
 
 
-def agent_owner_or_admin(delivery, email: str | None) -> bool:
+def agent_owner_or_admin(owned, email: str | None) -> bool:
     """Qui décide d'un envoi d'agent : le propriétaire de l'agent, ou un admin."""
-    return delivery.owner_email == email or is_admin(email)
+    return owned.owner_email == email or is_admin(email)
 
 
 # Les règles qui ne regardent que la personne : aucun objet n'est lu pour elles.
