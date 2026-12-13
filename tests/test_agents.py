@@ -199,6 +199,23 @@ def test_a_proposal_the_agent_never_showed_is_not_confirmed(store, conversation,
     assert agents.show(proposal["id"])["status"] == "planned"
 
 
+def test_what_the_agent_writes_before_confirming_does_not_age_the_proposal(store, conversation, engine):
+    proposal = agents.plan(CONFIG, "Tu es analyste produit.")
+    conversation.user_replies("oui")
+    conversations.add_message(conversation.id, "assistant", "Je lance la création.")
+    assert agents.apply(proposal["id"])["status"] == "applied"
+
+
+def test_a_proposal_taken_twice_at_once_serves_once(store, conversation, engine):
+    shown = agents.plan(CONFIG, "Tu es analyste produit.")
+    conversation.user_replies()
+    with get_db() as session:
+        proposal = session.get(AgentProposal, shown["id"])
+        assert agents.confirm(session, proposal) == "lj@example.org"
+        with pytest.raises(ValueError, match="déjà utilisée"):
+            agents.confirm(session, proposal)
+
+
 def test_messages_sent_together_after_a_proposal_are_one_answer(store, conversation, engine):
     proposal = agents.plan(CONFIG, "Tu es analyste produit.")
     conversation.user_replies("oui")
