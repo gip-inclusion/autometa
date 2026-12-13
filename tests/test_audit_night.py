@@ -39,6 +39,7 @@ def test_the_night_runs_the_nightly_audit_and_on_mondays_the_weekly_pass(mocker,
 def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker):
     mocker.patch("sys.argv", ["audit_night"])
     mocker.patch("web.audit_night.audit_run.nightly", side_effect=KeyError("postgresql://app:hunter2secret@db"))
+    mocker.patch("web.audit_night.utcnow", return_value=mocker.Mock(weekday=lambda: 3))
     posted = mocker.patch("web.audit_night.alerts.notify_alert_channel")
 
     with pytest.raises(KeyError):
@@ -47,3 +48,18 @@ def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker)
     (message,) = posted.call_args.args
     assert "KeyError" in message
     assert "hunter2secret" not in message
+
+
+def test_a_monday_night_that_crashes_still_tries_the_weekly_pass_then_fails(mocker):
+    done = []
+    mocker.patch("sys.argv", ["audit_night"])
+    mocker.patch("web.audit_night.audit_run.nightly", side_effect=RuntimeError("still running"))
+    mocker.patch("web.audit_night.audit_weekly.weekly", side_effect=lambda policy: done.append("weekly"))
+    mocker.patch("web.audit_night.utcnow", return_value=mocker.Mock(weekday=lambda: 0))
+    posted = mocker.patch("web.audit_night.alerts.notify_alert_channel")
+
+    with pytest.raises(RuntimeError, match="still running"):
+        audit_night.main()
+
+    assert done == ["weekly"]
+    assert "RuntimeError" in posted.call_args.args[0]
