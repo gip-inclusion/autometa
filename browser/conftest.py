@@ -8,6 +8,8 @@ from collections.abc import Callable, Iterator
 import pytest
 from playwright.sync_api import Browser, Page, expect
 
+from tests.identity import signed_in
+
 # La cible et les identifiants viennent de l'environnement du runner, pas de web/config.py :
 # la suite s'exécute hors du processus servi, et ne connaît de l'application que son URL.
 BASE_URL = os.environ.get("E2E_BASE_URL", "http://127.0.0.1:8000")
@@ -66,6 +68,20 @@ def visit(page: Page) -> Callable[[str], None]:
         page.goto(path, wait_until="domcontentloaded")
 
     return _visit
+
+
+@pytest.fixture
+def page_as(browser: Browser, browser_context_args: dict) -> Iterator[Callable[[str], Page]]:
+    """Une page de plus, ouverte au nom d'une autre personne que celle du parcours."""
+    opened = []
+
+    def _page_as(email: str) -> Page:
+        opened.append(browser.new_context(**browser_context_args, extra_http_headers=signed_in(email)["headers"]))
+        return opened[-1].new_page()
+
+    yield _page_as
+    for context in opened:
+        context.close()
 
 
 @pytest.fixture
