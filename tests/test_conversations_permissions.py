@@ -346,7 +346,6 @@ READS = [
     pytest.param("GET", API + "/files", id="les pièces jointes"),
     pytest.param("GET", API + "/similar", id="les conversations similaires"),
     pytest.param("GET", API + "/messages/0/value", id="la valeur d'un appel d'outil"),
-    pytest.param("POST", API + "/fork", id="la copie"),
 ]
 
 
@@ -390,15 +389,11 @@ def test_the_stream_of_a_restricted_conversation_is_refused_to_the_others(client
 @pytest.mark.parametrize(
     "level, copier, copied_as",
     [
-        (access.RESTRICTED, OWNER, access.RESTRICTED),
-        (access.RESTRICTED, ADMIN, access.RESTRICTED),
         (access.SHARED, OTHER, access.SHARED),
         (access.OPEN, OTHER, access.SHARED),
     ],
 )
-def test_the_copy_of_a_restricted_conversation_is_restricted_and_any_other_takes_the_default(
-    client, level, copier, copied_as
-):
+def test_the_copy_of_a_conversation_takes_the_default_setting(client, level, copier, copied_as):
     conv = conversation(level)
 
     copy = client.post(f"/api/conversations/{conv.id}/fork", **signed_in(copier)).json()["id"]

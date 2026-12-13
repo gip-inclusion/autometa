@@ -44,6 +44,11 @@ def can_read(conv, email: str | None) -> bool:
     return can_read_as_anyone(conv, email) or is_admin(email)
 
 
+def can_copy(conv, email: str | None) -> bool:
+    """Qui duplique une conversation : qui la lit, sauf privée, que personne ne duplique pour l'instant."""
+    return conv.access != RESTRICTED and can_read(conv, email)
+
+
 def can_write(conv, email: str | None) -> bool:
     return conv.access == OPEN or is_member(conv, email)
 
@@ -119,7 +124,7 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("list", "conversation"): signed_in,
     ("create", "conversation"): signed_in,
     ("read", "conversation"): can_read,
-    ("copy", "conversation"): can_read,
+    ("copy", "conversation"): can_copy,
     ("write", "conversation"): can_write,
     ("share", "conversation"): is_owner,
     ("invite", "conversation"): is_owner,

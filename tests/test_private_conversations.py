@@ -572,18 +572,22 @@ def test_the_agent_lists_its_persons_private_conversations_only_in_a_conversatio
 # 13. Les copies
 
 
-@pytest.mark.parametrize("copier", [MEMBER, ADMIN])
-def test_the_copy_of_a_private_conversation_is_private_to_whoever_made_it(client, copier):
+@pytest.mark.parametrize("copier", [OWNER, MEMBER, ADMIN, OTHER])
+def test_nobody_copies_a_private_conversation(client, copier):
     conv_id = conversation()
 
-    copy = client.post(API.format(conv_id) + "/fork", **signed_in(copier)).json()["id"]
+    refused = client.post(API.format(conv_id) + "/fork", **signed_in(copier))
 
-    copied = store.get_conversation(copy)
-    assert (copied.user_id, copied.access, copied.members) == (copier, access.RESTRICTED, [])
-    assert client.get(API.format(copy), **signed_in(OWNER)).status_code == 403
-    assert client.get(API.format(copy), **signed_in(copier)).status_code == 200
-    assert not listed(page(client, "/conversations", OWNER), copy)
-    assert listed(page(client, "/conversations", copier), copy)
+    assert refused.status_code == 403
+    with get_db() as session:
+        assert session.scalars(select(Conversation.id)).all() == [conv_id]
+
+
+@pytest.mark.parametrize("email, level, offered", [(OWNER, access.RESTRICTED, False), (OWNER, access.SHARED, True)])
+def test_the_page_of_a_private_conversation_does_not_offer_to_copy_it(client, email, level, offered):
+    text = page(client, f"/c/{conversation(level)}", email)
+
+    assert ('id="forkConvBtn"' in text) is offered
 
 
 # 14. Le refus
