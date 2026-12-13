@@ -336,7 +336,7 @@ def test_once_its_owner_wrote_from_the_site_a_conversation_only_takes_the_owner_
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, EVENT)
     world.store.end_turn(conv_id, False)
-    world.store.update_conversation(conv_id, slack_locked=True)
+    world.store.update_conversation(conv_id, slack_locked=True, access="shared")
     web.chat_postMessage.reset_mock()
 
     begun = slack_ask.begin(web, EVENT | {"user": user, "ts": "1700000500.000100"})
@@ -598,7 +598,7 @@ def test_a_request_that_loses_the_race_with_the_lock_is_told_where_the_conversat
 
     def locked_meanwhile(conv, include_messages=True):
         found = real(conv)
-        world.store.update_conversation(conv, slack_locked=True)
+        world.store.update_conversation(conv, slack_locked=True, access="shared")
         return found
 
     mocker.patch.object(world.store, "get_conversation", side_effect=locked_meanwhile)

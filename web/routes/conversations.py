@@ -42,9 +42,13 @@ router = APIRouter(prefix="/api/conversations")
 TURN_RUNNING = {"error": "Une réponse est déjà en cours dans cette conversation.", "code": "conversation_running"}
 
 
-def can_mutate_conversation(conv, user_email: str) -> bool:
-    """NULL-owner conversations are mutable by everyone; otherwise the owner only (same rule as POST /messages and the file endpoints)."""
-    return not conv.user_id or conv.user_id == user_email
+def refusal(conv, user_email: str, write: bool = True) -> JSONResponse | None:
+    """Ce qu'on répond à qui ne peut pas faire ce geste : une conversation illisible est une conversation introuvable."""
+    if not conv or not access.can_read(conv, user_email):
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    if write and not access.can_write(conv, user_email):
+        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    return None
 
 
 def generate_conversation_title(user_message: str, conv_id: str) -> None:
@@ -129,10 +133,8 @@ def get_running(user_email: str = Depends(get_current_user)):
 @router.get("/{conv_id}/dashboards")
 def conversation_dashboards(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if conv is None:
-        return JSONResponse({"error": "Not found"}, status_code=404)
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if refused := refusal(conv, user_email):
+        return refused
     return {"drifted": drifted_dashboards_for_conversation(conv_id)}
 
 
@@ -227,14 +229,13 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
-    is_owner = conv.user_id == user_email or conv.user_id is None
-
     return {
         **conv.to_dict(),
         "is_running": conv.needs_response,
-        "is_owner": is_owner,
-        "queue": page_entries(conv.pending_messages, "waiting") if is_owner else [],
-        "returned": page_entries(conv.pending_messages, "returned") if is_owner else [],
+        "is_owner": access.is_owner(conv, user_email),
+        "can_write": access.can_write(conv, user_email),
+        "queue": page_entries(conv.pending_messages, "waiting", user_email, conv.user_id),
+        "returned": page_entries(conv.pending_messages, "returned", user_email, conv.user_id),
         "links": {
             "self": f"/api/conversations/{conv_id}",
             "messages": f"/api/conversations/{conv_id}/messages",
@@ -283,12 +284,9 @@ def similar_conversations(conv_id: str, user_email: str = Depends(get_current_us
 @router.delete("/{conv_id}")
 def delete_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-
-    is_admin = access.is_admin(user_email)
-    is_owner = conv.user_id == user_email
-    if not is_admin and not is_owner:
+    if refused := refusal(conv, user_email, write=False):
+        return refused
+    if not access.is_admin(user_email) and not access.is_owner(conv, user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     if store.delete_conversation(conv_id):
@@ -327,10 +325,8 @@ def unpin_conversation(conv_id: str, user_email: str = Depends(get_current_user)
 @router.patch("/{conv_id}")
 async def update_conversation(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if refused := refusal(conv, user_email):
+        return refused
 
     data = await request.json()
     if not data:
@@ -347,10 +343,8 @@ async def update_conversation(conv_id: str, request: Request, user_email: str = 
 @router.post("/{conv_id}/generate-title")
 def generate_title(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if refused := refusal(conv, user_email):
+        return refused
 
     user_messages = []
     last_assistant_msg = None
@@ -421,14 +415,12 @@ def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user))
 async def send_message(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Send a message to start agent processing.
 
-    Only the conversation owner can send messages. Shared conversations are read-only.
+    Whoever can write in the conversation sends messages; for the others it is read-only.
     """
     conv = store.get_conversation(conv_id)
-    if not conv:
+    if not conv or not access.can_read(conv, user_email):
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-
-    # Check ownership - only owner can send messages
-    if not can_mutate_conversation(conv, user_email):
+    if not access.can_write(conv, user_email):
         return JSONResponse(
             {
                 "error": "Cette conversation appartient à un autre utilisateur. Vous pouvez la consulter mais pas y ajouter de messages."
@@ -444,7 +436,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     if data.get("queue") and conv.conv_type != "knowledge":
         # Why: le plafond est celui des messages de la page ; les mentions venues de Slack n'y comptent pas.
-        waiting = page_entries(conv.pending_messages, "waiting")
+        waiting = page_entries(conv.pending_messages, "waiting", user_email, conv.user_id)
         # Why: les messages d'un groupe, sauf le dernier, passent par le rattrapage, plafonné à 30 000 caractères ;
         # au-delà, le texte de l'utilisateur serait coupé sans qu'il le sache.
         if sum(len(e["content"]) for e in waiting) + len(content) > 20_000:
@@ -455,13 +447,13 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
                 },
                 status_code=409,
             )
-        queue = store.queue_message(conv_id, content)
+        queue = store.queue_message(conv_id, content, user_email)
         if queue is not None:
             await runner.notify(conv_id, "queue")
             return {"status": "queued", "queue": queue}
 
     is_first_message = len(conv.messages) == 0
-    user_msg = store.start_turn(conv_id, content)
+    user_msg = store.start_turn(conv_id, content, user_email)
     if user_msg is None:
         return JSONResponse(TURN_RUNNING, status_code=409)
     if conv.origin == "slack":
@@ -602,8 +594,6 @@ async def stream_conversation(
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
-    owner = can_mutate_conversation(conv, user_email)
-
     def _sse_event(msg_type: str, data: dict) -> str:
         return f"event: {msg_type}\ndata: {json.dumps(data)}\n\n"
 
@@ -632,8 +622,9 @@ async def stream_conversation(
             """La file et les messages rendus, s'ils ont changé depuis le dernier envoi : la page s'en redessine."""
             nonlocal shown_queue
             pending = await asyncio.to_thread(store.pending_messages, conv_id)
-            waiting = page_entries(pending, "waiting")
-            returned = [e for e in page_entries(pending, "returned") if e["id"] not in shown_returned]
+            waiting = page_entries(pending, "waiting", user_email, conv.user_id)
+            mine = page_entries(pending, "returned", user_email, conv.user_id)
+            returned = [e for e in mine if e["id"] not in shown_returned]
             chunks = []
             if [e["id"] for e in waiting] != shown_queue:
                 shown_queue = [e["id"] for e in waiting]
@@ -664,7 +655,7 @@ async def stream_conversation(
                     looked_at = time.monotonic()
                     # Why: un long texte se rend lentement ; le pas suit, pour que le rendu reste une part du temps.
                     pace, due = max(config.SSE_RENDER_INTERVAL, 4 * (looked_at - began)), False
-                    if owner and queue_due:
+                    if queue_due:
                         for chunk in await queue_changes():
                             yield chunk
                     queue_due = False
@@ -708,27 +699,26 @@ async def stream_conversation(
 @router.post("/{conv_id}/cancel")
 async def cancel_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
+    if not conv or not access.can_read(conv, user_email):
         return {"status": "not_running"}
-    # Why: permission before the running check, so non-owners can't probe running state.
-    if not can_mutate_conversation(conv, user_email):
+    # Why: permission before the running check, so those who cannot write can't probe running state.
+    if not access.can_write(conv, user_email):
         return JSONResponse({"error": "Permission denied"}, status_code=403)
     if not conv.needs_response:
         return {"status": "not_running"}
 
     await runner.cancel(conv_id)
-    return {"status": "cancelled", "returned": page_entries(store.pending_messages(conv_id), "returned")}
+    returned = page_entries(store.pending_messages(conv_id), "returned", user_email, conv.user_id)
+    return {"status": "cancelled", "returned": returned}
 
 
 @router.delete("/{conv_id}/queue/{entry_id}")
 async def take_queued_message(conv_id: str, entry_id: str, user_email: str = Depends(get_current_user)):
-    """Retire un message de la file et rend son texte, pour la barre de saisie."""
+    """Retire de la file un message de cette personne et rend son texte, pour la barre de saisie."""
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-    content = store.take_queued(conv_id, entry_id)
+    if refused := refusal(conv, user_email, write=False):
+        return refused
+    content = store.take_queued(conv_id, entry_id, user_email)
     if content is None:
         return JSONResponse({"error": "Ce message est déjà parti.", "code": "already_sent"}, status_code=409)
     await runner.notify(conv_id, "queue")
@@ -739,11 +729,9 @@ async def take_queued_message(conv_id: str, entry_id: str, user_email: str = Dep
 async def ack_returned_messages(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Oublie les messages rendus demandés et donne ceux qui restaient, pour la barre de saisie de cet onglet seul."""
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-    return {"returned": store.ack_returned(conv_id, (await request.json()).get("ids", []))}
+    if refused := refusal(conv, user_email, write=False):
+        return refused
+    return {"returned": store.ack_returned(conv_id, (await request.json()).get("ids", []), user_email)}
 
 
 @router.get("/{conv_id}/tags")
@@ -755,10 +743,8 @@ def get_conversation_tags(conv_id: str):
 @router.put("/{conv_id}/tags")
 async def set_conversation_tags(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if refused := refusal(conv, user_email):
+        return refused
 
     data = await request.json()
     if not data or "tags" not in data:
@@ -781,12 +767,8 @@ async def upload_file_endpoint(conv_id: str, file: UploadFile, user_email: str =
     Returns file metadata and optional text content for small text files.
     """
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
-        return JSONResponse({"error": "Conversation not found"}, status_code=404)
-
-    # Check ownership
-    if not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
+    if refused := refusal(conv, user_email):
+        return refused
 
     # Check conversation type
     if conv.conv_type == "report":
@@ -875,17 +857,16 @@ async def copy_file(conv_id: str, file_id: int, request: Request, user_email: st
     Used when the user asks the agent to modify a file.
     The original remains read-only.
     """
+    conv = store.get_conversation(conv_id, include_messages=False)
+    if refused := refusal(conv, user_email):
+        return refused
+
     uploaded_file = store.get_uploaded_file(file_id)
     if not uploaded_file:
         return JSONResponse({"error": "File not found"}, status_code=404)
 
     if uploaded_file.conversation_id != conv_id:
         return JSONResponse({"error": "File not in this conversation"}, status_code=404)
-
-    # Check ownership
-    conv = store.get_conversation(conv_id, include_messages=False)
-    if conv and not can_mutate_conversation(conv, user_email):
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
 
     body = await request.body()
     data = (await request.json()) if body else {}

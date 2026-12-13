@@ -448,7 +448,7 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
     slack_ask.begin(web, EVENT | {"ts": "1700000402.000100", "text": "de Camille, par Slack"})
-    world.store.update_conversation(conv_id, slack_locked=True)
+    world.store.update_conversation(conv_id, slack_locked=True, access="shared")
     world.store.queue_message(conv_id, "de Camille, sur le site")
     web.chat_postEphemeral.reset_mock()
     ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(2)]  # noqa: E731

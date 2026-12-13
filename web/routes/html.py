@@ -535,14 +535,14 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
         return RedirectResponse("/conversations?show=convos", status_code=302)
 
     # Check if this is a shared conversation (owned by someone else)
-    is_shared = current_conv.user_id and current_conv.user_id != user_email
+    is_shared = not access.is_owner(current_conv, user_email)
     owner_email = current_conv.user_id if is_shared else None
 
     if current_conv.title:
         current_conv.title = humanize_title(current_conv.title)
 
-    # Determine if file uploads are allowed for this conversation
-    can_upload = not is_shared and current_conv.conv_type in ("exploration", None)
+    can_write = access.can_write(current_conv, user_email)
+    can_upload = can_write and current_conv.conv_type in ("exploration", None)
 
     # Admin can relaunch shared conversations stuck on a user message
     can_relaunch = (
@@ -560,6 +560,8 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
             "section": "explorations",
             "current_conv": current_conv,
             "is_shared": is_shared,
+            "can_write": can_write,
+            "is_owner": access.is_owner(current_conv, user_email),
             "owner_email": owner_email,
             "user_email": user_email,
             "can_upload": can_upload,

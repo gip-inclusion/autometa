@@ -48,7 +48,7 @@ def test_list_conversations_only_own(client):
     [
         (ALICE, ALICE, True),
         (ALICE, BOB, False),
-        (None, BOB, True),
+        (None, BOB, False),
     ],
 )
 def test_get_conversation_shared_read_with_is_owner_flag(client, owner, viewer, is_owner):
@@ -57,7 +57,7 @@ def test_get_conversation_shared_read_with_is_owner_flag(client, owner, viewer, 
     r = client.get(f"/api/conversations/{conv.id}", headers=headers(viewer))
 
     assert r.status_code == 200
-    assert r.json()["is_owner"] is is_owner
+    assert (r.json()["is_owner"], r.json()["can_write"]) == (is_owner, is_owner)
 
 
 def test_get_conversation_not_found(client):

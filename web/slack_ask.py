@@ -17,6 +17,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 from sqlalchemy.exc import SQLAlchemyError
 
 from web import (
+    access,
     complexity,
     config,
     conversation_html,
@@ -399,7 +400,7 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                         await asyncio.to_thread(orphaned, web, *where)
                     return
                 where = (conv.slack_channel, conv.slack_message_ts) if conv.slack_message_ts else where
-                if conv.slack_locked:
+                if conv.access != access.OPEN:
                     await asyncio.to_thread(turn_away, web, conv)
                 # Why: l'état en base fait foi, pas le signal reçu : un signal peut manquer, ou dater d'un tour passé.
                 if latest != question:
@@ -493,7 +494,7 @@ def give_back(web: WebClient, conv_id: str) -> None:
     if not left:
         return
     for entry in left:
-        store.take_queued(conv_id, entry["id"], slack=True)
+        store.take_queued(conv_id, entry["id"])
     not_left(web, conv_id)
 
 
@@ -638,8 +639,8 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     users.seen(who["email"], who["real_name"], asker)
     existing = store.slack_conversation(channel, thread_ts)
     held = store.get_conversation(existing, include_messages=False) if existing else None
-    if held and held.slack_locked and who["email"] != (held.user_id or "").lower():
-        # Why: dès que sa propriétaire y a écrit depuis le site, la conversation ne prend plus que ses demandes.
+    if held and not access.can_write(held, who["email"]):
+        # Why: une mention dans le fil est une écriture ; qui ne peut plus écrire est renvoyé à la conversation.
         whisper(web, channel, asker, event.get("thread_ts"), LOCKED.format(config.BASE_URL, existing))
         return None
     kept = thread_of(web, event, existing, public(web, channel, event.get("channel_type")))
@@ -671,12 +672,12 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
             whisper(web, channel, asker, thread_ts, "Trop de demandes attendent déjà la fin de la réponse en cours.")
             return None
         queued = store.queue_message(conv_id, content, **mention)
-    if queued is None and store.start_turn(conv_id, content, identity) is None:
+    if queued is None and store.start_turn(conv_id, content, identity, from_slack=True) is None:
         # Why: un tour vient de s'ouvrir entre les deux ; la demande attend sa fin.
         queued = store.queue_message(conv_id, content, **mention)
         if queued is None:
-            # Why: la propriétaire a pu écrire depuis le site entre-temps ; le magasin refuse alors sous son verrou.
-            locked = store.get_conversation(conv_id, include_messages=False).slack_locked
+            # Why: la propriétaire a pu fermer la conversation entre-temps ; le magasin refuse alors sous son verrou.
+            locked = not access.can_write(store.get_conversation(conv_id, include_messages=False), identity)
             sorry = "Je n'ai pas pu prendre votre demande : redemandez-moi."
             whisper(web, channel, asker, thread_ts, LOCKED.format(config.BASE_URL, conv_id) if locked else sorry)
             return None

@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from slack_sdk.errors import SlackApiError
 
-from web import config, slack_ask, slack_context, slack_people
+from web import access, config, slack_ask, slack_context, slack_people
 from web.stores.records import Conversation
 
 BASE = "https://autometa.example"
@@ -73,7 +73,12 @@ class Store:
             return existing, False
         conv_id = f"conv{len(self.convs) + 1:04d}"
         self.convs[conv_id] = Conversation(
-            id=conv_id, user_id=user_id, origin="slack", slack_channel=channel, slack_thread_ts=thread_ts
+            id=conv_id,
+            user_id=user_id,
+            origin="slack",
+            slack_channel=channel,
+            slack_thread_ts=thread_ts,
+            access=access.OPEN,
         )
         self.messages[conv_id] = []
         return conv_id, True
@@ -97,24 +102,31 @@ class Store:
 
     def shut_out(self, conv_id, author):
         conv = self.convs[conv_id]
-        return bool(conv.slack_locked and author and author.lower() != (conv.user_id or "").lower())
+        return not access.can_write(conv, author or conv.user_id)
 
-    def start_turn(self, conv_id, content, author=None):
+    def take_back(self, conv_id, author, from_slack):
+        conv = self.convs[conv_id]
+        owner = access.is_owner(conv, author or conv.user_id)
+        if conv.origin == "slack" and not from_slack and not conv.slack_locked and owner:
+            self.update_conversation(conv_id, slack_locked=True, access=access.SHARED)
+
+    def start_turn(self, conv_id, content, author=None, from_slack=False):
         conv = self.convs[conv_id]
         if conv.needs_response or self.shut_out(conv_id, author):
             return None
-        locked = conv.slack_locked or (conv.origin == "slack" and author is None)
-        self.update_conversation(conv_id, needs_response=True, turn_user=author, slack_locked=locked)
+        self.take_back(conv_id, author, from_slack)
+        self.update_conversation(conv_id, needs_response=True, turn_user=author)
         return self.add_message(conv_id, "user", content)
 
-    def queue_message(self, conv_id, content, **slack):
+    def queue_message(self, conv_id, content, author=None, **slack):
         conv = self.convs[conv_id]
         waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
-        if not (conv.needs_response or (slack and waiting)) or self.shut_out(conv_id, slack.get("author")):
+        if not (conv.needs_response or (slack and waiting)) or self.shut_out(conv_id, author):
             return None
-        entry = {"id": f"e{next(self.ids)}", "content": content, "status": "waiting", **slack}
-        locked = conv.slack_locked or (conv.origin == "slack" and not slack)
-        self.update_conversation(conv_id, pending_messages=[*conv.pending_messages, entry], slack_locked=locked)
+        self.take_back(conv_id, author, bool(slack))
+        mention = {"author": author, **slack} if author else slack
+        entry = {"id": f"e{next(self.ids)}", "content": content, "status": "waiting", **mention}
+        self.update_conversation(conv_id, pending_messages=[*conv.pending_messages, entry])
         return [e for e in self.convs[conv_id].pending_messages if not e.get("slack")]
 
     def first_group(self, conv_id):
@@ -153,16 +165,14 @@ class Store:
 
     def turned_away(self, conv_id):
         conv = self.convs[conv_id]
-        if not conv.slack_locked:
-            return []
-        others = [e for e in conv.pending_messages if e.get("slack") and e.get("author") != conv.user_id]
+        others = [e for e in conv.pending_messages if e.get("slack") and self.shut_out(conv_id, e.get("author"))]
         self.update_conversation(conv_id, pending_messages=[e for e in conv.pending_messages if e not in others])
         return others
 
     def pending_messages(self, conv_id):
         return self.convs[conv_id].pending_messages
 
-    def take_queued(self, conv_id, entry_id, slack=False):
+    def take_queued(self, conv_id, entry_id, reader=None):
         kept = [e for e in self.convs[conv_id].pending_messages if e["id"] != entry_id]
         self.update_conversation(conv_id, pending_messages=kept)
 

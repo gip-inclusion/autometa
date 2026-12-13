@@ -333,6 +333,7 @@ def conv_with_report_row(row, report_id, report_title) -> Conversation:
     )
 
 
-def page_entries(pending: list[dict] | None, status: str) -> list[dict]:
-    """Les messages en attente que la page a écrits, dans cet état : ceux d'une mention Slack ne sont pas les siens."""
-    return [entry for entry in with_status(pending or [], status) if not entry.get("slack")]
+def page_entries(pending: list[dict] | None, status: str, reader: str | None, owner: str | None) -> list[dict]:
+    """Les messages en attente que `reader` a écrits sur la page, dans cet état ; sans auteur, ils sont de `owner`."""
+    written = [entry for entry in with_status(pending or [], status) if not entry.get("slack")]
+    return [entry for entry in written if (entry.get("author") or owner or "").lower() == (reader or "").lower()]

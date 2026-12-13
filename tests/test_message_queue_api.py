@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.identity import signed_in
+from web import access
 from web.database import store
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
@@ -11,7 +13,7 @@ BOB = "bob@example.com"
 
 
 def headers(email=ALICE):
-    return {"X-Forwarded-Email": email}
+    return signed_in(email)["headers"]
 
 
 @pytest.fixture
@@ -121,16 +123,33 @@ def test_acknowledged_returned_messages_are_handed_out_once_then_forgotten(clien
 @pytest.mark.parametrize(
     ("method", "path"), [("DELETE", "/queue/{entry}"), ("POST", "/queue/returned/ack")], ids=["reprendre", "acquitter"]
 )
-def test_only_the_owner_touches_the_queue(client, runner, method, path):
+def test_only_its_author_takes_a_waiting_message_back(client, runner, method, path):
     conv = running_conversation("q1")
+    store.update_conversation(conv.id, access=access.OPEN)
     store.end_turn(conv.id, flush=False)
     entry_id = store.pending_messages(conv.id)[0]["id"]
 
     url = f"/api/conversations/{conv.id}{path.format(entry=entry_id)}"
     r = client.request(method, url, headers=headers(BOB), json={"ids": [entry_id]})
 
-    assert r.status_code == 403
+    assert (r.status_code, r.json().get("returned", [])) in [(409, []), (200, [])]
+    assert "q1" not in r.text
     assert len(store.pending_messages(conv.id)) == 1
+
+
+def test_a_message_queued_by_someone_else_is_theirs_alone_to_see(client, runner):
+    conv = running_conversation("d'Alice")
+    store.update_conversation(conv.id, access=access.OPEN)
+
+    queued = client.post(
+        f"/api/conversations/{conv.id}/messages", headers=headers(BOB), json={"content": "de Bob", "queue": True}
+    )
+
+    assert [e["content"] for e in queued.json()["queue"]] == ["de Bob"]
+    seen = {who: client.get(f"/api/conversations/{conv.id}", headers=headers(who)).json() for who in (ALICE, BOB)}
+    assert [e["content"] for e in seen[ALICE]["queue"]] == ["d'Alice"]
+    assert [e["content"] for e in seen[BOB]["queue"]] == ["de Bob"]
+    assert (seen[ALICE]["can_write"], seen[BOB]["can_write"], seen[BOB]["is_owner"]) == (True, True, False)
 
 
 @pytest.mark.parametrize(("email", "visible"), [(ALICE, True), (BOB, False)], ids=["propriétaire", "lecteur"])
@@ -158,7 +177,7 @@ def test_stop_hands_the_waiting_messages_back(client):
 def slack_conversation(running: bool = True):
     conv_id, _ = store.slack_thread_conversation("C0API", f"{id(object())}.000100", ALICE)
     if running:
-        store.start_turn(conv_id, "q0", ALICE)
+        store.start_turn(conv_id, "q0", ALICE, from_slack=True)
     return conv_id
 
 
@@ -168,7 +187,8 @@ def test_writing_from_the_site_in_a_conversation_from_slack_locks_it_once_the_me
     first = client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": "du site"})
 
     assert first.status_code == 200
-    assert store.get_conversation(conv_id).slack_locked is True
+    taken = store.get_conversation(conv_id)
+    assert (taken.slack_locked, taken.access) == (True, access.SHARED)
     runner.notify.assert_awaited_once_with(conv_id, "queue")
 
 
