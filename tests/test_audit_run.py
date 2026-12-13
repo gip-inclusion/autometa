@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import subprocess
 from datetime import timedelta
@@ -5,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from web import audit_run
+from web import audit, audit_run
 from web.audit_run import Policy
 from web.db import get_db
 from web.helpers import utcnow
@@ -150,6 +151,16 @@ def test_a_night_audits_the_new_messages_and_moves_the_watermark(mocker):
     assert audit_run.nightly(POLICY) is None
 
 
+def test_a_run_keeps_the_rules_it_ran_with(mocker):
+    start_after()
+    make_conversation("aaa")
+    Models(mocker)
+
+    run = audit_run.nightly(POLICY)
+
+    assert (run.stats["policy"], run.stats["criteria"]) == (dataclasses.asdict(POLICY), ["A2", "B6", "G28"])
+
+
 def test_the_alert_channel_gets_counts_and_a_link_but_nothing_of_the_findings(mocker):
     start_after()
     _, answer = make_conversation("aaa")
@@ -161,6 +172,20 @@ def test_the_alert_channel_gets_counts_and_a_link_but_nothing_of_the_findings(mo
     assert f"run {run.id} : 1 conversations, 1 GRAVE." in message
     assert message.endswith(f"/audit/findings?run={run.id}")
     assert "Chiffre faux" not in message
+
+
+def test_an_auditor_gets_the_rules_shared_with_the_local_audit_inside_its_own_instructions(mocker):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    asked = mocker.spy(models, "ask")
+    mocker.patch("web.audit_run.ask", models.ask)
+
+    audit_run.nightly(POLICY)
+
+    prompt = asked.call_args.args[0]
+    assert prompt.index("## Matériau") < prompt.index("## Barème de sévérité") < prompt.index("## Problèmes connus")
+    assert "{rules}" not in prompt
 
 
 def test_a_refuted_finding_is_not_recorded(mocker):
@@ -249,6 +274,19 @@ def test_a_finding_already_recorded_by_an_earlier_run_is_not_recorded_twice(mock
     assert findings() == [("aaa", "MINEUR", "unverified", "to_triage")]
 
 
+def test_a_finding_recorded_twice_by_the_same_run_is_stored_once():
+    start_after()
+    _, answer = make_conversation("aaa")
+    run = audit_run.open_run(audit_run.database_rows, POLICY, None, None)
+    found = audit.Finding(**finding("aaa", answer, severity="MINEUR"))
+
+    first = audit_run.record(run, [found, found], {}, {})
+    again = audit_run.record(run, [found], {}, {})
+
+    assert (first, again) == ({"recorded": 1, "duplicate": 1, "attached": 0}, {"duplicate": 1})
+    assert findings() == [("aaa", "MINEUR", "unverified", "to_triage")]
+
+
 def test_a_turn_still_being_answered_waits_for_the_next_night(mocker):
     start_after()
     make_conversation("done")
@@ -306,6 +344,112 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
         ("hard", "GRAVE", "confirmed", "to_triage"),
     ]
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
+
+
+def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
+    start_after()
+    make_conversation("fine")
+    _, hard = make_conversation("hard")
+    models = Models(mocker, found=[finding("hard", hard)], failing={"hard"})
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1, nights_per_batch=2)
+    first = audit_run.nightly(policy)
+    _, later = make_conversation("later")
+
+    second = audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.get(AuditRun, first.id)
+        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
+    assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
+    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
+
+
+def resumed_lines(posted) -> list[str]:
+    return [call.args[0] for call in posted.call_args_list if "est repris" in call.args[0]]
+
+
+@pytest.mark.parametrize(("status", "said"), [("running", True), ("incomplete", False)])
+def test_a_night_says_it_takes_up_a_run_only_when_the_night_before_was_killed(mocker, status, said):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    with get_db() as session:
+        run = AuditRun(kind="daily", status=status, after_message_id=0, last_message_id=2)
+        session.add(run)
+        session.flush()
+        run_id = run.id
+    mocker.patch("web.audit_run.write_material", side_effect=KeyError("aaa"))
+
+    with pytest.raises(KeyError):
+        audit_run.nightly(POLICY)
+
+    lines = resumed_lines(models.posted)
+    assert lines == (
+        [f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run_id}, il est repris."]
+        if said
+        else []
+    )
+    with get_db() as session:
+        stored = session.get(AuditRun, run_id)
+        assert (stored.status, stored.stats["resumes"]) == ("running", 1)
+
+
+def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudited_and_the_next_window_opens(mocker):
+    start_after()
+    make_conversation("aaa")
+    _, last = make_conversation("bbb")
+    models = Models(mocker)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, silent_run_minutes=0)
+    for step in ("plan_batches", "process"):
+        killed = mocker.patch(f"web.audit_run.{step}", side_effect=SystemExit)
+        with pytest.raises(SystemExit):
+            audit_run.nightly(policy)
+        mocker.stop(killed)
+    _, later = make_conversation("later")
+
+    run = audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.scalar(select(AuditRun).where(AuditRun.last_message_id == last))
+        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["aaa", "bbb"])
+    assert (run.status, run.after_message_id, run.last_message_id) == ("closed", last, later)
+    assert len(resumed_lines(models.posted)) == 2
+    assert "2 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
+
+
+def test_a_run_killed_before_planning_its_batches_is_closed_as_not_audited(mocker):
+    first, _ = make_conversation("aaa")
+    _, last = make_conversation("bbb")
+    start_after(first - 1)
+    models = Models(mocker)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, silent_run_minutes=0)
+    killed = mocker.patch("web.audit_run.plan_batches", side_effect=SystemExit)
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            audit_run.nightly(policy)
+    mocker.stop(killed)
+
+    audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.scalar(select(AuditRun).where(AuditRun.last_message_id == last))
+        assert (given_up.status, given_up.audited) == ("closed", False)
+        assert models.posted.call_args.args[0] == (
+            f":warning: Audit des conversations, run {given_up.id} : messages {first} à {last} non audités."
+        )
+
+
+def test_a_night_after_a_run_that_finished_says_nothing_at_the_start(mocker):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    audit_run.nightly(POLICY)
+    make_conversation("bbb")
+
+    audit_run.nightly(POLICY)
+
+    assert resumed_lines(models.posted) == []
+    assert models.posted.call_count == 2
 
 
 def test_a_run_another_process_is_working_on_is_left_alone(mocker):
@@ -367,6 +511,10 @@ def test_a_model_only_reads_and_inherits_no_secret_but_its_own_token(mocker, tmp
     command, options = run.call_args.args[0], run.call_args.kwargs
     assert command[command.index("--tools") + 1] == "Read,Grep,Glob"
     assert "--strict-mcp-config" in command
+    assert (command[command.index("--setting-sources") + 1], command[command.index("--permission-mode") + 1]) == (
+        "",
+        "dontAsk",
+    )
     assert set(options["env"]) == {"PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN"}
     assert (options["cwd"], options["env"]["HOME"], options["timeout"]) == (work, str(tmp_path / "home"), 300)
 
@@ -382,28 +530,31 @@ def test_a_model_call_that_fails_or_answers_out_of_shape_is_an_error(mocker, tmp
         audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
 
-@pytest.mark.parametrize(("audits", "started"), [(True, [("python -m web.audit_weekly", "L")]), (False, [])])
-def test_the_audit_is_launched_in_its_own_container_only_where_conversations_are_audited(mocker, audits, started):
-    mocker.patch("web.audit_run.config.ENV", mocker.Mock(audits_conversations=audits))
-    start = mocker.patch("web.audit_run.scalingo.start_one_off")
-
-    audit_run.launch()
-
-    assert [(call.args[0], call.kwargs["size"]) for call in start.call_args_list] == started
-
-
-def test_a_new_finding_in_a_resolved_issue_reopens_it(mocker):
+def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(mocker):
     start_after()
     _, answer = make_conversation("aaa")
     with get_db() as session:
-        session.add(AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="resolved"))
+        issue = AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="resolved")
+        session.add(issue)
+        session.flush()
+        earlier = finding("old", 0, severity="MINEUR")
+        session.add(
+            AuditFinding(
+                **earlier,
+                run_id=session.scalar(select(AuditRun.id)),
+                verification="unverified",
+                origin="audit",
+                status="resolved",
+                issue_id=issue.id,
+            )
+        )
     Models(mocker, found=[finding("aaa", answer, severity="MINEUR", issue="S3")])
 
     audit_run.nightly(POLICY)
 
     with get_db() as session:
         assert session.scalar(select(AuditIssue.status)) == "to_triage"
-        assert session.scalar(select(AuditFinding.status)) == "to_triage"
+        assert session.scalars(select(AuditFinding.status)).all() == ["to_triage", "to_triage"]
 
 
 @pytest.mark.parametrize(

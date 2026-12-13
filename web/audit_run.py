@@ -1,6 +1,5 @@
 """The nightly audit of conversations: the messages since the last run are read by models, and what holds is recorded."""
 
-import argparse
 import collections
 import json
 import logging
@@ -12,7 +11,7 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -20,8 +19,8 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select, text, update
 
 from lib import prompts
-from web import alerts, audit, config, scalingo
-from web.audit_import import VERIFICATION
+from web import alerts, audit, config
+from web.audit import VERIFICATION
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditObservation, AuditRun
@@ -53,6 +52,10 @@ class Policy:
     batches_per_night: int = 8
     auditors_at_once: int = 2
     attempts_per_batch: int = 2
+    # Why: a conversation that always defeats the auditor must not stop the audit; it is named as unaudited instead.
+    nights_per_batch: int = 2
+    # Why: a run killed from outside writes nothing about its batches; it is given up after as many nights.
+    nights_per_run: int = 2
     auditor_minutes: int = 40
     verifier_minutes: int = 20
     # Why: inserts commit out of order; a few minutes let the ones in progress land below the watermark.
@@ -236,6 +239,11 @@ def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: i
             "--tools",
             "Read,Grep,Glob",
             "--strict-mcp-config",
+            # Why: reads outside `work` must stay refused whatever settings file or CLI default comes along.
+            "--setting-sources",
+            "",
+            "--permission-mode",
+            "dontAsk",
             "--output-format",
             "json",
             "--json-schema",
@@ -267,7 +275,8 @@ def audited(batch: dict, index: list[dict], work: Path, policy: Policy) -> audit
     members = [item for item in index if item["id"] in batch["conversations"]]
     (work / "lots" / batch["id"]).mkdir(parents=True, exist_ok=True)
     file = audit.write_batches(members, 1, work / "lots" / batch["id"])[0]["file"]
-    prompt = f"{prompts.text('audit_auditor')}\n\nTon lot : `{Path(file).relative_to(work)}`."
+    instructions = prompts.prompt("audit_auditor_run", rules=prompts.text("audit_auditor"))
+    prompt = f"{instructions}\n\nTon lot : `{Path(file).relative_to(work)}`."
     return ask(prompt, policy.auditor_model, audit.AuditOutput, work, policy.auditor_minutes)
 
 
@@ -300,10 +309,7 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
         known = {
             f"{f.conversation_id}:{f.message_id}:{f.criterion}": f
             for f in session.scalars(
-                select(AuditFinding).where(
-                    AuditFinding.conversation_id.in_({f.conversation_id for f in findings}),
-                    AuditFinding.run_id != run.id,
-                )
+                select(AuditFinding).where(AuditFinding.conversation_id.in_({f.conversation_id for f in findings}))
             )
         }
         for finding in map(audit.masked, findings):
@@ -315,26 +321,25 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
                 counts["rejected"] += 1
                 continue
             issue_id, issue_status = issues.get(finding.issue, (None, None))
-            session.add(
-                AuditFinding(
-                    run_id=run.id,
-                    conversation_id=finding.conversation_id,
-                    message_id=finding.message_id,
-                    message_at=dates.get(finding.message_id),
-                    author_email=authors.get(finding.conversation_id),
-                    criterion=finding.criterion,
-                    cause=finding.cause,
-                    severity=finding.severity,
-                    verification=VERIFICATION[finding.verification],
-                    description=finding.description,
-                    evidence=finding.evidence,
-                    action=finding.action,
-                    correction=finding.correction,
-                    origin=origin,
-                    status=status_in(issue_status, finding.severity),
-                    issue_id=issue_id,
-                )
+            known[finding.key] = AuditFinding(
+                run_id=run.id,
+                conversation_id=finding.conversation_id,
+                message_id=finding.message_id,
+                message_at=dates.get(finding.message_id),
+                author_email=authors.get(finding.conversation_id),
+                criterion=finding.criterion,
+                cause=finding.cause,
+                severity=finding.severity,
+                verification=VERIFICATION[finding.verification],
+                description=finding.description,
+                evidence=finding.evidence,
+                action=finding.action,
+                correction=finding.correction,
+                origin=origin,
+                status=status_in(issue_status, finding.severity),
+                issue_id=issue_id,
             )
+            session.add(known[finding.key])
             counts["recorded"] += 1
             counts["attached"] += issue_id is not None
             attached |= {issue_id} if issue_id else set()
@@ -367,12 +372,14 @@ def status_in(issue_status: str | None, severity: str) -> str:
 
 
 def reopen(session, issue_ids: set[int]) -> None:
-    """A resolved issue that gets a new finding is back to triage: that is a regression."""
-    session.execute(
+    """A resolved issue that gets a new finding is back to triage with all its findings: that is a regression."""
+    reopened = session.scalars(
         update(AuditIssue)
         .where(AuditIssue.id.in_(issue_ids), AuditIssue.status == "resolved")
         .values(status="to_triage")
-    )
+        .returning(AuditIssue.id)
+    ).all()
+    session.execute(update(AuditFinding).where(AuditFinding.issue_id.in_(reopened)).values(status="to_triage"))
 
 
 def settle_batch(run_id: int, batch_id: str, **changes) -> None:
@@ -384,7 +391,7 @@ def settle_batch(run_id: int, batch_id: str, **changes) -> None:
 
 
 def process(run: AuditRun, batch: dict, index: list[dict], authors: dict, dates: dict, work: Path, policy: Policy):
-    """One batch from audit to record; a batch that keeps failing is left for the next night."""
+    """One batch from audit to record; a batch that keeps failing waits for the next night, then is given up."""
     for attempt in range(1, policy.attempts_per_batch + 1):
         try:
             output = audited(batch, index, work, policy)
@@ -398,13 +405,20 @@ def process(run: AuditRun, batch: dict, index: list[dict], authors: dict, dates:
             session.add_all(AuditObservation(run_id=run.id, **audit.masked(o).model_dump()) for o in output.off_grid)
         settle_batch(run.id, batch["id"], status="done", refuted=len(refuted), unverified=len(unverified), **counts)
         return
+    if batch["attempts"] + policy.attempts_per_batch >= policy.attempts_per_batch * policy.nights_per_batch:
+        settle_batch(run.id, batch["id"], status="abandoned")
+
+
+def left(run: AuditRun) -> list[dict]:
+    """The batches still to audit: neither done nor given up."""
+    return [b for b in run.batches if b["status"] not in ("done", "abandoned")]
 
 
 def close(run_id: int) -> AuditRun:
-    """A run with every batch done is closed and moves the watermark; otherwise it waits for the next night."""
+    """A run whose batches are all done or given up is closed and moves the watermark; otherwise it waits."""
     with get_db() as session:
         run = session.get(AuditRun, run_id)
-        failed = [b["id"] for b in run.batches if b["status"] != "done"]
+        failed = [b["id"] for b in left(run)]
         severities = dict(
             session.execute(
                 select(AuditFinding.severity, func.count())
@@ -416,6 +430,9 @@ def close(run_id: int) -> AuditRun:
             **run.stats,
             "severities": severities,
             "failed_batches": failed,
+            "unaudited_conversations": [
+                c for b in run.batches if b["status"] == "abandoned" for c in b["conversations"]
+            ],
             **{key: sum(b.get(key, 0) for b in run.batches) for key in ("attached", "refuted", "unverified")},
         }
         run.status = "incomplete" if failed else "closed"
@@ -426,8 +443,39 @@ def close(run_id: int) -> AuditRun:
         return run
 
 
+def resume(run: AuditRun, policy: Policy) -> AuditRun:
+    """Takes a run up again, saying so when the night before was killed; past the nights allowed, its batches left are given up."""
+    # Why: a run left incomplete already said which batch failed; only a killed night has said nothing.
+    if run.status == "running":
+        alerts.notify_alert_channel(
+            f":warning: Audit des conversations : la nuit précédente n'a pas terminé le run {run.id}, il est repris."
+        )
+    with get_db() as session:
+        stored = session.get(AuditRun, run.id, with_for_update=True)
+        # Why: if this night is killed in turn, the next one must find the run still running.
+        stored.status = "running"
+        stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
+        if stored.stats["resumes"] < policy.nights_per_run:
+            session.flush()
+            session.expunge(stored)
+            return stored
+        # Why: a run killed before planning its batches names no conversation; its whole window goes unaudited.
+        stored.audited = bool(stored.batches)
+        given_up = left(stored)
+        stored.batches = [{**b, "status": "abandoned"} if b in given_up else b for b in stored.batches]
+    run = close(run.id)
+    announce(run)
+    return run
+
+
 def announce(run: AuditRun) -> None:
     """One message of counts in the alert channel, with the link to the page; no finding content."""
+    if not run.audited:
+        alerts.notify_alert_channel(
+            f":warning: Audit des conversations, run {run.id} : "
+            f"messages {run.after_message_id + 1} à {run.last_message_id} non audités."
+        )
+        return
     stats = run.stats
     counts = ", ".join(f"{stats['severities'][s]} {s}" for s in audit.SEVERITIES if stats["severities"].get(s))
     lines = [
@@ -439,6 +487,11 @@ def announce(run: AuditRun) -> None:
     lines += (
         [f":warning: {len(stats['failed_batches'])} lot(s) en échec, repris la nuit prochaine."]
         if stats["failed_batches"]
+        else []
+    )
+    lines += (
+        [f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s), non auditée(s)."]
+        if stats["unaudited_conversations"]
         else []
     )
     alerts.notify_alert_channel(" ".join(lines) + f" {config.PROD_URL}/audit/findings?run={run.id}")
@@ -457,12 +510,24 @@ def workspace(name: str):
 
 
 def nightly(policy: Policy = Policy(), after: int | None = None, last: int | None = None) -> AuditRun | None:
-    """Finishes the run a previous night left, or audits the messages since the watermark."""
+    """Finishes the run a previous night left, then audits the messages since the watermark."""
     read = reader(policy)
-    run = unfinished_run(policy) or open_run(read, policy, after, last)
+    resumed = unfinished_run(policy)
+    if resumed is not None:
+        resumed = resume(resumed, policy)
+        if resumed.status != "closed":
+            resumed = audit_window(read, resumed, policy)
+        if resumed.status != "closed":
+            return resumed
+    run = open_run(read, policy, after, last)
     if run is None:
         logger.info("audit: nothing new since the last run")
-        return None
+        return resumed
+    return audit_window(read, run, policy)
+
+
+def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
+    """Audits the batches of one run still to do, closes it if it can and says so in the channel."""
     with workspace(str(run.id)) as work:
         index, authors, dates = write_material(read, run, work, policy)
         if not run.batches:
@@ -471,38 +536,16 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
             with get_db() as session:
                 stored = session.get(AuditRun, run.id)
                 stored.batches, stored.status = batches, "running"
-                stored.stats = {"conversations": len(index), "messages": len(dates)}
+                stored.stats = {
+                    **stored.stats,
+                    "conversations": len(index),
+                    "messages": len(dates),
+                    "policy": asdict(policy),
+                    "criteria": sorted(c.code for c in active_criteria(session)),
+                }
             run.batches = batches
-        pending = [b for b in run.batches if b["status"] != "done"]
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
-            list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), pending))
+            list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), left(run)))
     run = close(run.id)
     announce(run)
     return run
-
-
-def launch() -> None:
-    """Starts the night's audit in a container of its own, where conversations are audited at all."""
-    if config.ENV.audits_conversations:
-        # Why: several auditors at once, each a model process, do not fit the default container.
-        scalingo.start_one_off("python -m web.audit_weekly", size="L")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("database", "metabase"), default="database")
-    parser.add_argument("--after", type=int, help="le message après lequel commencer, quand aucun run n'existe")
-    parser.add_argument("--last", type=int, help="le dernier message de la fenêtre")
-    parser.add_argument("--unaudited", action="store_true", help="clore la fenêtre sans l'auditer")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    policy = Policy(source=args.source)
-    if args.unaudited:
-        run = open_run(reader(policy), policy, args.after, args.last, audited=False)
-    else:
-        run = nightly(policy, args.after, args.last)
-    logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no run")
-
-
-if __name__ == "__main__":
-    main()

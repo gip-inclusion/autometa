@@ -330,27 +330,6 @@ def test_a_second_look_that_fails_does_not_stop_the_week(mocker):
     assert (run.status, run.stats["second_look"]) == ("closed", {"failed": True})
 
 
-@pytest.mark.parametrize(
-    ("arguments", "weekday", "ran"),
-    [
-        ([], 0, ["nightly", "weekly"]),
-        ([], 3, ["nightly"]),
-        (["--weekly"], 3, ["nightly", "weekly"]),
-        (["--only-weekly"], 3, ["weekly"]),
-    ],
-)
-def test_the_night_runs_the_nightly_audit_and_on_mondays_the_weekly_pass(mocker, arguments, weekday, ran):
-    done = []
-    mocker.patch("sys.argv", ["audit_weekly", *arguments])
-    mocker.patch("web.audit_weekly.audit_run.nightly", side_effect=lambda policy: done.append("nightly"))
-    mocker.patch("web.audit_weekly.weekly", side_effect=lambda policy: done.append("weekly"))
-    mocker.patch("web.audit_weekly.utcnow", return_value=mocker.Mock(weekday=lambda: weekday))
-
-    audit_weekly.main()
-
-    assert done == ran
-
-
 def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_found(client, mocker):
     mocker.patch("web.routes.audit.ADMIN_USERS", ["admin@example.org"])
     stats = {
@@ -429,7 +408,7 @@ def criteria_models(mocker, candidates: list[dict], refuted_by=()):
 def proposed() -> list[tuple]:
     with get_db() as session:
         rows = session.scalars(select(AuditCriterion).where(AuditCriterion.status == "proposed"))
-        return [(c.code, c.family, c.definition, c.detection, c.pattern) for c in rows]
+        return [(c.code, c.family, c.definition, c.detection, c.pattern, c.personal_data) for c in rows]
 
 
 def candidate(observations: list[int], **changes) -> dict:
@@ -450,7 +429,7 @@ def test_a_defect_seen_in_two_conversations_that_survives_both_refuters_is_propo
     counts = audit_weekly.propose_criteria(policy)
 
     assert counts == {"observations": 2, "candidates": 1, "proposed": 1}
-    assert proposed() == [("G48", "G. Sécurité", "Message intermédiaire en anglais", "lecture", None)]
+    assert proposed() == [("G48", "G. Sécurité", "Message intermédiaire en anglais", "lecture", None, True)]
     assert asked == [
         ("Candidates", policy.grouper_model),
         ("Refutations", policy.verifier_model),
@@ -482,5 +461,5 @@ def test_a_pattern_a_model_wrote_is_kept_only_if_it_is_one(mocker, pattern, kept
 
     audit_weekly.propose_criteria()
 
-    ((_, _, _, detection, stored),) = proposed()
+    ((_, _, _, detection, stored, _),) = proposed()
     assert (detection, stored) == (("regex", pattern) if kept else ("lecture", None))

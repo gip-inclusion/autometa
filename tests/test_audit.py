@@ -79,7 +79,7 @@ def fake_prod(mocker, messages, forks=None, titles=None):
     return mocker.patch.object(audit, "prod_rows", side_effect=rows)
 
 
-def criterion(code, pattern=None, on=("tool_use",), status="actif"):
+def criterion(code, pattern=None, on=("tool_use",), status="actif", personal_data=False):
     return audit.Criterion(
         code=code,
         family="test",
@@ -88,6 +88,7 @@ def criterion(code, pattern=None, on=("tool_use",), status="actif"):
         on=list(on),
         pattern=pattern,
         status=status,
+        personal_data=personal_data,
     )
 
 
@@ -860,9 +861,9 @@ def test_free_text_quoting_a_secret_url_is_masked_and_stays_readable(mocker):
 
 
 def test_the_report_names_personal_data_problems_without_quoting_them(mocker, audit_dir):
-    (audit_dir / "grille.json").write_text(json.dumps([criterion("G35").model_dump()]))
+    (audit_dir / "grille.json").write_text(json.dumps([criterion("G48", personal_data=True).model_dump()]))
     leaky = finding(
-        2, criterion="G35", severity="CRITIQUE", description="Nom Prénom né le 01/01/1990", action="Prévenir Nom Prénom"
+        2, criterion="G48", severity="CRITIQUE", description="Nom Prénom né le 01/01/1990", action="Prévenir Nom Prénom"
     )
     run = recorded_run(mocker, finding(1), leaky)
 
@@ -871,7 +872,17 @@ def test_the_report_names_personal_data_problems_without_quoting_them(mocker, au
     assert "Le taux annoncé est 42 %" in text
     assert "01/01/1990" not in text
     assert "Prévenir Nom Prénom" not in text
-    assert "### CRITIQUE G35 — G35" in text
+    assert "### CRITIQUE G48 — G48" in text
+
+
+def test_saving_the_shared_grid_unchanged_keeps_no_local_copy(audit_dir):
+    entry = criterion("A2").model_dump()
+    del entry["personal_data"]
+    (audit_dir / "grille.json").write_text(json.dumps([entry]))
+
+    audit.save_criteria(audit.load_criteria())
+
+    assert json.loads((audit_dir / "criteria.json").read_text()) == []
 
 
 def test_the_weekly_report_lists_issues_and_lesson_diffs(mocker):

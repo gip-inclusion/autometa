@@ -179,6 +179,23 @@ def test_the_criterion_definition_explains_the_code(get):
     assert '<span class="audit-item-what">Donnée mal reportée</span>' in get("/audit/findings?days=0").text
 
 
+@pytest.mark.parametrize(
+    ("flag", "said"),
+    [
+        ("personal_data", "données personnelles : ni prévenu"),
+        ("about_content", "contenu : un incident dit la réponse fausse"),
+    ],
+)
+def test_the_criteria_tab_shows_the_flags_of_each_criterion(get, flag, said):
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(code=code, family="G", definition=code, detection="lecture", status="active", **{flag: on})
+            for code, on in {"G35": True, "G36": False}.items()
+        )
+
+    assert get("/audit/criteria").text.count(said) == 1
+
+
 def test_issues_group_the_counts_of_their_findings_by_severity(get):
     make_run()
     issue_id = make_issue()
@@ -206,6 +223,32 @@ def test_runs_show_their_window_and_say_when_it_was_not_audited(get):
     assert ">1 grave</span>" in html
     assert html.count("non audité") == 1
     assert html.count("aucun incident") == 1
+
+
+def test_a_run_names_the_conversations_it_left_unaudited_and_how_often_it_was_taken_up(get):
+    with get_db() as session:
+        session.add(
+            AuditRun(
+                id=1,
+                kind="daily",
+                status="closed",
+                after_message_id=100,
+                last_message_id=199,
+                batches=[
+                    {"id": "b1", "status": "done", "conversations": ["aaa11111"]},
+                    {"id": "b2", "status": "abandoned", "conversations": ["bbb22222", "ccc33333"]},
+                ],
+                stats={"resumes": 2, "unaudited_conversations": ["bbb22222", "ccc33333"]},
+            )
+        )
+
+    html = get("/audit/runs").text
+
+    assert "repris 2 fois" in html
+    assert "1 lot abandonné" in html
+    assert "2 conversations non auditées" in html
+    assert all(f'<a href="/c/{c}">{c}</a>' in html for c in ("bbb22222", "ccc33333"))
+    assert 'href="/c/aaa11111"' not in html
 
 
 def test_issues_are_ranked_like_a_medal_table(get):

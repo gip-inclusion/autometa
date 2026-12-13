@@ -7,13 +7,12 @@ from pathlib import Path
 
 from sqlalchemy import func, select, update
 
-from web.audit import Criterion, Finding, Issue, Run, read_json
+from web.audit import VERIFICATION, Criterion, Finding, Issue, Run, read_json
 from web.db import get_db
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
 
 logger = logging.getLogger(__name__)
 
-VERIFICATION = {"confirmé": "confirmed", "partiel": "partial", "non vérifié": "unverified"}
 CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
 
 
@@ -21,9 +20,17 @@ def moment(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def flagged(session, entries: list[dict], flag: str) -> set[str]:
+    """The criteria that carry the flag in a file or already in the table: an import never takes a flag off."""
+    stored = session.scalars(select(AuditCriterion.code).where(getattr(AuditCriterion, flag)))
+    return {c["code"] for c in entries if c.get(flag)} | set(stored)
+
+
 def import_criteria(session, folder: Path) -> int:
     """The shared grid, then the local criteria that amend it."""
-    criteria = {c["code"]: c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])}
+    entries = [c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])]
+    personal, about = flagged(session, entries, "personal_data"), flagged(session, entries, "about_content")
+    criteria = {c["code"]: c for c in entries}
     for criterion in map(Criterion.model_validate, criteria.values()):
         session.merge(
             AuditCriterion(
@@ -34,6 +41,8 @@ def import_criteria(session, folder: Path) -> int:
                 message_types=criterion.on,
                 pattern=criterion.pattern,
                 status=CRITERION_STATUS[criterion.status],
+                personal_data=criterion.code in personal,
+                about_content=criterion.code in about,
                 added_at=criterion.added_at,
                 added_by=criterion.added_by,
             )

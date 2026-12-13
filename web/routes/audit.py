@@ -2,20 +2,20 @@
 
 from collections import Counter
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from pydantic import StringConstraints
 from sqlalchemy import Text, case, cast, func, select
 
 from web import audit_notify, audit_ticket, audit_triage
 from web.config import ADMIN_USERS
 from web.db import get_db
-from web.deps import get_current_user, templates
+from web.deps import get_current_user, same_origin, templates
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, AuditSend, Conversation
 
-from .agents import same_origin
 from .html import get_sidebar_data
 
 SEVERITIES = ("CRITIQUE", "GRAVE", "MOYEN", "MINEUR")
@@ -114,6 +114,7 @@ def findings_page(
     rank = case({name: position for position, name in enumerate(SEVERITIES)}, value=AuditFinding.severity)
     with get_db() as session:
         definitions = dict(session.execute(select(AuditCriterion.code, AuditCriterion.definition)).all())
+        personal = audit_notify.personal_data(session)
         rows = session.execute(
             joined(select(AuditFinding, AuditIssue.code, AuditIssue.title, Conversation.title, AuditSend))
             .outerjoin(Conversation, Conversation.id == AuditFinding.conversation_id)
@@ -153,7 +154,7 @@ def findings_page(
                     "issue": code,
                     "issue_title": issue_title,
                     "title": title,
-                    "correctable": audit_notify.correctable(f),
+                    "correctable": audit_notify.correctable(f, personal),
                     "told": columns(sent) if sent else None,
                 }
                 for f, code, issue_title, title, sent in rows
@@ -343,10 +344,12 @@ def draft_notice(conversation_id: str, user_email: str = Depends(get_current_use
 @router.post("/api/audit/conversations/{conversation_id}/notice", dependencies=[Depends(same_origin)])
 def send_notice(
     conversation_id: str,
-    text: str = Body(embed=True, min_length=1, max_length=6000),
+    kind: Literal["dm", "thread", "stamp"] = Body(),
+    text: str = Body(min_length=1, max_length=6000),
+    corrections: dict[int, Annotated[str, StringConstraints(min_length=1, max_length=2000)]] = Body(),
     user_email: str = Depends(get_current_user),
 ):
-    return audit_notify.send(conversation_id, text, user_email)
+    return audit_notify.send(conversation_id, kind, text, corrections, user_email)
 
 
 def page(request: Request, user_email: str, context: dict):

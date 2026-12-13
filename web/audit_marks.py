@@ -6,13 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 
 from web.db import get_db
-from web.models import AuditFinding, AuditRun
-
-# Why: only these criteria say the content of an answer is wrong or unreliable; a finding about a secret, a slow
-# query or a rule broken says nothing of whether a figure found in history can be trusted.
-ABOUT_CONTENT = frozenset({
-    "A1", "A2", "A4", "D16", "D18", "D19", "F25", "F26", "F27", "G29", "G30", "G31", "G32", "G34",
-})  # fmt: skip
+from web.models import AuditCriterion, AuditFinding, AuditRun, Message
 
 
 @dataclass(frozen=True)
@@ -29,29 +23,41 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
     wanted = set(message_ids)
     with get_db() as session:
         windows = session.execute(
-            select(AuditRun.after_message_id, AuditRun.last_message_id).where(
+            select(AuditRun.after_message_id, AuditRun.last_message_id, AuditRun.stats).where(
                 AuditRun.kind == "daily", AuditRun.status == "closed", AuditRun.audited
             )
         ).all()
+        conversation_of = dict(
+            session.execute(select(Message.id, Message.conversation_id).where(Message.id.in_(wanted))).all()
+        )
         findings = session.execute(
-            select(AuditFinding.message_id, AuditFinding.verification, AuditFinding.correction)
+            select(
+                AuditFinding.message_id,
+                AuditFinding.verification,
+                AuditFinding.told_correction,
+                AuditFinding.correction,
+            )
             .where(
                 AuditFinding.message_id.in_(wanted),
-                AuditFinding.criterion.in_(ABOUT_CONTENT),
+                AuditFinding.criterion.in_(select(AuditCriterion.code).where(AuditCriterion.about_content)),
                 AuditFinding.status != "ignored",
             )
             .order_by(AuditFinding.id)
         ).all()
     found = {}
-    for message_id, verification, correction in findings:
+    for message_id, verification, told, correction in findings:
         checked, corrections = found.get(message_id, (False, ()))
         # Why: an unchecked finding is noisy; it warns, but only a checked one carries a correction worth repeating.
         if verification != "unverified":
-            checked, corrections = True, (*corrections, *([correction] if correction else []))
+            checked, corrections = True, (*corrections, *filter(None, [told or correction]))
         found[message_id] = (checked, corrections)
     return {
         message_id: Mark(
-            audited=any(after < message_id <= last for after, last in windows),
+            audited=any(
+                after < message_id <= last
+                and conversation_of.get(message_id) not in stats.get("unaudited_conversations", [])
+                for after, last, stats in windows
+            ),
             level=None if message_id not in found else "invalidated" if found[message_id][0] else "flagged",
             corrections=found.get(message_id, (False, ()))[1],
         )

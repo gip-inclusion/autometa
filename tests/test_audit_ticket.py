@@ -48,8 +48,19 @@ def make_issue(findings=({},)) -> None:
     with get_db() as session:
         session.add(AuditRun(id=1, kind="daily", status="closed", after_message_id=0, last_message_id=999))
         session.add_all(
-            AuditCriterion(code=code, family="A", definition=definition, detection="lecture", status="active")
-            for code, definition in {"A2": "Donnée mal reportée", "G35": "Données personnelles de tiers"}.items()
+            AuditCriterion(
+                code=code,
+                family="A",
+                definition=definition,
+                detection="lecture",
+                status="active",
+                personal_data=code != "A2",
+            )
+            for code, definition in {
+                "A2": "Donnée mal reportée",
+                "G35": "Données personnelles de tiers",
+                "G48": "Adresse d'un usager : rue et ville affichées",
+            }.items()
         )
         issue = AuditIssue(
             code="S3",
@@ -103,6 +114,15 @@ def test_the_draft_ticket_tells_the_mechanism_and_lists_the_findings_without_per
     assert "/audit?issue=S3" in draft["body"]
 
 
+def test_a_criterion_the_grid_marks_as_personal_data_is_named_by_the_head_of_its_definition(page):
+    make_issue([{"criterion": "G48", "description": "12 rue des Lilas, Vannes."}])
+
+    body = page("GET", URL).json()["body"]
+
+    assert "- GRAVE G48 : Adresse d'un usager (" in body
+    assert "Lilas" not in body
+
+
 def test_accepting_creates_one_ticket_for_the_issue_and_marks_it_and_its_findings(page, backlog):
     make_issue([{}, {}])
 
@@ -129,6 +149,35 @@ def test_an_issue_gets_one_ticket_only(page, backlog):
     page("POST", URL, json=TICKET)
 
     assert page("POST", URL, json=TICKET).status_code == 409
+    assert backlog.call_count == 1
+
+
+@pytest.mark.parametrize("status", ["watched", "to_triage", "ignored"])
+def test_an_issue_with_a_ticket_gets_no_second_one_whatever_its_status(page, backlog, status):
+    make_issue()
+    page("POST", URL, json=TICKET)
+    page("POST", "/api/audit/issues/S3/status", json={"status": status})
+
+    assert page("POST", URL, json=TICKET).status_code == 409
+    assert backlog.call_count == 1
+    assert state() == (status, "1a2b3c4d-0000-0000-0000-000000000000", {status})
+
+
+def test_an_accept_that_arrives_while_notion_creates_the_ticket_is_refused(page, backlog):
+    concurrent = []
+    created = backlog.return_value
+
+    def notion(ticket):
+        if backlog.call_count == 1:
+            concurrent.append(page("POST", URL, json=TICKET).status_code)
+        return created
+
+    backlog.side_effect = notion
+    make_issue()
+
+    assert page("POST", URL, json=TICKET).status_code == 200
+
+    assert concurrent == [409]
     assert backlog.call_count == 1
 
 

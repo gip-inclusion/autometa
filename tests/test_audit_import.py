@@ -1,8 +1,13 @@
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import func, select
 
+from web.audit import GRID
 from web.audit_import import import_folder, main
 from web.db import get_db
 from web.db import test_transaction as _test_tx
@@ -57,13 +62,14 @@ def write_folder(tmp_path, runs: dict[int, tuple[dict, list[dict]]], issues=(), 
     return tmp_path
 
 
-def criterion(code="A2", status="actif") -> dict:
+def criterion(code="A2", status="actif", **changes) -> dict:
     return {
         "code": code,
         "family": "A. Fiabilité",
         "definition": "Donnée mal reportée",
         "detection": "lecture",
         "status": status,
+        **changes,
     }
 
 
@@ -100,6 +106,83 @@ def test_import_writes_runs_findings_issues_and_criteria(tmp_path):
             ("unverified", "to_triage", None),
         ]
         assert rows[0].message_at.isoformat() == "2026-12-08T09:00:00+00:00"
+
+
+@pytest.mark.parametrize("flag", ["personal_data", "about_content"])
+def test_a_criterion_comes_in_with_its_flags(tmp_path, flag):
+    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35", **{flag: True})])
+
+    import_folder(folder)
+
+    with get_db() as session:
+        assert {c.code: getattr(c, flag) for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
+
+
+@pytest.mark.parametrize("flag", ["personal_data", "about_content"])
+def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, flag):
+    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35"), criterion("G37")])
+    (folder / "grille.json").write_text(json.dumps([criterion("G35", **{flag: True})]))
+    with get_db() as session:
+        session.add(
+            AuditCriterion(code="G37", family="G", definition="d", detection="lecture", status="active", **{flag: True})
+        )
+
+    for _ in range(2):
+        import_folder(folder)
+
+    with get_db() as session:
+        assert {c.code: getattr(c, flag) for c in session.scalars(select(AuditCriterion))} == {
+            "A2": False,
+            "G35": True,
+            "G37": True,
+        }
+
+
+def load_migration(name: str):
+    path = next(Path("alembic/versions").glob(f"*_{name}.py"))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+def run_twice(session, migration) -> dict[str, AuditCriterion]:
+    session.flush()
+    for _ in range(2):
+        with Operations.context(MigrationContext.configure(session.connection())):
+            migration.upgrade()
+    session.expire_all()
+    return {c.code: c for c in session.scalars(select(AuditCriterion))}
+
+
+def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twice():
+    migration = load_migration("audit_grid_service_users")
+    grid = {c["code"]: c for c in json.loads(GRID.read_text())}
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(code=code, family="G", definition="Ancienne définition", detection="mixte", status="active")
+            for code in ("A2", "C15", "G35", "G37")
+        )
+        rows = run_twice(session, migration)
+        assert {code for code, c in rows.items() if c.personal_data} == {"C15", "G35", "G37"}
+        assert {code: rows[code].definition for code in ("G35", "G37")} == {
+            code: grid[code]["definition"] for code in ("G35", "G37")
+        }
+        assert rows["A2"].definition == "Ancienne définition"
+
+
+def test_the_about_content_migration_flags_the_criteria_the_grid_flags_and_can_run_twice():
+    migration = load_migration("audit_grid_about_content")
+    grid = json.loads(GRID.read_text())
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(code=c["code"], family="G", definition=c["definition"], detection="mixte", status="active")
+            for c in grid
+        )
+        rows = run_twice(session, migration)
+        flagged = {code for code, c in rows.items() if c.about_content}
+        assert flagged == {c["code"] for c in grid if c.get("about_content")}
+        assert len(flagged) == 14
 
 
 def test_two_findings_with_the_same_key_are_both_kept(tmp_path):
