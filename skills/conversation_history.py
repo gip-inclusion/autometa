@@ -26,6 +26,11 @@ def main() -> None:
         print("Error: missing env var AUTOMETA_USER_EMAIL", file=sys.stderr)
         sys.exit(2)
 
+    # Why: ce que l'outil écrit reste dans la conversation du tour. Rien d'une conversation privée n'y entre, sauf si
+    # la personne est seule à la lire : privée, à elle, sans autre membre.
+    here = store.get_conversation(config.agent_conversation_id() or "", include_messages=False)
+    alone = here and here.access == access.RESTRICTED and access.is_owner(here, user_email) and not here.members
+
     if args.show:
         cited = args.show.strip()
         # Why: comme les routes de partage, une conversation ne s'ouvre que par son identifiant complet, jamais par un
@@ -42,16 +47,18 @@ def main() -> None:
         if not conversation or not access.can_read_as_anyone(conversation, user_email):
             print(f"Error: conversation not found: {args.show}", file=sys.stderr)
             sys.exit(1)
+        if conversation.access == access.RESTRICTED and not alone:
+            print(
+                "Error: private conversation: it is only reread from a private conversation of yours alone",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         print(f"# {conversation.title or 'Sans titre'} ({conversation.user_id})")
         # Why: les appels d'outils et leurs sorties noieraient les échanges, que l'agent tronque au-delà d'une taille.
         for message in (m for m in conversation.messages if m.type in ("user", "assistant", "report")):
             print(f"\n--- {message.type} {message.created_at:%Y-%m-%d %H:%M}\n{message.content}")
         return
 
-    # Why: les titres trouvés s'écrivent dans la conversation du tour. Ceux des conversations privées de la personne
-    # n'y entrent que si elle seule la lit : privée, à elle, sans autre membre.
-    here = store.get_conversation(config.agent_conversation_id() or "", include_messages=False)
-    alone = here and here.access == access.RESTRICTED and access.is_owner(here, user_email) and not here.members
     readable = true() if alone else Conversation.access != access.RESTRICTED
     ids = store.search_conversation_ids_by_keyword(args.search, readable, user_id=user_email, limit=20)
     for conversation, _ in store.list_ranked_conversations_with_tags(ids, readable, user_id=user_email):
