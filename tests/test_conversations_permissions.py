@@ -306,3 +306,21 @@ def test_the_copy_of_a_restricted_conversation_is_restricted_and_any_other_takes
     assert client.get(f"/api/conversations/{copy}", **signed_in("zoe@example.com")).status_code == (
         403 if copied_as == access.RESTRICTED else 200
     )
+
+
+@pytest.mark.parametrize("email, status", [(OTHER, 403), (OWNER, 200), (ADMIN, 200)])
+def test_a_restricted_conversation_is_flagged_only_by_whoever_can_read_it(client, mocker, email, status):
+    alert = mocker.patch("web.routes.conversations.threading").Thread
+    conv = conversation(access.RESTRICTED)
+
+    r = client.post(f"/api/conversations/{conv.id}/flag", data={"reason": "hors sujet"}, **signed_in(email))
+
+    assert r.status_code == status
+    assert store.get_conversation(conv.id).flag_user_id == (email if status == 200 else None)
+    assert alert.called is (status == 200)
+
+
+def test_flagging_a_conversation_that_does_not_exist_is_not_found(client):
+    r = client.post(f"/api/conversations/{new_conv_id()}/flag", data={"reason": "x"}, **signed_in(OTHER))
+
+    assert r.status_code == 404

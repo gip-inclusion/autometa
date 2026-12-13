@@ -78,7 +78,7 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("write", "conversation"): can_write,
     ("share", "conversation"): is_owner,
     ("delete", "conversation"): owner_or_admin,
-    ("flag", "conversation"): signed_in,
+    ("flag", "conversation"): can_read,
     ("unflag", "conversation"): flagger_or_admin,
     ("review", "conversation"): admin,
     ("relaunch", "conversation"): admin,

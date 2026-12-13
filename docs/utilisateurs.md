@@ -50,7 +50,7 @@ Chaque conversation porte un réglage, `conversations.access` :
 
 La règle vit dans `web/access.py` (voir « Qui peut faire quoi » plus bas). Les gestes d'écriture y passent,
 depuis le site comme depuis Slack, et la lecture d'une conversation aussi : sa page, son flux, ses pièces jointes,
-sa copie. Les listes et les recherches ne la suivent pas encore.
+sa copie, son signalement. Les listes et les recherches ne la suivent pas encore.
 
 Sa propriétaire ouvre une conversation, ou en réserve à nouveau l'écriture, depuis le menu de la conversation.
 `restricted` existe dans la règle, mais la page ne la propose pas : les listes ne la suivent pas encore.
