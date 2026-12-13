@@ -15,7 +15,7 @@ async function queueMessage(convId, message) {
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message, queue: true }),
+      body: JSON.stringify({ content: message }),
     });
     const data = await response.json();
     if (currentConversationId !== convId) return;

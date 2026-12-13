@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from sqlalchemy import select
 
 from tests.identity import signed_in
 from web import access, sharing
@@ -10,8 +11,9 @@ from web.can import REFUSED
 from web.database import store
 from web.db import get_db
 from web.helpers import new_conv_id
-from web.models import Conversation, Message
+from web.models import Conversation, Message, Turn
 from web.stores.conversations import join
+from web.stores.turns import FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -24,9 +26,6 @@ WRITES = [
     pytest.param("PATCH", API, {"json": {"title": "pirate"}}, "exploration", id="titre"),
     pytest.param("POST", API + "/generate-title", {}, "exploration", id="titre régénéré"),
     pytest.param("POST", API + "/messages", {"json": {"content": "q"}}, "exploration", id="envoyer"),
-    pytest.param(
-        "POST", API + "/messages", {"json": {"content": "q", "queue": True}}, "exploration", id="mettre en attente"
-    ),
     pytest.param("POST", API + "/cancel", {}, "exploration", id="annuler"),
     pytest.param("PUT", API + "/tags", {"json": {"tags": []}}, "exploration", id="tags"),
     pytest.param("POST", API + "/files", {"files": {"file": ("a.txt", b"x")}}, "exploration", id="joindre un fichier"),
@@ -56,6 +55,12 @@ def outside(mocker):
     runner = mocker.patch("web.routes.conversations.runner")
     runner.submit = runner.notify = runner.cancel = mocker.AsyncMock()
     return runner
+
+
+def turn_identity(conv_id: str) -> str | None:
+    """Au nom de qui joue le tour ouvert dans la conversation."""
+    with get_db() as session:
+        return session.scalar(select(Turn.user_email).where(Turn.conversation_id == conv_id, Turn.status != "done"))
 
 
 def conversation(level: str, conv_type: str = "exploration", slack_thread=None):
@@ -209,7 +214,8 @@ def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_na
     kept = store.get_conversation(conv.id)
     assert [(m.type, m.author_email) for m in kept.messages] == [("member_joined", OTHER), ("user", OTHER)]
     assert (kept.turn_user, kept.user_id) == (OTHER, OWNER)
-    assert outside.submit.await_args.args[3] == OTHER
+    assert turn_identity(conv.id) == OTHER
+    outside.submit.assert_awaited_once()
 
 
 @pytest.mark.parametrize("known, replayed_as", [(True, OTHER), (False, OWNER)])
@@ -219,7 +225,8 @@ def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_e
     conv = store.create_conversation(user_id=OWNER)
     store.update_conversation(conv.id, access=access.OPEN)
     question = store.start_turn(conv.id, "sans réponse", OTHER)
-    store.update_conversation(conv.id, needs_response=False, turn_user=None)
+    store.close_turn(conv.id, FAILED)
+    store.update_conversation(conv.id, turn_user=None)
     if not known:
         with get_db() as session:
             session.get(Message, question.id).author_email = None
@@ -228,7 +235,8 @@ def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_e
 
     assert r.status_code == 200
     assert store.get_conversation(conv.id).turn_user == replayed_as
-    assert outside.submit.await_args.args[3] == replayed_as
+    assert turn_identity(conv.id) == replayed_as
+    assert outside.submit.await_args.args[:3] == (conv.id, question.id, "sans réponse")
 
 
 def asked(owner: str, author: str, level: str, removed: bool = False) -> str:
@@ -236,7 +244,8 @@ def asked(owner: str, author: str, level: str, removed: bool = False) -> str:
     conv = store.create_conversation(user_id=owner)
     store.update_conversation(conv.id, access=access.OPEN)
     store.start_turn(conv.id, "sans réponse", author)
-    store.update_conversation(conv.id, needs_response=False, access=level)
+    store.close_turn(conv.id, FAILED)
+    store.update_conversation(conv.id, access=level)
     if removed:
         sharing.remove_member(conv.id, owner, author)
     return conv.id
@@ -285,7 +294,8 @@ def test_an_admin_s_relaunch_replays_the_question_of_whoever_can_still_write(cli
 
     assert r.status_code == 200
     assert store.get_conversation(conv_id).turn_user == author
-    assert outside.submit.await_args.args[3] == author
+    assert turn_identity(conv_id) == author
+    outside.submit.assert_awaited_once()
 
 
 def test_a_relaunch_while_a_turn_runs_says_so_even_when_its_author_can_still_write(client, outside):

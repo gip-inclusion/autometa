@@ -17,6 +17,7 @@ from web.database import store
 from web.db import get_db
 from web.helpers import new_conv_id, utcnow
 from web.models import ConversationMember, Message, User
+from web.stores.turns import FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -73,7 +74,7 @@ def conversation(level: str = access.SHARED, *guests: str, slack: bool = False) 
 
 
 def send_when_free(client, conv_id: str, content: str) -> list[dict]:
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
     return send(client, conv_id, OWNER, content).json()["added"]
 
 
@@ -417,7 +418,7 @@ def test_the_page_tells_its_reader_who_joined_and_who_is_gone_by_name_or_else_by
 def test_an_open_page_gets_the_line_from_the_next_stream_it_opens(client):
     conv_id = conversation()
     send(client, conv_id, OWNER)
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
     held = store.get_conversation(conv_id).messages[-1].id
     sharing.add_member(conv_id, OWNER, GUEST)
 
@@ -434,19 +435,15 @@ def test_the_engine_is_given_no_line_and_the_first_question_after_one_is_still_t
 
     send(client, conv_id, OWNER, "une question")
     store.add_message(conv_id, "assistant", "une réponse")
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
     first = outside.submit.await_args.args
     send(client, conv_id, OTHER, "une autre")
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
     client.post(API.format(conv_id) + "/relaunch", **signed_in(ADMIN))
 
     assert [kind for kind, _ in lines(conv_id)] == ["member_joined", "user", "assistant", "member_joined", "user"]
     title.assert_called_once_with("une question", conv_id)
-    assert first[1:3] == ("une question", [])
-    assert outside.submit.await_args.args[1:3] == (
-        "une autre",
-        [{"role": "user", "content": "une question"}, {"role": "assistant", "content": "une réponse"}],
-    )
+    assert (first[2], outside.submit.await_args.args[2]) == ("une question", "une autre")
     assert build_catchup(store.get_messages_since(conv_id, 0)) == [
         {"role": "user", "content": "une question"},
         {"role": "assistant", "content": "une réponse"},
@@ -459,7 +456,7 @@ def test_a_copy_resumes_its_engine_from_the_message_before_a_line_the_original_h
     mocker.patch("web.stores.conversations.session_sync.copy_session", return_value=True)
     conv_id = conversation(access.OPEN)
     send(client, conv_id, OWNER)
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
     send(client, conv_id, GUEST)
     line = store.get_conversation(conv_id).messages[1]
     store.update_conversation(conv_id, session_id="sess-src")
@@ -478,7 +475,7 @@ def test_an_admin_is_offered_the_relaunch_of_a_question_left_unanswered_even_whe
     conv_id = conversation()
     if asked:
         send(client, conv_id, OWNER, "sans réponse, avec @Bob")
-        store.end_turn(conv_id, flush=False)
+        store.close_turn(conv_id, FAILED)
     sharing.add_member(conv_id, OWNER, NEWCOMER)
     sharing.remove_member(conv_id, OWNER, NEWCOMER)
 
@@ -569,7 +566,7 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
     r = send(client, conv_id, OWNER, content)
 
     assert r.json()["added"] == [{"email": ZOE, "name": "Zoé Leroy"}]
-    prompt = outside.submit.await_args.args[1]
+    prompt = outside.submit.await_args.args[2]
     assert PIPELINE_ID in prompt
     assert "Analyse Dora." in prompt
     assert prompt.endswith(content)
@@ -762,17 +759,17 @@ def test_the_backfill_makes_members_of_who_wrote_in_a_conversation_open_today_si
     for author in (alice, bob, bob):
         store.start_turn(opened, "une question", author)
         store.add_message(opened, "assistant", "réponse")
-        store.end_turn(opened, False)
+        store.close_turn(opened, FAILED)
     closed = store.create_conversation(user_id=alice).id
     store.update_conversation(closed, access=access.OPEN)
     store.start_turn(closed, "de Bob, quand elle était ouverte", bob)
-    store.end_turn(closed, False)
+    store.close_turn(closed, FAILED)
     store.update_conversation(closed, access=access.SHARED)
     copy = store.fork_conversation(opened, chloe).id
     store.update_conversation(copy, access=access.OPEN)
     for author in (chloe, dan):
         store.start_turn(copy, "dans la copie", author)
-        store.end_turn(copy, False)
+        store.close_turn(copy, FAILED)
 
     backfill()
 

@@ -195,7 +195,12 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     const data = await response.json();
     if (currentConversationId !== convId) return;
 
-    if (response.ok) {
+    if (response.ok && data.status === 'queued') {
+      // Why: a turn this page did not know of was running: the message waits for its end, and the stream this
+      // opens draws it under the thread, with the turn it now follows.
+      bubble?.remove();
+      startStream();
+    } else if (response.ok) {
       // Why: the server's block for the question takes the place of the bubble that bears its id.
       if (bubble) bubble.dataset.msgId = data.after_id;
       showAddedMembers(data.added);
@@ -206,10 +211,10 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     } else if (response.status === 404) {
       await recover({ createNew: true });
     } else {
-      if (data.code === 'conversation_running') {
+      if (data.code === 'conversation_running' || data.code === 'queue_full') {
         bubble?.remove();
         if (draft) appendToComposer(draft);
-        // Why: a turn started elsewhere (another tab) — follow it, so this page can stop it or send later.
+        // Why: a turn started elsewhere that this message cannot wait for — follow it, so this page can stop it.
         startStream();
       }
       showError(data.error || "Erreur lors de l'envoi");
@@ -691,6 +696,26 @@ function _scheduleSpinnerPoll() {
   const hasSpinners = document.querySelector('a.nav-link-conversation i.ri-loader-4-line.ri-spin');
   if (hasSpinners) {
     _spinnerPollTimer = setTimeout(reconcileSidebarSpinners, 5000);
+  }
+}
+
+// Why: a page at rest holds no stream, and someone else may write in the conversation: it asks now and then
+// whether a turn runs or a question came, and only then opens the stream that brings what it lacks.
+const watched = { conversation: null, question: null };
+
+async function watchWhileIdle() {
+  const convId = currentConversationId;
+  if (!convId || turnState !== 'idle' || eventSource || sending || document.hidden) return;
+  try {
+    const response = await fetch(`/api/conversations/${convId}/turn`);
+    if (!response.ok) return;
+    const { running, question } = await response.json();
+    if (currentConversationId !== convId || turnState !== 'idle' || eventSource || sending) return;
+    const known = watched.conversation === convId ? watched.question : question;
+    Object.assign(watched, { conversation: convId, question });
+    if (running || question !== known) startStream({ quiet: true });
+  } catch {
+    // Best effort: the next round asks again
   }
 }
 
