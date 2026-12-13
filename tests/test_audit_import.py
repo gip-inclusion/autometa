@@ -147,17 +147,20 @@ def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, gri
         }
 
 
-def test_a_fresh_table_takes_its_flags_from_the_versioned_grid_when_the_folder_carries_none(tmp_path, monkeypatch):
+@pytest.mark.parametrize("flag", ["personal_data", "about_content"])
+def test_a_fresh_table_takes_its_flags_from_the_versioned_grid_when_the_folder_carries_none(
+    tmp_path, monkeypatch, flag
+):
     monkeypatch.setattr(audit_import, "GRID", GRID)
     grid = json.loads(GRID.read_text())
-    unflagged = [{k: v for k, v in c.items() if k != "personal_data"} for c in grid]
+    unflagged = [{k: v for k, v in c.items() if k not in ("personal_data", "about_content")} for c in grid]
     folder = write_folder(tmp_path, {}, criteria=unflagged)
 
     import_folder(folder)
 
     with get_db() as session:
-        stored = set(session.scalars(select(AuditCriterion.code).where(AuditCriterion.personal_data)))
-    assert stored == {c["code"] for c in grid if c.get("personal_data")}
+        stored = set(session.scalars(select(AuditCriterion.code).where(getattr(AuditCriterion, flag))))
+    assert stored == {c["code"] for c in grid if c.get(flag)}
 
 
 def load_migration(name: str):
