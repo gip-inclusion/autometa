@@ -7,6 +7,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import func, select
 
+from web import audit_import
 from web.audit import GRID
 from web.audit_import import import_folder, main
 from web.db import get_db
@@ -21,6 +22,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 def _rolled_back(_db):
     with _test_tx():
         yield
+
+
+@pytest.fixture(autouse=True)
+def grid(tmp_path_factory, monkeypatch):
+    path = tmp_path_factory.mktemp("grid") / "audit_grid.json"
+    path.write_text("[]")
+    monkeypatch.setattr(audit_import, "GRID", path)
+    return path
 
 
 def finding(**changes) -> dict:
@@ -117,9 +126,9 @@ def test_a_criterion_comes_in_with_its_personal_data_flag(tmp_path):
         assert {c.code: c.personal_data for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
 
 
-def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path):
+def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, grid):
     folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35"), criterion("G37")])
-    (folder / "grille.json").write_text(json.dumps([criterion("G35", personal_data=True)]))
+    grid.write_text(json.dumps([criterion("G35", personal_data=True)]))
     with get_db() as session:
         session.add(
             AuditCriterion(
@@ -136,6 +145,19 @@ def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path):
             "G35": True,
             "G37": True,
         }
+
+
+def test_a_fresh_table_takes_its_flags_from_the_versioned_grid_when_the_folder_carries_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit_import, "GRID", GRID)
+    grid = json.loads(GRID.read_text())
+    unflagged = [{k: v for k, v in c.items() if k != "personal_data"} for c in grid]
+    folder = write_folder(tmp_path, {}, criteria=unflagged)
+
+    import_folder(folder)
+
+    with get_db() as session:
+        stored = set(session.scalars(select(AuditCriterion.code).where(AuditCriterion.personal_data)))
+    assert stored == {c["code"] for c in grid if c.get("personal_data")}
 
 
 def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twice():
