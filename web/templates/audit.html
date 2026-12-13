@@ -368,7 +368,17 @@
               {% elif look %}<span title="Part tirée au hasard : c'est elle qui mesure le taux d'oubli">second regard : {{ look.random | length + look.aimed | length }} conversations relues, {{ look.random_with_a_serious_miss }} sur {{ look.random | length }} tirées au hasard avec un incident grave manqué{% if look.raised %}, {{ look.raised }} incident{{ "s" if look.raised != 1 }} connu{{ "s" if look.raised != 1 }} relevé{{ "s" if look.raised != 1 }}{% endif %}</span>{% endif %}
               {% endif %}
               {{ severity_counts(r.counts) }}
+              {% if r.stats.resumes %}<span>repris {{ r.stats.resumes }} fois</span>{% endif %}
+              {% set abandoned = r.batches | selectattr("status", "equalto", "abandoned") | list | length %}
+              {% if abandoned %}<span>{{ abandoned }} lot{{ "s" if abandoned > 1 }} abandonné{{ "s" if abandoned > 1 }}</span>{% endif %}
             </div>
+            {% set unaudited = r.stats.unaudited_conversations or [] %}
+            {% if unaudited %}
+            <div class="audit-item-meta">
+              <span>{{ unaudited | length }} conversation{{ "s" if unaudited | length > 1 }} non auditée{{ "s" if unaudited | length > 1 }} :</span>
+              {% for c in unaudited %}<a href="/c/{{ c }}">{{ c }}</a>{% endfor %}
+            </div>
+            {% endif %}
           </div>
           {% else %}
           <p class="audit-list-note">Aucun run.</p>
