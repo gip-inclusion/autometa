@@ -7,17 +7,22 @@ from sqlalchemy import select, update
 from lib import slack
 from web import audit, config
 from web.db import get_db
-from web.models import AuditFinding, AuditSend, Conversation
+from web.models import AuditCriterion, AuditFinding, AuditSend, Conversation
 
 
-def correctable(finding) -> bool:
+def personal_data(session) -> set[str]:
+    """The criteria whose findings point at personal data: never told, never quoted outside the admin page."""
+    return set(session.scalars(select(AuditCriterion.code).where(AuditCriterion.personal_data)))
+
+
+def correctable(finding, personal: set[str]) -> bool:
     """A finding worth telling its author: checked by a second model, with the right answer, about content not people."""
     # Why: an apology that carries an unchecked correction risks being wrong in turn; a finding about personal data
     # would point at the data.
     return (
         finding.verification in ("confirmed", "partial")
         and bool(finding.correction)
-        and finding.criterion not in audit.PERSONAL_DATA_CRITERIA
+        and finding.criterion not in personal
         and finding.status != "ignored"
     )
 
@@ -29,7 +34,8 @@ def untold(session, conversation_id: str) -> list[AuditFinding]:
         .where(AuditFinding.conversation_id == conversation_id, AuditFinding.send_id.is_(None))
         .order_by(AuditFinding.message_id, AuditFinding.id)
     )
-    return [finding for finding in rows if correctable(finding)]
+    personal = personal_data(session)
+    return [finding for finding in rows if correctable(finding, personal)]
 
 
 def wording(conversation_id: str, title: str, findings: list[AuditFinding]) -> str:

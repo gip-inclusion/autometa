@@ -6,7 +6,7 @@ from lib import slack
 from web import audit_notify
 from web.db import get_db
 from web.helpers import utcnow
-from web.models import AuditFinding, AuditRun, AuditSend, Conversation, Message
+from web.models import AuditCriterion, AuditFinding, AuditRun, AuditSend, Conversation, Message
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -114,7 +114,34 @@ def test_a_finding_is_told_only_when_checked_corrected_about_content_and_not_ign
     fields = {"verification": "confirmed", "correction": "98.", "criterion": "A2", "status": "to_triage", **changes}
     finding = mocker.Mock(**fields)
 
-    assert audit_notify.correctable(finding) is expected
+    assert audit_notify.correctable(finding, {"G35"}) is expected
+
+
+def test_a_finding_on_a_criterion_the_grid_marks_as_personal_data_is_not_told(page):
+    with get_db() as session:
+        session.add(
+            AuditCriterion(
+                code="G48", family="G", definition="Adresse d'un usager", detection="lecture", status="active"
+            )
+        )
+        session.add(
+            AuditCriterion(
+                code="G49",
+                family="G",
+                definition="Date de naissance d'un usager",
+                detection="lecture",
+                status="active",
+                personal_data=True,
+            )
+        )
+    message = make_conversation()
+    make_finding(message, criterion="G48")
+    make_finding(message, criterion="G49", description="Né le 01/01/1990.")
+
+    draft = page("GET", URL).json()
+
+    assert draft["findings"] == 1
+    assert "01/01/1990" not in draft["text"]
 
 
 def test_the_draft_speaks_of_autometa_in_the_third_person_and_gathers_the_conversation_s_findings(page):

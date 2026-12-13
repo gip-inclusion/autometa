@@ -114,6 +114,7 @@ def findings_page(
     rank = case({name: position for position, name in enumerate(SEVERITIES)}, value=AuditFinding.severity)
     with get_db() as session:
         definitions = dict(session.execute(select(AuditCriterion.code, AuditCriterion.definition)).all())
+        personal = audit_notify.personal_data(session)
         rows = session.execute(
             joined(select(AuditFinding, AuditIssue.code, AuditIssue.title, Conversation.title, AuditSend))
             .outerjoin(Conversation, Conversation.id == AuditFinding.conversation_id)
@@ -153,7 +154,7 @@ def findings_page(
                     "issue": code,
                     "issue_title": issue_title,
                     "title": title,
-                    "correctable": audit_notify.correctable(f),
+                    "correctable": audit_notify.correctable(f, personal),
                     "told": columns(sent) if sent else None,
                 }
                 for f, code, issue_title, title, sent in rows

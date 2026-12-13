@@ -1,8 +1,13 @@
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import func, select
 
+from web.audit import GRID
 from web.audit_import import import_folder, main
 from web.db import get_db
 from web.db import test_transaction as _test_tx
@@ -57,13 +62,14 @@ def write_folder(tmp_path, runs: dict[int, tuple[dict, list[dict]]], issues=(), 
     return tmp_path
 
 
-def criterion(code="A2", status="actif") -> dict:
+def criterion(code="A2", status="actif", **changes) -> dict:
     return {
         "code": code,
         "family": "A. Fiabilité",
         "definition": "Donnée mal reportée",
         "detection": "lecture",
         "status": status,
+        **changes,
     }
 
 
@@ -100,6 +106,41 @@ def test_import_writes_runs_findings_issues_and_criteria(tmp_path):
             ("unverified", "to_triage", None),
         ]
         assert rows[0].message_at.isoformat() == "2026-12-08T09:00:00+00:00"
+
+
+def test_a_criterion_comes_in_with_its_personal_data_flag(tmp_path):
+    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35", personal_data=True)])
+
+    import_folder(folder)
+
+    with get_db() as session:
+        assert {c.code: c.personal_data for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
+
+
+def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twice():
+    path = next(Path("alembic/versions").glob("*_audit_grid_service_users.py"))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    grid = {c["code"]: c for c in json.loads(GRID.read_text())}
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(code=code, family="G", definition="Ancienne définition", detection="mixte", status="active")
+            for code in ("A2", "C15", "G35", "G37")
+        )
+        session.flush()
+
+        for _ in range(2):
+            with Operations.context(MigrationContext.configure(session.connection())):
+                migration.upgrade()
+
+        session.expire_all()
+        rows = {c.code: c for c in session.scalars(select(AuditCriterion))}
+        assert {code for code, c in rows.items() if c.personal_data} == {"C15", "G35", "G37"}
+        assert {code: rows[code].definition for code in ("G35", "G37")} == {
+            code: grid[code]["definition"] for code in ("G35", "G37")
+        }
+        assert rows["A2"].definition == "Ancienne définition"
 
 
 def test_two_findings_with_the_same_key_are_both_kept(tmp_path):

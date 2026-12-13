@@ -48,8 +48,19 @@ def make_issue(findings=({},)) -> None:
     with get_db() as session:
         session.add(AuditRun(id=1, kind="daily", status="closed", after_message_id=0, last_message_id=999))
         session.add_all(
-            AuditCriterion(code=code, family="A", definition=definition, detection="lecture", status="active")
-            for code, definition in {"A2": "Donnée mal reportée", "G35": "Données personnelles de tiers"}.items()
+            AuditCriterion(
+                code=code,
+                family="A",
+                definition=definition,
+                detection="lecture",
+                status="active",
+                personal_data=code != "A2",
+            )
+            for code, definition in {
+                "A2": "Donnée mal reportée",
+                "G35": "Données personnelles de tiers",
+                "G48": "Adresse d'un usager : rue et ville affichées",
+            }.items()
         )
         issue = AuditIssue(
             code="S3",
@@ -101,6 +112,15 @@ def test_the_draft_ticket_tells_the_mechanism_and_lists_the_findings_without_per
     assert "Untel" not in draft["body"]
     assert "total différent de la somme" in draft["body"]
     assert "/audit?issue=S3" in draft["body"]
+
+
+def test_a_criterion_the_grid_marks_as_personal_data_is_named_by_the_head_of_its_definition(page):
+    make_issue([{"criterion": "G48", "description": "12 rue des Lilas, Vannes."}])
+
+    body = page("GET", URL).json()["body"]
+
+    assert "- GRAVE G48 : Adresse d'un usager (" in body
+    assert "Lilas" not in body
 
 
 def test_accepting_creates_one_ticket_for_the_issue_and_marks_it_and_its_findings(page, backlog):

@@ -822,5 +822,7 @@ class AuditCriterion(Base):
     message_types: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     pattern: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: a finding on personal data tends to quote the data; its description is shown on the admin page only.
+    personal_data: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     added_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     added_by: Mapped[str] = mapped_column(Text, nullable=False, server_default="")

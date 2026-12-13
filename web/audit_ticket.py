@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from lib import backlog, backlog_creation
-from web import audit, audit_triage, config
+from web import audit, audit_notify, audit_triage, config
 from web.db import get_db
 from web.models import AuditCriterion, AuditFinding
 
@@ -23,6 +23,7 @@ def draft(code: str) -> dict:
             select(AuditFinding).where(AuditFinding.issue_id == issue.id).order_by(AuditFinding.message_at.desc())
         ).all()
         definitions = dict(session.execute(select(AuditCriterion.code, AuditCriterion.definition)).all())
+        personal = audit_notify.personal_data(session)
         counts = Counter(f.severity for f in findings)
         ranked = sorted(findings, key=lambda f: audit.SEVERITIES.index(f.severity))
         dates = sorted(f.message_at for f in findings if f.message_at)
@@ -44,7 +45,7 @@ def draft(code: str) -> dict:
                 # Why: the description of a personal-data finding tends to quote the data; the ticket names its kind only,
                 # by the head of the criterion's definition, which would otherwise be repeated in full on every line.
                 f"- {f.severity} {f.criterion} : "
-                f"{definitions.get(f.criterion, f.criterion).split(' : ')[0][:120] if f.criterion in audit.PERSONAL_DATA_CRITERIA else f.description[:300]}"
+                f"{definitions.get(f.criterion, f.criterion).split(' : ')[0][:120] if f.criterion in personal else f.description[:300]}"
                 f" ({config.PROD_URL}/c/{f.conversation_id})"
                 for f in ranked[:LISTED]
             ),
