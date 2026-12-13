@@ -24,6 +24,7 @@ from web.deps import get_current_user, templates
 from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
+from web.stores.turns import FAILED
 from web.uploads import (
     AVScanFailedError,
     BlockedFileTypeError,
@@ -453,18 +454,8 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     # Session management: generate session_id on first message,
     # reuse on subsequent messages. The CLI resumes the full conversation
     # context (including tool calls/results) from the session file.
-    session_id = conv.session_id
-    if not session_id:
-        session_id = str(uuid.uuid4())
-        store.update_conversation(conv_id, session_id=session_id)
-
-    # History is only needed when there's no session to resume (first message).
-    # On resume, the CLI loads the full context from the session file.
-    history = []
-    if is_first_message:
-        for msg in conv.messages:
-            if msg.type in ("user", "assistant"):
-                history.append({"role": msg.type, "content": msg.content})
+    if not conv.session_id:
+        store.update_conversation(conv_id, session_id=str(uuid.uuid4()))
 
     mentions = None
     try:
@@ -476,7 +467,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     finally:
         if mentions is None:
             # Why: le tour est déjà réservé ; une erreur imprévue laisserait la conversation bloquée en needs_response.
-            store.end_turn(conv_id, flush=False)
+            store.close_turn(conv_id, FAILED)
     prompt = mentions + content
 
     # Inject knowledge editing context for knowledge conversations
@@ -511,7 +502,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
         prompt = f"{knowledge_context} {prompt}"
 
-    await runner.submit(conv_id, prompt, history, user_email, session_id=session_id)
+    await runner.submit(conv_id, user_msg.id, prompt)
 
     return {
         "status": "started",
@@ -539,14 +530,6 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
     if not last_user_msg:
         return JSONResponse({"error": "No user message found"}, status_code=400)
 
-    # Build history (all messages before the last user message)
-    history = []
-    for msg in conv.messages:
-        if msg.id >= last_user_msg.id:
-            break
-        if msg.type in ("user", "assistant"):
-            history.append({"role": msg.type, "content": msg.content})
-
     # Why: la dernière question d'une conversation venue de Slack peut être celle d'une autre personne, posée avec
     # son fil ; la rejouer ici la ferait passer pour celle de la propriétaire, sans ce fil.
     if conv.origin == "slack":
@@ -556,7 +539,7 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         )
     # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
     author = last_user_msg.author_email or conv.user_id
-    claimed = store.restart_turn(conv_id, author)
+    claimed = store.restart_turn(conv_id, last_user_msg.id, author)
     if claimed is None:
         return JSONResponse(
             {"error": "La personne qui a posé cette question ne peut plus écrire dans cette conversation."},
@@ -564,7 +547,7 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         )
     if not claimed:
         return JSONResponse(TURN_RUNNING, status_code=409)
-    await runner.submit(conv_id, last_user_msg.content, history, author, session_id=conv.session_id)
+    await runner.submit(conv_id, last_user_msg.id, last_user_msg.content)
 
     return {"status": "relaunched", "after_id": last_user_msg.id}
 

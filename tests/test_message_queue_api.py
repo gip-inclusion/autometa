@@ -5,6 +5,7 @@ import pytest
 from tests.identity import signed_in
 from web import access, users
 from web.database import store
+from web.stores.turns import CLEAN, FAILED, STOPPED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -86,7 +87,7 @@ def test_taking_a_message_back_hands_its_text(client, runner, returned):
     conv = running_conversation("q1")
     entry_id = store.pending_messages(conv.id)[0]["id"]
     if returned:
-        store.end_turn(conv.id, flush=False)
+        store.close_turn(conv.id, FAILED)
 
     r = client.delete(f"/api/conversations/{conv.id}/queue/{entry_id}", headers=headers())
 
@@ -98,7 +99,7 @@ def test_taking_a_message_back_hands_its_text(client, runner, returned):
 def test_a_message_already_sent_cannot_be_taken_back(client, runner):
     conv = running_conversation("q1")
     entry_id = store.pending_messages(conv.id)[0]["id"]
-    store.end_turn(conv.id, flush=True)
+    store.close_turn(conv.id, CLEAN)
 
     r = client.delete(f"/api/conversations/{conv.id}/queue/{entry_id}", headers=headers())
 
@@ -108,7 +109,7 @@ def test_a_message_already_sent_cannot_be_taken_back(client, runner):
 
 def test_acknowledged_returned_messages_are_handed_out_once_then_forgotten(client, runner):
     conv = running_conversation("q1")
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     entry_id = store.pending_messages(conv.id)[0]["id"]
     url = f"/api/conversations/{conv.id}/queue/returned/ack"
 
@@ -126,7 +127,7 @@ def test_acknowledged_returned_messages_are_handed_out_once_then_forgotten(clien
 def test_only_its_author_takes_a_waiting_message_back(client, runner, method, path):
     conv = running_conversation("q1")
     store.update_conversation(conv.id, access=access.OPEN)
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     entry_id = store.pending_messages(conv.id)[0]["id"]
 
     url = f"/api/conversations/{conv.id}{path.format(entry=entry_id)}"
@@ -178,7 +179,7 @@ def test_everyone_reading_learns_who_else_has_messages_waiting_and_how_many_neve
 @pytest.mark.parametrize(("email", "visible"), [(ALICE, True), (BOB, False)], ids=["propriétaire", "lecteur"])
 def test_only_the_owner_sees_the_queue(client, runner, email, visible):
     conv = running_conversation("q1", "q2")
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     store.update_conversation(conv.id, needs_response=True)
     store.queue_message(conv.id, "q3")
 
@@ -240,7 +241,7 @@ def test_a_conversation_from_slack_is_not_relaunched_even_by_an_admin(client, ru
     mocker.patch("web.config.ADMIN_USERS", [ALICE])
     conv_id = slack_conversation(running=False)
     store.start_turn(conv_id, "de Bob", BOB)
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
 
     relaunched = client.post(f"/api/conversations/{conv_id}/relaunch", headers=headers())
 
@@ -255,7 +256,7 @@ def test_the_page_of_a_conversation_from_slack_never_shows_or_hands_back_the_men
     store.queue_message(conv_id, "de Slack", slack="{}", author=BOB, slack_user="U2")
     send_later(client, conv_id, "du site")
 
-    runner.cancel = mocker.AsyncMock(side_effect=lambda conv: store.end_turn(conv, flush=False))
+    runner.cancel = mocker.AsyncMock(side_effect=lambda conv: store.close_turn(conv, STOPPED))
 
     shown = client.get(f"/api/conversations/{conv_id}", headers=headers()).json()
     stopped = client.post(f"/api/conversations/{conv_id}/cancel", headers=headers()).json()

@@ -8,6 +8,7 @@ import pytest
 
 from web import access
 from web.database import page_entries, store
+from web.stores.turns import CLEAN, FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -49,25 +50,25 @@ def test_a_flushing_end_of_turn_sends_the_waiting_messages_and_keeps_the_turn_ru
     store.queue_message(conv.id, "q1")
     store.queue_message(conv.id, "q2")
 
-    sent = store.end_turn(conv.id, flush=True)
+    following = store.close_turn(conv.id, CLEAN).next
 
     reloaded = store.get_conversation(conv.id)
-    assert [m.content for m in sent] == ["q1", "q2"]
+    assert following.prompt == "q2"
     assert [(m.type, m.content) for m in reloaded.messages] == [("user", "q0"), ("user", "q1"), ("user", "q2")]
-    assert [m.id for m in sent] == [m.id for m in reloaded.messages[1:]]
+    assert following.question_id == reloaded.messages[-1].id
     assert reloaded.needs_response
     assert reloaded.pending_messages == []
 
 
 @pytest.mark.parametrize(
-    ("flush", "returned"), [(True, []), (False, ["q1"])], ids=["fin propre, file vide", "autre fin"]
+    ("outcome", "returned"), [(CLEAN, []), (FAILED, ["q1"])], ids=["fin propre, file vide", "autre fin"]
 )
-def test_an_end_of_turn_that_sends_nothing_frees_the_conversation(flush, returned):
+def test_an_end_of_turn_that_sends_nothing_frees_the_conversation(outcome, returned):
     conv = make_conversation()
     if returned:
         store.queue_message(conv.id, "q1")
 
-    assert store.end_turn(conv.id, flush=flush) == []
+    assert store.close_turn(conv.id, outcome).next is None
 
     assert not store.get_conversation(conv.id).needs_response
     assert contents(conv.id, "returned") == returned
@@ -76,11 +77,11 @@ def test_an_end_of_turn_that_sends_nothing_frees_the_conversation(flush, returne
 def test_returned_messages_stay_through_later_turns_until_acknowledged():
     conv = make_conversation()
     store.queue_message(conv.id, "q1")
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     store.update_conversation(conv.id, needs_response=True)
     store.queue_message(conv.id, "q2")
 
-    store.end_turn(conv.id, flush=True)
+    store.close_turn(conv.id, CLEAN)
 
     assert contents(conv.id, "returned") == ["q1"]
 
@@ -90,7 +91,7 @@ def test_take_queued_hands_the_text_back_once(returned):
     conv = make_conversation()
     entry_id = store.queue_message(conv.id, "q1")[0]["id"]
     if returned:
-        store.end_turn(conv.id, flush=False)
+        store.close_turn(conv.id, FAILED)
 
     assert store.take_queued(conv.id, entry_id, BOB) is None
     assert store.take_queued(conv.id, entry_id, ALICE) == "q1"
@@ -102,7 +103,7 @@ def test_ack_returned_forgets_only_the_acknowledged_returned_messages():
     conv = make_conversation()
     store.queue_message(conv.id, "q1")
     store.queue_message(conv.id, "q2")
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
     first, second = (e["id"] for e in store.pending_messages(conv.id))
     store.update_conversation(conv.id, needs_response=True)
     waiting = store.queue_message(conv.id, "q3")[0]["id"]
@@ -118,7 +119,7 @@ def test_returned_messages_go_to_one_acknowledgement_when_two_race():
     for _ in range(20):
         conv = make_conversation()
         store.queue_message(conv.id, "q1")
-        store.end_turn(conv.id, flush=False)
+        store.close_turn(conv.id, FAILED)
         ids = [e["id"] for e in store.pending_messages(conv.id)]
         barrier = threading.Barrier(2)
         taken = []
@@ -136,8 +137,8 @@ def test_returned_messages_go_to_one_acknowledgement_when_two_race():
         assert sorted(len(t) for t in taken) == [0, 1]
 
 
-@pytest.mark.parametrize("flush", [False, True], ids=["file rendue", "file envoyée"])
-def test_a_message_queued_as_the_turn_ends_never_waits_on_an_idle_conversation(flush):
+@pytest.mark.parametrize("outcome", [FAILED, CLEAN], ids=["file rendue", "file envoyée"])
+def test_a_message_queued_as_the_turn_ends_never_waits_on_an_idle_conversation(outcome):
     for _ in range(20):
         conv = make_conversation()
         barrier = threading.Barrier(2)
@@ -148,7 +149,7 @@ def test_a_message_queued_as_the_turn_ends_never_waits_on_an_idle_conversation(f
 
         def end(conv_id=conv.id):
             barrier.wait()
-            store.end_turn(conv_id, flush=flush)
+            store.close_turn(conv_id, outcome)
 
         threads = [threading.Thread(target=queue), threading.Thread(target=end)]
         for t in threads:
@@ -184,17 +185,17 @@ def test_queued_slack_mentions_leave_with_their_threads_as_one_message_and_the_a
     store.queue_message(conv.id, "q1", slack=thread("a", through="1.0"), author=ALICE)
     store.queue_message(conv.id, "q2", slack=thread("b", "c", through="2.0", note="Canal privé."), author=ALICE)
 
-    sent = store.end_turn(conv.id, flush=True)
+    asked = store.close_turn(conv.id, CLEAN).next.prompt
 
-    assert [m.content for m in sent][0] == "q1"
-    assert sent[1].content.startswith("Contexte :") and "\nq2\n" in sent[1].content
-    assert [line for line in sent[1].content.split("\n") if line.startswith("> ")] == [
+    assert asked.startswith("Contexte :") and "\nq2\n" in asked
+    assert [line for line in asked.split("\n") if line.startswith("> ")] == [
         "> Louis, 22/11 14:05 : a",
         "> Louis, 22/11 14:05 : b",
         "> Louis, 22/11 14:05 : c",
     ]
     stored = kinds(conv.id)[1:]
     assert [kind for kind, _ in stored] == ["user", "user", "slack_context"]
+    assert stored[0] == ("user", "q1")
     assert stored[1] == ("user", "q2")
     kept = json.loads(stored[2][1])
     assert [m["text"] for m in kept["messages"]] == ["a", "b", "c"]
@@ -207,10 +208,10 @@ def test_a_mention_and_a_page_message_of_the_same_person_leave_together_and_the_
     store.queue_message(conv.id, "q1", slack=thread("a"), author=ALICE)
     store.queue_message(conv.id, "q2")
 
-    sent = store.end_turn(conv.id, flush=True)
+    asked = store.close_turn(conv.id, CLEAN).next.prompt
 
-    assert sent[0].content == "q1"
-    assert sent[1].content.startswith("Contexte :") and sent[1].content.split("\n")[-2] == "q2"
+    assert [text for kind, text in kinds(conv.id) if kind == "user"] == ["q0", "q1", "q2"]
+    assert asked.startswith("Contexte :") and asked.split("\n")[-2] == "q2"
     assert json.loads(kinds(conv.id)[-1][1])["messages"][0]["text"] == "a"
 
 
@@ -219,7 +220,7 @@ def test_a_mention_of_someone_else_at_the_head_is_left_to_the_slack_follower_and
     store.queue_message(conv.id, "de Bob", slack=thread("a"), author=BOB, slack_user="U2")
     store.queue_message(conv.id, "d'Alice")
 
-    assert store.end_turn(conv.id, flush=True) == []
+    assert store.close_turn(conv.id, CLEAN).next is None
 
     read = store.get_conversation(conv.id)
     assert read.needs_response is False
@@ -231,22 +232,24 @@ def test_waiting_requests_get_their_turn_in_the_order_they_came_each_under_its_a
     store.queue_message(conv.id, "Bob 1", slack=thread("a", through="1.0"), author=BOB, slack_user="U2")
     store.queue_message(conv.id, "d'Alice")
     store.queue_message(conv.id, "Bob 2", slack=thread("b", through="2.0"), author="Bob@Example.com", slack_user="U2")
-    store.end_turn(conv.id, flush=True)
+    store.close_turn(conv.id, CLEAN)
 
-    question, asked, author, from_slack = store.next_turn(conv.id)
+    turn = store.next_turn(conv.id)
 
-    assert (author, from_slack) == (BOB, True)
-    assert asked.startswith("Contexte :") and asked.split("\n")[-2] == "Bob 1"
+    assert (turn.user, turn.from_slack) == (BOB, True)
+    assert turn.prompt.startswith("Contexte :") and turn.prompt.split("\n")[-2] == "Bob 1"
     assert [kind for kind, _ in kinds(conv.id)][-2:] == ["user", "slack_context"]
-    assert question == store.last_user_message_id(conv.id)
+    assert turn.question_id == store.last_user_message_id(conv.id)
     read = store.get_conversation(conv.id)
     assert (read.needs_response, read.turn_user) == (True, BOB)
     assert store.next_turn(conv.id) is None
 
-    assert [m.content for m in store.end_turn(conv.id, flush=True)] == ["d'Alice"]
+    following = store.close_turn(conv.id, CLEAN).next
+    assert (following.prompt, following.user, kinds(conv.id)[-1]) == ("d'Alice", ALICE, ("user", "d'Alice"))
     assert store.get_conversation(conv.id).turn_user is None
-    assert store.end_turn(conv.id, flush=True) == []
-    assert store.next_turn(conv.id)[1].split("\n")[-2] == "Bob 2"
+    assert store.close_turn(conv.id, CLEAN).next is None
+    last = store.next_turn(conv.id)
+    assert (last.prompt.split("\n")[-2], last.user) == ("Bob 2", "Bob@Example.com")
     assert store.get_conversation(conv.id).turn_user == "Bob@Example.com"
 
 
@@ -257,8 +260,10 @@ def test_a_turn_runs_under_the_name_it_was_started_with_and_the_owner_by_default
     store.queue_message(conv.id, "encore Bob", slack=thread("a"), author=BOB)
 
     assert store.get_conversation(conv.id).turn_user == BOB
-    assert [m.content.split("\n")[-2] for m in store.end_turn(conv.id, flush=True)] == ["encore Bob"]
-    store.end_turn(conv.id, flush=False)
+    following = store.close_turn(conv.id, CLEAN).next
+    assert (following.prompt.split("\n")[-2], following.user) == ("encore Bob", BOB)
+    assert [text for kind, text in kinds(conv.id) if kind == "user"][-2:] == ["de Bob", "encore Bob"]
+    store.close_turn(conv.id, FAILED)
     store.start_turn(conv.id, "d'Alice")
     assert store.get_conversation(conv.id).turn_user is None
 
@@ -269,7 +274,7 @@ def test_a_mention_may_wait_behind_others_between_two_turns_but_never_in_an_idle
     assert store.queue_message(conv.id, "seule", slack=thread("a"), author=BOB) is None
     store.start_turn(conv.id, "q", BOB)
     store.queue_message(conv.id, "première", slack=thread("a"), author=ALICE)
-    store.end_turn(conv.id, flush=True)
+    store.close_turn(conv.id, CLEAN)
 
     assert store.queue_message(conv.id, "du site") is None
     assert store.queue_message(conv.id, "seconde", slack=thread("b"), author=BOB) is not None
@@ -307,9 +312,9 @@ def test_a_queued_mention_without_thread_still_keeps_how_far_the_thread_was_read
     conv = make_conversation()
     store.queue_message(conv.id, "q1", slack=thread(through="5.0"), author=ALICE)
 
-    sent = store.end_turn(conv.id, flush=True)
+    following = store.close_turn(conv.id, CLEAN).next
 
-    assert sent[0].content == "q1"
+    assert (following.prompt, kinds(conv.id)[1]) == ("q1", ("user", "q1"))
     assert json.loads(store.slack_contexts(conv.id)[0])["through"] == "5.0"
 
 
@@ -324,7 +329,7 @@ def test_the_page_neither_sees_takes_nor_gets_back_a_mention_waiting_from_slack(
     assert page_entries(store.pending_messages(conv.id), "waiting", BOB, ALICE) == []
     assert page_entries(store.pending_messages(conv.id), "waiting", None, None) == []
     assert store.take_queued(conv.id, mention, BOB) is None
-    store.end_turn(conv.id, flush=False)
+    store.close_turn(conv.id, FAILED)
 
     pending = store.pending_messages(conv.id)
     assert [e["content"] for e in page_entries(pending, "returned", ALICE, ALICE)] == ["de la page"]
@@ -422,8 +427,8 @@ def test_once_locked_the_mention_of_another_person_neither_waits_nor_starts_nor_
 
     assert store.queue_message(conv_id, "de Bob", slack=thread("b"), author=BOB, slack_user="U2") is None
     assert store.queue_message(conv_id, "d'Alice", slack=thread("c"), author="Alice@Example.com") is not None
-    assert store.end_turn(conv_id, flush=True)[-1].content.split("\n")[-2] == "d'Alice"
-    store.end_turn(conv_id, flush=False)
+    assert store.close_turn(conv_id, CLEAN).next.prompt.split("\n")[-2] == "d'Alice"
+    store.close_turn(conv_id, FAILED)
 
     assert store.next_turn(conv_id) is None
     assert store.start_turn(conv_id, "de Bob", BOB) is None
@@ -443,10 +448,10 @@ def test_the_owner_writing_from_the_site_locks_a_conversation_from_slack_only_wh
 
     other, _ = store.slack_thread_conversation("C0TAKEN", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(other, "par Slack", ALICE, from_slack=True)
-    store.end_turn(other, flush=False)
+    store.close_turn(other, FAILED)
     assert store.get_conversation(other).slack_locked is False
     store.start_turn(other, "d'un autre, du site", BOB)
-    store.end_turn(other, flush=False)
+    store.close_turn(other, FAILED)
     assert store.get_conversation(other).slack_locked is False
     store.start_turn(other, "du site", ALICE)
     taken = store.get_conversation(other)
@@ -468,7 +473,7 @@ def test_only_conversations_with_a_living_message_or_requests_really_waiting_are
     conv_id, _ = store.slack_thread_conversation("C0WAIT", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "q0", ALICE)
     store.queue_message(conv_id, "du site")
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
 
     assert store.pending_messages(conv_id)[0]["status"] == "returned"
     assert conv_id not in store.slack_live_conversations()
@@ -484,7 +489,7 @@ def test_a_conversation_from_slack_is_born_open_and_one_from_the_site_shared():
 def test_a_conversation_reopened_by_its_owner_stays_open_when_she_writes_again():
     conv_id, _ = store.slack_thread_conversation("C0AGAIN", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "du site", ALICE)
-    store.end_turn(conv_id, flush=False)
+    store.close_turn(conv_id, FAILED)
     store.update_conversation(conv_id, access=access.OPEN)
 
     store.start_turn(conv_id, "encore du site", ALICE)
@@ -517,8 +522,11 @@ def test_each_person_sees_and_takes_back_only_what_they_wrote_on_the_page():
 
 def asked_in_turn(conv_id: str) -> list[tuple[list[str], str | None, str | None]]:
     """Chaque tour que les fins propres ouvrent jusqu'à ce que la file soit vide : ses questions, leur auteur, son nom."""
-    turns = []
-    while sent := store.end_turn(conv_id, flush=True):
+    turns, seen = [], store.last_user_message_id(conv_id)
+    while following := store.close_turn(conv_id, CLEAN).next:
+        sent = [m for m in store.get_messages_since(conv_id, seen) if m.type == "user"]
+        seen = following.question_id
+        assert (following.prompt, following.user) == (sent[-1].content, sent[-1].author_email)
         turns.append(([m.content for m in sent], sent[-1].author_email, store.get_conversation(conv_id).turn_user))
     return turns
 
@@ -555,7 +563,7 @@ def test_an_end_that_is_not_clean_hands_each_waiting_message_back_to_its_own_aut
     for text, author in (("de Bob", BOB), ("d'Alice", None), ("de Carol", CAROL)):
         store.queue_message(conv.id, text, author)
 
-    assert store.end_turn(conv.id, flush=False) == []
+    assert store.close_turn(conv.id, FAILED).next is None
 
     pending = store.pending_messages(conv.id)
     assert store.get_conversation(conv.id).needs_response is False
@@ -570,7 +578,7 @@ def test_the_question_of_a_message_that_waited_is_its_author_s():
     store.start_turn(conv.id, "q1", BOB)
     store.queue_message(conv.id, "q2", BOB)
 
-    store.end_turn(conv.id, flush=True)
+    assert store.close_turn(conv.id, CLEAN).next.user == BOB
 
     read = store.get_conversation(conv.id)
     assert [(m.content, m.author_email) for m in read.messages][-2:] == [("q1", BOB), ("q2", BOB)]
@@ -583,7 +591,7 @@ def test_someone_who_can_no_longer_write_has_their_waiting_message_handed_back_n
     store.queue_message(conv.id, "q2", BOB)
     store.update_conversation(conv.id, access=access.SHARED)
 
-    assert store.end_turn(conv.id, flush=True) == []
+    assert store.close_turn(conv.id, CLEAN).next is None
 
     assert [m.content for m in store.get_conversation(conv.id).messages] == ["q0", "q1"]
     assert contents(conv.id, "returned") == ["q2"]
@@ -595,7 +603,8 @@ def test_the_queue_goes_past_someone_who_can_no_longer_write_to_the_next_author(
     store.queue_message(conv.id, "d'Alice")
     store.update_conversation(conv.id, access=access.SHARED)
 
-    assert [m.content for m in store.end_turn(conv.id, flush=True)] == ["d'Alice"]
+    following = store.close_turn(conv.id, CLEAN).next
+    assert (following.prompt, following.user, kinds(conv.id)[-1]) == ("d'Alice", ALICE, ("user", "d'Alice"))
 
     read = store.get_conversation(conv.id)
     assert (read.needs_response, read.turn_user) == (True, None)
@@ -611,7 +620,7 @@ def test_a_site_message_of_someone_who_can_no_longer_write_comes_back_even_while
     store.queue_message(conv_id, "de Bob, par Slack", slack=thread("a"), author=BOB, slack_user="U2")
     store.update_conversation(conv_id, access=access.SHARED)
 
-    assert store.end_turn(conv_id, flush=True) == []
+    assert store.close_turn(conv_id, CLEAN).next is None
 
     assert contents(conv_id, "returned") == ["de Bob, du site"]
     assert contents(conv_id, "waiting") == ["de Bob, par Slack"]
