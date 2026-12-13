@@ -13,7 +13,7 @@ par personne.
 |---|---|
 | I. Lean & Simple First, YAGNI, réutiliser avant d'écrire | `.claude/rules/code.md` — déjà couvert mot pour mot |
 | II. OWASP : injection SQL | `.claude/rules/sql.md`, ruff `S608` en observation |
-| II. OWASP : authentification, moindre privilège | `scripts/check_route_auth.py` + baseline `gates.toml`, `.claude/rules/securite.md` |
+| II. OWASP : authentification, moindre privilège | table d'accès `web/access.py` + inventaire des routes (`tests/test_login.py`), `.claude/rules/securite.md` |
 | II. Risques IA : sorties de modèle non fiables | `.claude/rules/securite.md` |
 | II. TLS, secrets hors du code | `.claude/rules/securite.md`, ruff `S113`, `web/config.py` |
 | II. Dépendances épinglées et auditées | `uv.lock`, job nightly `Dependencies`, `make deps-audit` |

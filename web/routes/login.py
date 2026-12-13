@@ -59,7 +59,6 @@ def unreachable(request: Request) -> Response:
 
 
 @router.get("/login", dependencies=[can("enter", "site")])
-@identity.public
 async def login(request: Request, wanted: str = Query("/", alias="next")):
     # Why: seule une adresse de ce site est suivie au retour ; « //hôte », « /\hôte » ou un caractère
     # de contrôle, que le navigateur retire, en sortiraient.
@@ -73,7 +72,6 @@ async def login(request: Request, wanted: str = Query("/", alias="next")):
 
 
 @router.get("/oauth2/callback", dependencies=[can("enter", "site")])
-@identity.public
 async def callback(request: Request):
     wanted = request.session.pop("next", "/")
     try:
@@ -116,14 +114,12 @@ async def callback(request: Request):
 
 
 @router.post("/logout", dependencies=[can("enter", "site")])
-@identity.public
 def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/logout", status_code=303)
 
 
 @router.get("/logout", dependencies=[can("enter", "site")])
-@identity.public
 def logged_out(request: Request):
     return message(
         request, 200, "Vous êtes déconnecté", "Votre session Autometa est fermée sur ce navigateur.", "Se reconnecter"

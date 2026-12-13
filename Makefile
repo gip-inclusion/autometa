@@ -80,7 +80,6 @@ format:
 
 security:
 	uv run --frozen bandit -r web/ lib/ skills/ -c pyproject.toml --severity-level medium --confidence-level high -q
-	uv run --frozen python scripts/check_route_auth.py
 	uv run --frozen python scripts/check_required_checks.py
 
 # Why: pip-audit rougit sur une publication de CVE amont, à un moment que personne ne choisit.

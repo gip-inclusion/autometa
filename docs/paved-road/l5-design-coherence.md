@@ -25,7 +25,8 @@ varie sans que le code ait changé n'apprend rien à personne : il apprend à pa
 
 **`auth-audit` en est sortie.** Le ratchet suppose qu'un premier incident soit rattrapable ; une
 exposition de données de demandeurs d'emploi ne l'est pas. Un check déterministe la remplace :
-`scripts/check_route_auth.py`, avec sa baseline gelée dans `gates.toml`.
+`scripts/check_route_auth.py`, avec sa baseline gelée dans `gates.toml`, remplacé depuis par la table
+d'accès (`web/access.py`) et l'inventaire des routes de `tests/test_login.py`.
 
 **Le catalogue de réserve reste en réserve.** `abstraction-quality`, `surgical-changes`,
 `test-quality`, `edge-case-hunter`, `security-auditor`, `legal-compliance`, `dod-test-fidelity`,

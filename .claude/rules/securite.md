@@ -6,7 +6,7 @@ paths:
   - paved-road/**
 ---
 
-> **Vérifié par** — bandit, gitleaks, `scripts/check_route_auth.py` (job Security) ; `verify_content` (`make lint`, job Lint & format).
+> **Vérifié par** — bandit, gitleaks (job Security) ; l'inventaire des routes de `tests/test_login.py` (suite unitaire) ; `verify_content` (`make lint`, job Lint & format).
 
 Invariants de sécurité — vrais pour toute demande, donc jamais recopiés dans une Definition of Done.
 
@@ -27,9 +27,7 @@ committé.
 donc dans le job Security de chaque PR — il n'existe pas de job nightly `Dependencies`. Le
 vendoring manuel demande une justification écrite.
 
-**Moindre privilège sur les routes** : en mode `AUTH_MODE=app`, une route naît fermée à qui n'a pas de
-session et ne s'ouvre que marquée `@identity.public`, ce que `tests/test_login.py` inventorie
-(`docs/authentification.md`). Derrière oauth2-proxy, une route FastAPI naît sans protection, l'autorisation
-s'écrit route par route. `scripts/check_route_auth.py` refuse toute route neuve absente de la baseline gelée
-dans `gates.toml`, et refuse aussi une entrée devenue inutile — la baseline se résorbe, elle ne
-s'étend pas.
+**Moindre privilège sur les routes** : chaque route nomme une ligne de la table d'accès (`web/access.py`,
+`docs/utilisateurs.md`), jugée avant son code. Une route qui n'en nomme aucune ne répond à personne, et
+`tests/test_login.py`, qui parcourt les routes de l'application réelle, échoue. En mode `AUTH_MODE=app`,
+toute ligne sauf celles des routes de connexion exige une session (`docs/authentification.md`).

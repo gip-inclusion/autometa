@@ -1,7 +1,6 @@
 """Qui fait la requête : l'en-tête posé par oauth2-proxy ou la session ouverte à la connexion, selon AUTH_MODE."""
 
 import time
-from collections.abc import Callable
 from urllib.parse import quote
 
 from fastapi import Request
@@ -13,12 +12,6 @@ from web import config
 
 class LoginRequired(Exception):
     """Une requête sans personne connectée a demandé autre chose qu'une route publique."""
-
-
-def public(endpoint: Callable) -> Callable:
-    """Ouvre une route à tout le monde ; sans cette marque, une route exige une personne connectée."""
-    endpoint.public = True
-    return endpoint
 
 
 def allowed(email: str) -> bool:
