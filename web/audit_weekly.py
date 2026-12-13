@@ -1,6 +1,5 @@
 """The weekly pass of the audit: findings left alone are grouped into issues, and a sample of conversations is read again."""
 
-import argparse
 import collections
 import dataclasses
 import json
@@ -424,24 +423,3 @@ def weekly(policy: Policy = Policy(), seed: int | None = None) -> AuditRun | Non
     alerts.notify_alert_channel(" ".join(lines) + f" {config.PROD_URL}/audit")
     run.stats, run.status = stats, "closed"
     return run
-
-
-def main() -> None:
-    """The night's work in its container: the nightly run, then on Mondays the weekly pass."""
-    parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument("--source", choices=("database", "metabase"), default="database")
-    parser.add_argument("--weekly", action="store_true", help="faire la passe hebdomadaire quel que soit le jour")
-    parser.add_argument("--only-weekly", action="store_true", help="la passe hebdomadaire seule, sans run nocturne")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    policy = Policy(source=args.source)
-    if not args.only_weekly:
-        run = audit_run.nightly(policy)
-        logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no nightly run")
-    if args.weekly or args.only_weekly or utcnow().weekday() == 0:
-        run = weekly(policy)
-        logger.info("audit: %s", f"weekly run {run.id}, {run.stats}" if run else "no weekly run")
-
-
-if __name__ == "__main__":
-    main()

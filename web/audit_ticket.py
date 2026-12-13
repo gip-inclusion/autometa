@@ -4,12 +4,12 @@ from collections import Counter
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from lib import backlog, backlog_creation
 from web import audit, audit_notify, audit_triage, config
 from web.db import get_db
-from web.models import AuditCriterion, AuditFinding
+from web.models import AuditCriterion, AuditFinding, AuditIssue
 
 # Why: a ticket lists what justifies it, not everything; the page holds the rest.
 LISTED = 20
@@ -61,8 +61,17 @@ def accept(code: str, title: str, body: str, kind: str, admin: str) -> dict:
     if not config.ENV.audits_conversations:
         raise HTTPException(status_code=409, detail="hors production : aucun ticket n'est créé")
     with get_db() as session:
-        if audit_triage.issue_named(session, code).status == "accepted":
-            raise HTTPException(status_code=409, detail="ce problème a déjà son ticket")
+        audit_triage.issue_named(session, code)
+        # Why: claimed before Notion is called, so a second accept, now or after a status change, finds the issue taken.
+        claimed = session.scalar(
+            update(AuditIssue)
+            .where(AuditIssue.code == code, AuditIssue.notion_page_id.is_(None))
+            .values(notion_page_id="")
+            .returning(AuditIssue.id)
+        )
+    if claimed is None:
+        raise HTTPException(status_code=409, detail="ce problème a déjà son ticket")
+    page_id = None
     try:
         teams = {backlog.title(team): team["id"] for team in backlog.active_teams(backlog.backlog_schema()["teams"])}
         team = teams[config.AUDIT_TICKET_TEAM]
@@ -80,7 +89,8 @@ def accept(code: str, title: str, body: str, kind: str, admin: str) -> dict:
         raise HTTPException(status_code=409, detail=f"ticket refusé : {error}") from error
     except httpx.HTTPError as error:
         raise HTTPException(status_code=502, detail="Notion n'a pas répondu : aucun ticket n'est créé") from error
+    finally:
+        with get_db() as session:
+            session.execute(update(AuditIssue).where(AuditIssue.code == code).values(notion_page_id=page_id))
     audit_triage.decide(code, "accepted", admin)
-    with get_db() as session:
-        audit_triage.issue_named(session, code).notion_page_id = page_id
     return {"code": code, "url": url}
