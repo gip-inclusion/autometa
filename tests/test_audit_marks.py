@@ -3,7 +3,8 @@ from sqlalchemy import select
 
 from web.audit_marks import Mark, marks
 from web.db import get_db
-from web.models import AuditCriterion, AuditFinding, AuditRun
+from web.helpers import utcnow
+from web.models import AuditCriterion, AuditFinding, AuditRun, Conversation, Message
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("client")]
 
@@ -60,6 +61,30 @@ def test_a_message_is_audited_when_a_closed_audited_nightly_run_covered_it(run, 
     make_run(**run)
 
     assert {message: mark.audited for message, mark in marks(expected).items()} == expected
+
+
+def test_a_message_of_a_conversation_its_run_gave_up_is_not_audited():
+    now = utcnow()
+    with get_db() as session:
+        session.add_all(
+            Conversation(id=c, user_id="a@example.org", created_at=now, updated_at=now) for c in ("kept", "lost")
+        )
+        session.flush()
+        messages = [Message(conversation_id=c, role="user", content="?", timestamp=now) for c in ("kept", "lost")]
+        session.add_all(messages)
+        session.flush()
+        kept, lost = (m.id for m in messages)
+        session.add(
+            AuditRun(
+                kind="daily",
+                status="closed",
+                after_message_id=kept - 1,
+                last_message_id=lost,
+                stats={"unaudited_conversations": ["lost"]},
+            )
+        )
+
+    assert {message: mark.audited for message, mark in marks([kept, lost]).items()} == {kept: True, lost: False}
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 
 from web.db import get_db
-from web.models import AuditCriterion, AuditFinding, AuditRun
+from web.models import AuditCriterion, AuditFinding, AuditRun, Message
 
 
 @dataclass(frozen=True)
@@ -23,10 +23,13 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
     wanted = set(message_ids)
     with get_db() as session:
         windows = session.execute(
-            select(AuditRun.after_message_id, AuditRun.last_message_id).where(
+            select(AuditRun.after_message_id, AuditRun.last_message_id, AuditRun.stats).where(
                 AuditRun.kind == "daily", AuditRun.status == "closed", AuditRun.audited
             )
         ).all()
+        conversation_of = dict(
+            session.execute(select(Message.id, Message.conversation_id).where(Message.id.in_(wanted))).all()
+        )
         findings = session.execute(
             select(AuditFinding.message_id, AuditFinding.verification, AuditFinding.correction)
             .where(
@@ -45,7 +48,11 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
         found[message_id] = (checked, corrections)
     return {
         message_id: Mark(
-            audited=any(after < message_id <= last for after, last in windows),
+            audited=any(
+                after < message_id <= last
+                and conversation_of.get(message_id) not in stats.get("unaudited_conversations", [])
+                for after, last, stats in windows
+            ),
             level=None if message_id not in found else "invalidated" if found[message_id][0] else "flagged",
             corrections=found.get(message_id, (False, ()))[1],
         )
