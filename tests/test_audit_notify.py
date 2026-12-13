@@ -201,6 +201,24 @@ def test_an_author_is_told_once(page, in_production):
     assert post.call_count == 1
 
 
+def test_two_admins_sending_at_once_tell_the_author_once(page, in_production, mocker):
+    _, post = in_production
+    make_finding(make_conversation())
+    read = audit_notify.untold
+
+    def read_while_another_admin_sends(session, conversation_id):
+        findings = read(session, conversation_id)
+        mocker.patch("web.audit_notify.untold", read)
+        audit_notify.send(conversation_id, "Autre message.", "autre@example.org")
+        return findings
+
+    mocker.patch("web.audit_notify.untold", side_effect=read_while_another_admin_sends)
+
+    assert page("POST", URL, json={"text": "Message."}).status_code == 409
+    assert post.call_count == 1
+    assert sends() == [("dm", "sent", AUTHOR, "autre@example.org")]
+
+
 @pytest.mark.parametrize("refusal", [None, httpx.ConnectError("no route")])
 def test_when_slack_refuses_nothing_is_marked_and_the_admin_can_try_again(page, in_production, refusal):
     _, post = in_production

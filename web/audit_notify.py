@@ -95,9 +95,14 @@ def send(conversation_id: str, text: str, admin: str) -> dict:
         session.add(sent)
         session.flush()
         send_id = sent.id
-        session.execute(
-            update(AuditFinding).where(AuditFinding.id.in_([f.id for f in findings])).values(send_id=send_id)
-        )
+        claimed = session.scalars(
+            update(AuditFinding)
+            .where(AuditFinding.id.in_([f.id for f in findings]), AuditFinding.send_id.is_(None))
+            .values(send_id=send_id)
+            .returning(AuditFinding.id)
+        ).all()
+        if len(claimed) != len(findings):
+            raise HTTPException(status_code=409, detail="un autre envoi vient de prévenir l'auteur")
     ts = None
     if kind != "stamp":
         try:
