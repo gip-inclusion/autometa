@@ -691,7 +691,7 @@ async function setConversationAccess(btn) {
     body: JSON.stringify({ access: btn.dataset.access }),
   });
   if (res.ok) window.location.reload();
-  else showError('Le réglage de la conversation n\'a pas pu être changé.');
+  else showError("Le réglage de la conversation n'a pas pu être changé.");
 }
 
 function openFlagDialog(btn) {
