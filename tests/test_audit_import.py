@@ -7,6 +7,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import func, select
 
+from web import audit_import
 from web.audit import GRID
 from web.audit_import import import_folder, main
 from web.db import get_db
@@ -21,6 +22,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 def _rolled_back(_db):
     with _test_tx():
         yield
+
+
+@pytest.fixture(autouse=True)
+def grid(tmp_path_factory, monkeypatch):
+    path = tmp_path_factory.mktemp("grid") / "audit_grid.json"
+    path.write_text("[]")
+    monkeypatch.setattr(audit_import, "GRID", path)
+    return path
 
 
 def finding(**changes) -> dict:
@@ -119,9 +128,9 @@ def test_a_criterion_comes_in_with_its_flags(tmp_path, flag):
 
 
 @pytest.mark.parametrize("flag", ["personal_data", "about_content"])
-def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, flag):
+def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, grid, flag):
     folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35"), criterion("G37")])
-    (folder / "grille.json").write_text(json.dumps([criterion("G35", **{flag: True})]))
+    grid.write_text(json.dumps([criterion("G35", **{flag: True})]))
     with get_db() as session:
         session.add(
             AuditCriterion(code="G37", family="G", definition="d", detection="lecture", status="active", **{flag: True})
@@ -136,6 +145,22 @@ def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, fla
             "G35": True,
             "G37": True,
         }
+
+
+@pytest.mark.parametrize("flag", ["personal_data", "about_content"])
+def test_a_fresh_table_takes_its_flags_from_the_versioned_grid_when_the_folder_carries_none(
+    tmp_path, monkeypatch, flag
+):
+    monkeypatch.setattr(audit_import, "GRID", GRID)
+    grid = json.loads(GRID.read_text())
+    unflagged = [{k: v for k, v in c.items() if k not in ("personal_data", "about_content")} for c in grid]
+    folder = write_folder(tmp_path, {}, criteria=unflagged)
+
+    import_folder(folder)
+
+    with get_db() as session:
+        stored = set(session.scalars(select(AuditCriterion.code).where(getattr(AuditCriterion, flag))))
+    assert stored == {c["code"] for c in grid if c.get(flag)}
 
 
 def load_migration(name: str):

@@ -1,13 +1,14 @@
 """One-off import of the audit runs kept as JSON files by the local tool into the audit tables."""
 
 import argparse
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import func, select, update
 
-from web.audit import VERIFICATION, Criterion, Finding, Issue, Run, read_json
+from web.audit import GRID, VERIFICATION, Criterion, Finding, Issue, Run, read_json
 from web.db import get_db
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
 
@@ -27,8 +28,8 @@ def flagged(session, entries: list[dict], flag: str) -> set[str]:
 
 
 def import_criteria(session, folder: Path) -> int:
-    """The shared grid, then the local criteria that amend it."""
-    entries = [c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])]
+    """The versioned grid shipped with the application, then the folder's criteria that amend it."""
+    entries = json.loads(GRID.read_text()) + read_json(folder / "criteria.json", [])
     personal, about = flagged(session, entries, "personal_data"), flagged(session, entries, "about_content")
     criteria = {c["code"]: c for c in entries}
     for criterion in map(Criterion.model_validate, criteria.values()):
