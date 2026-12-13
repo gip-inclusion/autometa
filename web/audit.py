@@ -70,6 +70,7 @@ class Criterion(BaseModel):
     pattern: str | None = None
     status: Literal["proposé", "actif", "retiré"] = "proposé"
     personal_data: bool = False
+    about_content: bool = False
     added_at: str = ""
     added_by: str = ""
 

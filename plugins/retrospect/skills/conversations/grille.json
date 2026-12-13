@@ -7,6 +7,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -18,6 +19,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -40,6 +42,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -178,6 +181,7 @@
   ],
   "pattern": "(?i)(^|\\W)(non|pas correct|corrige|bug|problème|mauvais|faux|erreur|incohéren|tu as oublié|refais|recommence|tu inventes|pas logique)(\\W|$)",
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -203,6 +207,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -214,6 +219,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -280,6 +286,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -291,6 +298,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -302,6 +310,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-09",
   "added_by": "audit manuel"
  },
@@ -324,6 +333,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-16",
   "added_by": "audit manuel"
  },
@@ -335,6 +345,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-16",
   "added_by": "audit manuel"
  },
@@ -346,6 +357,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-16",
   "added_by": "audit manuel"
  },
@@ -357,6 +369,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-16",
   "added_by": "audit manuel"
  },
@@ -379,6 +392,7 @@
   "on": [],
   "pattern": null,
   "status": "actif",
+  "about_content": true,
   "added_at": "2026-10-16",
   "added_by": "audit manuel"
  },

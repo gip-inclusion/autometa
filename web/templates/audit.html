@@ -334,6 +334,7 @@
             <div class="audit-item-meta">
               <span>détection : {{ c.detection }}</span>
               {% if c.personal_data %}<span>données personnelles : ni prévenu, ni cité hors de cette page</span>{% endif %}
+              {% if c.about_content %}<span>contenu : un incident dit la réponse fausse</span>{% endif %}
               {% if c.pattern %}<code>{{ c.pattern | truncate(120) }}</code>{% endif %}
               {% if c.added_by %}<span>ajouté par {{ c.added_by }}{% if c.added_at %}, le {{ c.added_at }}{% endif %}</span>{% endif %}
             </div>

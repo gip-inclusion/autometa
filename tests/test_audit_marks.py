@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from web.audit_marks import Mark, marks
 from web.db import get_db
-from web.models import AuditFinding, AuditRun
+from web.models import AuditCriterion, AuditFinding, AuditRun
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("client")]
 
@@ -11,6 +11,17 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("client")]
 def make_run(after: int, last: int, audited=True, status="closed", kind="daily") -> None:
     with get_db() as session:
         session.add(AuditRun(kind=kind, status=status, audited=audited, after_message_id=after, last_message_id=last))
+
+
+def make_grid() -> None:
+    """Criteria as the grid flags them: A2, G31 and a new Z9 say an answer is wrong, G35 and B6 do not."""
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(
+                code=code, family=code[0], definition=code, detection="lecture", status="active", about_content=about
+            )
+            for code, about in {"A2": True, "G31": True, "Z9": True, "G35": False, "B6": False}.items()
+        )
 
 
 def make_finding(message_id: int, **changes) -> None:
@@ -62,11 +73,13 @@ def test_a_message_is_audited_when_a_closed_audited_nightly_run_covered_it(run, 
         ({"criterion": "G35"}, Mark(True)),
         ({"criterion": "B6"}, Mark(True)),
         ({"criterion": "G31", "correction": ""}, Mark(True, "invalidated")),
+        ({"criterion": "Z9"}, Mark(True, "invalidated", ("98 et non 96.",))),
     ],
 )
 def test_a_message_is_invalidated_by_a_checked_finding_on_its_content_and_flagged_by_an_unchecked_one(
     finding, expected
 ):
+    make_grid()
     make_run(100, 200)
     make_finding(150, **finding)
 
@@ -74,6 +87,7 @@ def test_a_message_is_invalidated_by_a_checked_finding_on_its_content_and_flagge
 
 
 def test_a_checked_finding_wins_over_an_unchecked_one_and_corrections_add_up():
+    make_grid()
     make_run(100, 200)
     make_finding(150, verification="unverified", correction="")
     make_finding(150, criterion="G31", correction="La cible est de 47 144.")

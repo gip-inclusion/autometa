@@ -108,39 +108,61 @@ def test_import_writes_runs_findings_issues_and_criteria(tmp_path):
         assert rows[0].message_at.isoformat() == "2026-12-08T09:00:00+00:00"
 
 
-def test_a_criterion_comes_in_with_its_personal_data_flag(tmp_path):
-    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35", personal_data=True)])
+@pytest.mark.parametrize("flag", ["personal_data", "about_content"])
+def test_a_criterion_comes_in_with_its_flags(tmp_path, flag):
+    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35", **{flag: True})])
 
     import_folder(folder)
 
     with get_db() as session:
-        assert {c.code: c.personal_data for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
+        assert {c.code: getattr(c, flag) for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
 
 
-def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twice():
-    path = next(Path("alembic/versions").glob("*_audit_grid_service_users.py"))
+def load_migration(name: str):
+    path = next(Path("alembic/versions").glob(f"*_{name}.py"))
     spec = importlib.util.spec_from_file_location(path.stem, path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
+    return migration
+
+
+def run_twice(session, migration) -> dict[str, AuditCriterion]:
+    session.flush()
+    for _ in range(2):
+        with Operations.context(MigrationContext.configure(session.connection())):
+            migration.upgrade()
+    session.expire_all()
+    return {c.code: c for c in session.scalars(select(AuditCriterion))}
+
+
+def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twice():
+    migration = load_migration("audit_grid_service_users")
     grid = {c["code"]: c for c in json.loads(GRID.read_text())}
     with get_db() as session:
         session.add_all(
             AuditCriterion(code=code, family="G", definition="Ancienne définition", detection="mixte", status="active")
             for code in ("A2", "C15", "G35", "G37")
         )
-        session.flush()
-
-        for _ in range(2):
-            with Operations.context(MigrationContext.configure(session.connection())):
-                migration.upgrade()
-
-        session.expire_all()
-        rows = {c.code: c for c in session.scalars(select(AuditCriterion))}
+        rows = run_twice(session, migration)
         assert {code for code, c in rows.items() if c.personal_data} == {"C15", "G35", "G37"}
         assert {code: rows[code].definition for code in ("G35", "G37")} == {
             code: grid[code]["definition"] for code in ("G35", "G37")
         }
         assert rows["A2"].definition == "Ancienne définition"
+
+
+def test_the_about_content_migration_flags_the_criteria_the_grid_flags_and_can_run_twice():
+    migration = load_migration("audit_grid_about_content")
+    grid = json.loads(GRID.read_text())
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(code=c["code"], family="G", definition=c["definition"], detection="mixte", status="active")
+            for c in grid
+        )
+        rows = run_twice(session, migration)
+        flagged = {code for code, c in rows.items() if c.about_content}
+        assert flagged == {c["code"] for c in grid if c.get("about_content")}
+        assert len(flagged) == 14
 
 
 def test_two_findings_with_the_same_key_are_both_kept(tmp_path):

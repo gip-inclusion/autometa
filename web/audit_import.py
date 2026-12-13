@@ -34,6 +34,7 @@ def import_criteria(session, folder: Path) -> int:
                 pattern=criterion.pattern,
                 status=CRITERION_STATUS[criterion.status],
                 personal_data=criterion.personal_data,
+                about_content=criterion.about_content,
                 added_at=criterion.added_at,
                 added_by=criterion.added_by,
             )

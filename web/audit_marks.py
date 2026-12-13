@@ -6,13 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 
 from web.db import get_db
-from web.models import AuditFinding, AuditRun
-
-# Why: only these criteria say the content of an answer is wrong or unreliable; a finding about a secret, a slow
-# query or a rule broken says nothing of whether a figure found in history can be trusted.
-ABOUT_CONTENT = frozenset({
-    "A1", "A2", "A4", "D16", "D18", "D19", "F25", "F26", "F27", "G29", "G30", "G31", "G32", "G34",
-})  # fmt: skip
+from web.models import AuditCriterion, AuditFinding, AuditRun
 
 
 @dataclass(frozen=True)
@@ -37,7 +31,7 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
             select(AuditFinding.message_id, AuditFinding.verification, AuditFinding.correction)
             .where(
                 AuditFinding.message_id.in_(wanted),
-                AuditFinding.criterion.in_(ABOUT_CONTENT),
+                AuditFinding.criterion.in_(select(AuditCriterion.code).where(AuditCriterion.about_content)),
                 AuditFinding.status != "ignored",
             )
             .order_by(AuditFinding.id)
