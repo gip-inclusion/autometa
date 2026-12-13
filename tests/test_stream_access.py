@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from tests.identity import signed_in
+from tests.module_copy import module_copy
 from web import access, sharing, users
 from web.database import store
 from web.redis_conn import get_redis
@@ -150,7 +151,7 @@ def test_a_member_who_leaves_during_a_turn_is_refused(app):
 def test_a_reader_is_refused_within_the_fallback_interval_when_no_signal_tells_of_the_change(app, mocker):
     conv_id = running(access.SHARED)
     # Why: the five seconds between two judgements pass forty times faster for the stream, not for the event loop.
-    mocker.patch.object(conversations, "time", mocker.MagicMock(monotonic=lambda: time.monotonic() * 40))
+    module_copy(mocker, conversations, "time", monotonic=lambda: time.monotonic() * 40)
 
     async def unsignalled(client):
         sharing.set_access(conv_id, OWNER, access.RESTRICTED)
