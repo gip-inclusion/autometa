@@ -147,7 +147,7 @@ def test_a_finding_on_a_criterion_the_grid_marks_as_personal_data_is_not_told(pa
 
     draft = page("GET", URL).json()
 
-    assert draft["findings"] == 1
+    assert len(draft["findings"]) == 1
     assert "01/01/1990" not in draft["text"]
 
 
