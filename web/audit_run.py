@@ -1,6 +1,5 @@
 """The nightly audit of conversations: the messages since the last run are read by models, and what holds is recorded."""
 
-import argparse
 import collections
 import json
 import logging
@@ -20,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select, text, update
 
 from lib import prompts
-from web import alerts, audit, config, scalingo
+from web import alerts, audit, config
 from web.audit_import import VERIFICATION
 from web.db import get_db
 from web.helpers import utcnow
@@ -479,30 +478,3 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
     run = close(run.id)
     announce(run)
     return run
-
-
-def launch() -> None:
-    """Starts the night's audit in a container of its own, where conversations are audited at all."""
-    if config.ENV.audits_conversations:
-        # Why: several auditors at once, each a model process, do not fit the default container.
-        scalingo.start_one_off("python -m web.audit_weekly", size="L")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("database", "metabase"), default="database")
-    parser.add_argument("--after", type=int, help="le message après lequel commencer, quand aucun run n'existe")
-    parser.add_argument("--last", type=int, help="le dernier message de la fenêtre")
-    parser.add_argument("--unaudited", action="store_true", help="clore la fenêtre sans l'auditer")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    policy = Policy(source=args.source)
-    if args.unaudited:
-        run = open_run(reader(policy), policy, args.after, args.last, audited=False)
-    else:
-        run = nightly(policy, args.after, args.last)
-    logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no run")
-
-
-if __name__ == "__main__":
-    main()
