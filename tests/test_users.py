@@ -13,7 +13,8 @@ from web import users
 from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
-from web.models import Base, Conversation, Message, User, UserFavorite
+from web.models import Base, Conversation, ConversationMember, Message, User, UserFavorite
+from web.stores.conversations import join
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -145,6 +146,51 @@ def test_renaming_onto_an_address_already_seen_merges_the_two_people():
     assert (alice.name, alice.slack_id, alice.first_seen_at) == ("Alice Martin", "U1", then)
     with get_db() as session:
         assert session.scalars(select(UserFavorite.user_id)).all() == ["alice.martin@example.com"]
+
+
+def conversation_with_members(owner: str, *members: str) -> str:
+    conv = store.create_conversation(user_id=owner)
+    with get_db() as session:
+        for member in members:
+            join(session, session.get(Conversation, conv.id), member, added_by=owner)
+    return conv.id
+
+
+def member_rows(conv_id: str) -> list[tuple[str, str]]:
+    member = ConversationMember
+    with get_db() as session:
+        found = session.execute(select(member.email, member.added_by).where(member.conversation_id == conv_id))
+        return sorted(tuple(row) for row in found)
+
+
+def test_a_person_member_of_a_conversation_under_both_addresses_is_a_member_once_under_the_new_one():
+    tag = uuid.uuid4().hex[:8]
+    old, new, bob = f"alice.{tag}@example.com", f"alice.martin.{tag}@example.com", f"bob.{tag}@example.com"
+    add_user(old)
+    add_user(new)
+    under_both = conversation_with_members(bob, old, new)
+    under_the_old = conversation_with_members(bob, old)
+    invited_by_her = conversation_with_members(old, bob)
+
+    counts = users.rename(old, new)
+
+    assert member_rows(under_both) == [(new, bob)]
+    assert member_rows(under_the_old) == [(new, bob)]
+    assert member_rows(invited_by_her) == [(bob, new)]
+    assert (counts["conversation_members.email"], counts["conversation_members.added_by"]) == (1, 1)
+
+
+def test_a_person_member_under_one_address_of_a_conversation_they_own_under_the_other_is_only_its_owner():
+    tag = uuid.uuid4().hex[:8]
+    old, new = f"alice.{tag}@example.com", f"alice.martin.{tag}@example.com"
+    add_user(old)
+    add_user(new)
+    hers = conversation_with_members(new, old)
+
+    users.rename(old, new)
+
+    assert store.get_conversation(hers).user_id == new
+    assert member_rows(hers) == []
 
 
 def test_renaming_an_address_to_its_own_lowercase_keeps_the_person_and_their_favorites():

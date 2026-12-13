@@ -14,6 +14,7 @@ from web import access, config, session_sync, slack_context
 from web.db import get_db
 from web.helpers import new_conv_id, utcnow
 from web.models import Conversation as ConvModel
+from web.models import ConversationMember as MemberModel
 from web.models import Message as MsgModel
 from web.models import PinnedItem as PinModel
 from web.models import Report as ReportModel
@@ -68,10 +69,22 @@ def insert_message(session, conv: ConvModel, type: str, content: str, author: st
     session.add(model)
     session.flush()
     msg.id = model.id
+    if written_by:
+        join(session, conv, written_by)
     if conv.title is None and type == "user":
         conv.title = content[:80] + ("..." if len(content) > 80 else "")
     conv.updated_at = utcnow()
     return msg
+
+
+def join(session, conv: ConvModel, email: str, added_by: str | None = None) -> bool:
+    """Fait de cette personne un membre, ajoutée par `added_by` ou entrée d'elle-même ; faux si elle l'était déjà."""
+    email = email.lower()
+    if access.is_member(conv, email):
+        return False
+    conv.memberships.append(MemberModel(email=email, added_by=(added_by or email).lower(), added_at=utcnow()))
+    session.flush()
+    return True
 
 
 def claim_turn(session, conv_id: str, author: str | None = None) -> bool:
@@ -233,6 +246,7 @@ class ConversationsMixin:
                 slack_message_ts=c.slack_message_ts,
                 slack_locked=bool(c.slack_locked),
                 access=c.access,
+                members=c.members,
                 turn_user=c.turn_user,
                 created_at=c.created_at,
                 updated_at=c.updated_at,
@@ -334,7 +348,9 @@ class ConversationsMixin:
         limit: int = 50,
         conv_type: Optional[str] = None,
         exclude_report_containers: bool = True,
+        member: Optional[str] = None,
     ) -> list[Conversation]:
+        """Les conversations de `user_id`, ou celles dont `member` est membre sans en être la propriétaire."""
         with get_db() as session:
             stmt = select(ConvModel, ReportModel.id, ReportModel.title).outerjoin(
                 ReportModel, ReportModel.conversation_id == ConvModel.id
@@ -342,6 +358,8 @@ class ConversationsMixin:
 
             if user_id:
                 stmt = stmt.where(ConvModel.user_id == user_id)
+            if member:
+                stmt = stmt.where(access.member_is(member))
 
             if conv_type:
                 stmt = stmt.where(ConvModel.conv_type == conv_type)
@@ -773,6 +791,10 @@ class ConversationsMixin:
             if not access.can_write(c, author or c.user_id):
                 return None
             take_back(c, author, bool(slack))
+            # Why: qui écrit devient membre dès que son message est pris, pour qu'un réglage resserré pendant
+            # qu'il attend ne le lui rende pas.
+            if author:
+                join(session, c, author)
             entry = {
                 "id": uuid.uuid4().hex,
                 "content": content,

@@ -15,8 +15,8 @@ from web.models import Agent, AgentDelivery, AgentRun
 REFUSED = "Vous n'avez pas accès. Demandez-le à une personne qui l'a, ou à un admin."
 
 
-class Refused(Exception):
-    """La personne connectée n'a pas le droit de faire ce geste."""
+# Why: le refus est celui de la règle, levé aussi hors d'une requête (web.sharing) ; les routes le lisent ici.
+Refused = access.Refused
 
 
 def delivery(delivery_id: str):
