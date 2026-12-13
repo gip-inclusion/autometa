@@ -216,6 +216,23 @@ def test_a_proposal_taken_twice_at_once_serves_once(store, conversation, engine)
             agents.confirm(session, proposal)
 
 
+def test_a_message_written_before_the_proposal_was_shown_is_not_its_answer(store, conversation, engine):
+    conversations.restart_turn(conversation.id)
+    conversations.queue_message(conversation.id, "oui")
+    proposal = agents.plan(CONFIG, "Tu es analyste produit.")
+    conversations.add_message(conversation.id, "assistant", "Voici ce que je propose.")
+    assert [m.content for m in conversations.end_turn(conversation.id, flush=True)] == ["oui"]
+
+    with pytest.raises(PermissionError, match="un message attendait"):
+        agents.apply(proposal["id"])
+    engine.create_pipeline.assert_not_called()
+    assert "queued" not in json.dumps(agents.show(proposal["id"]))
+
+    again = agents.plan(CONFIG, "Tu es analyste produit.")
+    conversation.user_replies("oui, celui-là")
+    assert agents.apply(again["id"])["status"] == "applied"
+
+
 def test_messages_sent_together_after_a_proposal_are_one_answer(store, conversation, engine):
     proposal = agents.plan(CONFIG, "Tu es analyste produit.")
     conversation.user_replies("oui")

@@ -199,6 +199,8 @@ python -m skills.agents.scripts.agents retire <proposition>      # tour suivant,
    bien terminé sur ta relecture), elle a écrit depuis, c'est le tour qui suit la proposition, la
    proposition n'a pas servi et l'agent n'a pas changé depuis.
    Une proposition sans réponse au tour suivant est périmée : `create` la refuse, en refaire une.
+   De même si un message de la personne attendait déjà quand tu as proposé : écrit avant, il ne
+   répond pas à la proposition ; y répondre, puis proposer à nouveau.
    C'est une garde contre un appel trop pressé, pas une barrière (la conversation et l'email
    viennent de l'environnement de l'agent) : la décision d'appeler `create` t'engage. Un `create`
    par proposition à laquelle la personne a dit oui.
