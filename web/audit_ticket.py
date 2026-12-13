@@ -22,7 +22,12 @@ def draft(code: str) -> dict:
         findings = session.scalars(
             select(AuditFinding).where(AuditFinding.issue_id == issue.id).order_by(AuditFinding.message_at.desc())
         ).all()
-        definitions = dict(session.execute(select(AuditCriterion.code, AuditCriterion.definition)).all())
+        # Why: a personal-data finding is named by the head of its criterion's definition, which would otherwise be
+        # repeated in full on every line.
+        definitions = {
+            code: definition.split(" : ")[0][:120]
+            for code, definition in session.execute(select(AuditCriterion.code, AuditCriterion.definition))
+        }
         personal = audit_notify.personal_data(session)
         counts = Counter(f.severity for f in findings)
         ranked = sorted(findings, key=lambda f: audit.SEVERITIES.index(f.severity))
@@ -42,10 +47,7 @@ def draft(code: str) -> dict:
             "## Incidents",
             "",
             *(
-                # Why: the description of a personal-data finding tends to quote the data; the ticket names its kind only,
-                # by the head of the criterion's definition, which would otherwise be repeated in full on every line.
-                f"- {f.severity} {f.criterion} : "
-                f"{definitions.get(f.criterion, f.criterion).split(' : ')[0][:120] if f.criterion in personal else f.description[:300]}"
+                f"- {f.severity} {f.criterion} : {audit.shareable(f, definitions, personal)[:300]}"
                 f" ({config.PROD_URL}/c/{f.conversation_id})"
                 for f in ranked[:LISTED]
             ),

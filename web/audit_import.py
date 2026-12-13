@@ -7,13 +7,12 @@ from pathlib import Path
 
 from sqlalchemy import func, select, update
 
-from web.audit import Criterion, Finding, Issue, Run, read_json
+from web.audit import VERIFICATION, Criterion, Finding, Issue, Run, read_json
 from web.db import get_db
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
 
 logger = logging.getLogger(__name__)
 
-VERIFICATION = {"confirmé": "confirmed", "partiel": "partial", "non vérifié": "unverified"}
 CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
 
 
