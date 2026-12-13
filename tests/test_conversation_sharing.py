@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from lib import conversation_sharing
 from skills.conversation_sharing.scripts import sharing as cli
-from web import access, sharing, slack_people, users
+from web import access, config, sharing, slack_people, users
 from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
@@ -205,6 +205,7 @@ def proposed(call, *args, **kwargs) -> dict:
     """Ce qu'une commande propose, après avoir vérifié qu'elle n'a rien changé."""
     shown = call(*args, **kwargs)
     assert shown["status"] == "proposed"
+    store.add_message(config.agent_conversation_id(), "assistant", "Voici ce que je propose. Confirmez-vous ?")
     return shown
 
 
@@ -278,12 +279,41 @@ def test_a_proposal_left_unanswered_in_the_turn_that_follows_it_is_given_up(mock
     assert (state(conv_id), proposals()) == ((access.SHARED, set()), 1)
 
 
+def test_a_proposal_the_agent_never_showed_has_no_answer(mocker):
+    conv_id = conversation()
+    turn = Turn(mocker, conv_id)
+    turn.says("ajoute la bonne Camille")
+    proposal = conversation_sharing.change("add", people=[CAMILLE_R])["proposal"]
+    turn.says("oui")
+
+    assert "jamais montrée" in refused(conversation_sharing.confirm, proposal)
+    assert (state(conv_id), proposals()) == ((access.SHARED, set()), 1)
+
+
+@pytest.mark.parametrize("waiting, done", [(OWNER, False), (GUEST, True)])
+def test_a_proposal_made_while_a_message_of_the_person_was_waiting_is_to_be_made_again(mocker, waiting, done):
+    conv_id = conversation(GUEST)
+    turn = Turn(mocker, conv_id)
+    store.start_turn(conv_id, "ajoute la bonne Camille", OWNER)
+    store.queue_message(conv_id, "oui", author=waiting)
+    proposal = proposed(conversation_sharing.change, "add", people=[CAMILLE_R])["proposal"]
+    store.end_turn(conv_id, flush=True)
+    if waiting != OWNER:
+        store.add_message(conv_id, "assistant", "Réponse à l'autre personne.")
+        turn.says("oui")
+
+    if done:
+        assert conversation_sharing.confirm(proposal)["status"] == "done"
+        return
+    assert "pendant qu'un message attendait" in refused(conversation_sharing.confirm, proposal)
+    assert (state(conv_id), proposals()) == ((access.SHARED, {GUEST}), 1)
+
+
 def test_an_answer_in_several_messages_and_what_the_agent_says_before_confirming_still_confirm(mocker):
     conv_id = conversation()
     turn = Turn(mocker, conv_id)
     turn.says("ajoute la bonne Camille")
     proposal = proposed(conversation_sharing.change, "add", people=[CAMILLE_R])["proposal"]
-    store.add_message(conv_id, "assistant", "Je propose d'ajouter Camille Roux. Confirmez-vous ?")
     turn.says("oui")
     turn.says("c'est bien elle")
     store.add_message(conv_id, "assistant", "Je confirme la proposition.")
@@ -526,6 +556,42 @@ def test_those_who_wrote_in_a_slack_thread_are_shown_first_then_added_after_a_ye
     slack.conversations_replies.assert_called_once()
 
 
+def test_a_removal_refused_at_the_second_person_removes_nobody(mocker):
+    conv_id = conversation(GUEST, ZOE)
+    turn = Turn(mocker, conv_id)
+    turn.says("retire tout le monde")
+    proposal = proposed(conversation_sharing.change, "remove", people=[GUEST, ZOE])["proposal"]
+    turn.says("oui")
+    remove_member = sharing.remove_member
+    mocker.patch(
+        "web.sharing.remove_member",
+        side_effect=lambda conv, who, email, **more: (
+            remove_member(conv, who, email, **more) if email == GUEST else refuse()
+        ),
+    )
+
+    assert refused(conversation_sharing.confirm, proposal) == conversation_sharing.NOT_OWNER
+    assert (state(conv_id), proposals()) == ((access.SHARED, {GUEST, ZOE}), 1)
+
+
+def test_a_newcomer_recorded_for_a_change_that_is_then_refused_is_not_kept(mocker, slack):
+    conv_id = conversation(GUEST)
+    turn = Turn(mocker, conv_id)
+    turn.says(f"ajoute les membres de {LINK}")
+    shown = proposed(conversation_sharing.add_thread, thread=LINK)
+    turn.says("oui")
+    add_member = sharing.add_member
+    mocker.patch(
+        "web.sharing.add_member",
+        side_effect=lambda conv, who, email, **more: add_member(conv, who, email, **more) if email != ZOE else refuse(),
+    )
+
+    assert refused(conversation_sharing.confirm, shown["proposal"]) == conversation_sharing.NOT_OWNER
+    assert (state(conv_id), proposals()) == ((access.SHARED, {GUEST}), 1)
+    with get_db() as session:
+        assert session.get(User, "noa.bernard@example.com") is None
+
+
 def test_a_newcomer_who_came_under_another_address_before_the_yes_is_added_under_the_one_autometa_knows(mocker, slack):
     conv_id = conversation(GUEST, ZOE)
     turn = Turn(mocker, conv_id)
@@ -659,6 +725,7 @@ def test_the_command_prints_a_proposal_then_what_was_done_and_says_a_refusal_wit
     assert cli.main(["add", ZOE]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert (shown["status"], state(conv_id)) == ("proposed", (access.SHARED, set()))
+    store.add_message(conv_id, "assistant", "Je propose d'ajouter Zoé Leroy. Confirmez-vous ?")
     turn.says("oui")
     assert cli.main(["confirm", shown["proposal"]]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "done"

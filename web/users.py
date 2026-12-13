@@ -9,7 +9,7 @@ import time
 
 from sqlalchemy import Column, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Session, aliased
 
 from web.db import get_db, within
 from web.helpers import utcnow
@@ -49,7 +49,7 @@ def seen(email: str | None, name: str | None = None, slack_id: str | None = None
     noted[known] = time.monotonic() + 3600
 
 
-def heard_of(email: str, name: str | None = None, slack_id: str | None = None, session=None) -> None:
+def heard_of(email: str, name: str | None = None, slack_id: str | None = None, session: Session | None = None) -> None:
     """Note une personne qu'on apprend sans qu'elle soit venue : sans date de visite, et sans rien changer à qui est déjà là."""
     email = email.lower()
     if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):

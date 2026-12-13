@@ -11,6 +11,7 @@ from web import access, config, sharing, slack_ask, slack_people, users
 from web.db import get_db
 from web.helpers import CONV_ID, utcnow, validate_conv_id
 from web.models import AgentProposal, Conversation, Message, User
+from web.stores.conversations import author_of, with_status
 
 # The word shown for each setting, as the person writes it: the agent passes it, the page shows it.
 LEVELS = {"prive": access.RESTRICTED, "visible": access.SHARED, "ouvert": access.OPEN}
@@ -131,7 +132,13 @@ def propose(asked: dict) -> dict:
     with get_db() as session:
         # Why: la table des propositions est celle du skill agents ; ce nom n'est pas celui d'un agent, qui ne peut
         # pas porter de « : ».
-        proposal = agents.propose(session, f"conversation:{asked['conversation']}", "share", asked)
+        here = session.get(Conversation, config.agent_conversation_id() or "")
+        waiting = here is not None and any(
+            author_of(here, entry) == actor() for entry in with_status(here.pending_messages or [], "waiting")
+        )
+        proposal = agents.propose(
+            session, f"conversation:{asked['conversation']}", "share", asked | {"while_waiting": waiting}
+        )
         # Why: l'adresse d'une personne qu'Autometa ne connaît pas vient de Slack ; elle sert à l'ajout, pas à la liste.
         people = [
             {k: v for k, v in p.items() if k in ("name", "new" if p.get("new") else "email")} for p in asked["people"]
@@ -234,7 +241,8 @@ def confirm(proposal_id: str) -> dict:
             if (proposal.payload.get("proposed_to") or "").lower() != who:
                 raise PermissionError("seule la personne à qui la proposition a été montrée la confirme")
             # Why: que la réponse soit un oui, c'est l'agent qui le lit ; le code vérifie ce qui ne demande pas de
-            # comprendre : la personne répond, elle-même, dans le tour qui suit la proposition.
+            # comprendre : la proposition a été montrée, et la personne y répond, elle-même, au tour qui suit. Ces
+            # contrôles sont à remplacer par `agents.confirm` quand il sera structurel sur cette branche aussi.
             here = Message.conversation_id == proposal.conversation_id
             kind = func.coalesce(Message.type, Message.role)
             written = session.execute(
@@ -242,12 +250,23 @@ def confirm(proposal_id: str) -> dict:
                 .where(here, kind == "user", Message.id > proposal.after_message_id)
                 .order_by(Message.id)
             ).all()
-            if not written or written[-1].author_email != who:
+            theirs = [m.id for m in written if m.author_email == who]
+            if not theirs or written[-1].author_email != who:
                 raise PermissionError("aucune confirmation : attendre un message ultérieur de la personne")
-            # Why: une réponse de l'agent entre le premier message venu après la proposition et le dernier dit qu'un
-            # tour est passé sans oui.
-            answered = (here, kind == "assistant", Message.id > written[0].id, Message.id < written[-1].id)
-            if session.scalar(select(Message.id).where(*answered).limit(1)):
+            # Why: un message qui attendait quand la proposition a été faite part à la fin du tour : il se lirait
+            # comme une réponse à une proposition que la personne n'avait pas vue.
+            if proposal.payload.get("while_waiting"):
+                raise ValueError(
+                    f"proposition {proposal_id} faite pendant qu'un message attendait : la proposer à nouveau"
+                )
+            replies = select(Message.id).where(here, kind == "assistant")
+            if not session.scalar(
+                replies.where(Message.id > proposal.after_message_id, Message.id < theirs[0]).limit(1)
+            ):
+                raise ValueError(f"proposition {proposal_id} jamais montrée à la personne : la proposer à nouveau")
+            # Why: une réponse de l'agent entre le premier message de la personne venu après la proposition et son
+            # dernier dit qu'un de ses tours est passé sans oui.
+            if session.scalar(replies.where(Message.id > theirs[0], Message.id < theirs[-1]).limit(1)):
                 raise ValueError(
                     f"proposition {proposal_id} abandonnée : elle n'a pas eu de oui au tour suivant ; en refaire une"
                 )

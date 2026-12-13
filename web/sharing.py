@@ -3,6 +3,7 @@
 from collections import Counter
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from lib.ascii_text import fold
 from lib.job_mentions import mentioned_names
@@ -85,7 +86,7 @@ def members(conv_id: str, actor: str | None) -> list[dict] | None:
         ]
 
 
-def set_access(conv_id: str, actor: str | None, level: str, session=None) -> bool:
+def set_access(conv_id: str, actor: str | None, level: str, session: Session | None = None) -> bool:
     """Sa propriétaire règle qui lit et qui écrit ; faux si la conversation n'existe pas."""
     if level not in LEVELS:
         raise ValueError(level)
@@ -101,7 +102,7 @@ def set_access(conv_id: str, actor: str | None, level: str, session=None) -> boo
         return True
 
 
-def add_member(conv_id: str, actor: str | None, email: str, session=None) -> bool:
+def add_member(conv_id: str, actor: str | None, email: str, session: Session | None = None) -> bool:
     """Sa propriétaire ajoute une personne connue ; faux si la conversation n'existe pas."""
     with within(session) as session:
         conv = judged(session, conv_id, "invite", actor)
@@ -120,7 +121,7 @@ def drop(session, conv: Conversation, email: str) -> None:
         member_line(session, conv, "member_left", email.lower())
 
 
-def remove_member(conv_id: str, actor: str | None, email: str, session=None) -> bool:
+def remove_member(conv_id: str, actor: str | None, email: str, session: Session | None = None) -> bool:
     """Sa propriétaire retire un membre ; faux si la conversation n'existe pas."""
     with within(session) as session:
         conv = judged(session, conv_id, "uninvite", actor)
@@ -129,7 +130,7 @@ def remove_member(conv_id: str, actor: str | None, email: str, session=None) -> 
         return conv is not None
 
 
-def leave(conv_id: str, actor: str | None, session=None) -> bool:
+def leave(conv_id: str, actor: str | None, session: Session | None = None) -> bool:
     """Un membre se retire lui-même ; faux si la conversation n'existe pas."""
     with within(session) as session:
         conv = judged(session, conv_id, "leave", actor)

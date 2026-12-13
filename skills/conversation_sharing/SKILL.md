@@ -58,6 +58,9 @@ d'autre.
 
 Une proposition ne vaut que pour le tour qui la suit. Si la personne n'y a pas dit oui, elle est
 abandonnée : le code la refuse ensuite, même après un oui tardif. En refaire une et la montrer.
+Le code refuse aussi une proposition que l'agent n'a pas montrée (aucun message de sa part
+avant la réponse), et une proposition faite pendant qu'un message de la personne attendait la fin
+du tour : ce message a été écrit avant qu'elle la voie. Dans les deux cas, la proposer à nouveau.
 Quand plusieurs propositions attendent, un `confirm` par proposition à laquelle la personne a dit
 oui, et seulement celles-là.
 
