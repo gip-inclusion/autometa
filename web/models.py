@@ -783,6 +783,8 @@ class AuditFinding(Base):
     grouped_by: Mapped[str | None] = mapped_column(Text)
     # Why: the message that told the author; a finding is told once, and shows in its conversation from then on.
     send_id: Mapped[int | None] = mapped_column(ForeignKey("audit_sends.id", ondelete="SET NULL"))
+    # Why: readers of the conversation see what an admin approved, which may differ from the model's correction.
+    told_correction: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (

@@ -85,6 +85,12 @@ def make_finding(message_id: int, **changes) -> int:
         return finding.id
 
 
+def drafted(page, text: str = "Message.", corrections: dict | None = None) -> dict:
+    """What the audit page sends back: the admin's wording, and the correction kept for each finding of the draft."""
+    draft = page("GET", URL).json()
+    return {"text": text, "corrections": {f["id"]: f["correction"] for f in draft["findings"]} | (corrections or {})}
+
+
 def told() -> dict[int, bool]:
     with get_db() as session:
         return {f: send_id is not None for f, send_id in session.execute(select(AuditFinding.id, AuditFinding.send_id))}
@@ -125,7 +131,7 @@ def test_the_draft_speaks_of_autometa_in_the_third_person_and_gathers_the_conver
 
     draft = page("GET", URL).json()
 
-    assert draft["findings"] == 2
+    assert [f["correction"] for f in draft["findings"]] == ["98 comptes, et non 96.", "50 et non 46."]
     assert draft["text"].startswith("Autometa s'est trompé dans la conversation « Acteurs du Morbihan » : ")
     assert "/c/abc12345" in draft["text"]
     assert "Ce qui est juste : 98 comptes, et non 96." in draft["text"]
@@ -135,9 +141,10 @@ def test_the_draft_speaks_of_autometa_in_the_third_person_and_gathers_the_conver
     assert " je " not in draft["text"].lower()
 
 
-@pytest.mark.parametrize(("method", "options"), [("GET", {}), ("POST", {"json": {"text": "Message."}})])
-def test_only_an_admin_drafts_or_sends_and_sending_needs_the_page_itself(page, method, options):
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_only_an_admin_drafts_or_sends_and_sending_needs_the_page_itself(page, method):
     finding = make_finding(make_conversation())
+    options = {"json": {"text": "Message.", "corrections": {finding: "98."}}} if method == "POST" else {}
 
     assert page(method, URL, user="someone@example.org", **options).status_code == 404
     if method == "POST":
@@ -150,7 +157,7 @@ def test_outside_production_no_message_leaves_and_the_conversation_is_only_marke
     finding = make_finding(make_conversation())
 
     assert page("GET", URL).json()["kind"] == "stamp"
-    assert page("POST", URL, json={"text": "Message."}).json() == {"kind": "stamp", "recipient": AUTHOR, "findings": 1}
+    assert page("POST", URL, json=drafted(page)).json() == {"kind": "stamp", "recipient": AUTHOR, "findings": 1}
 
     post.assert_not_called()
     assert (told(), sends()) == ({finding: True}, [("stamp", "sent", AUTHOR, ADMIN)])
@@ -161,7 +168,7 @@ def test_in_production_the_author_gets_a_slack_message_with_the_admin_s_wording(
     finding = make_finding(make_conversation())
 
     assert page("GET", URL).json()["kind"] == "dm"
-    answer = page("POST", URL, json={"text": "Autometa s'est trompé <!channel> : 98."})
+    answer = page("POST", URL, json=drafted(page, "Autometa s'est trompé <!channel> : 98."))
 
     assert answer.json() == {"kind": "dm", "recipient": AUTHOR, "findings": 1}
     lookup.assert_called_with("bot-token", AUTHOR)
@@ -175,7 +182,7 @@ def test_an_answer_read_in_a_slack_thread_is_corrected_in_that_thread(page, in_p
     _, post = in_production
     make_finding(make_conversation(thread_ts="1790.0042"))
 
-    assert page("POST", URL, json={"text": "Message."}).json()["kind"] == "thread"
+    assert page("POST", URL, json=drafted(page)).json()["kind"] == "thread"
 
     post.assert_called_once_with("bot-token", "C0CHANNEL1", "Message.", thread_ts="1790.0042")
 
@@ -185,7 +192,7 @@ def test_an_author_slack_does_not_know_gets_no_message_and_the_conversation_is_m
     lookup.return_value = None
     finding = make_finding(make_conversation())
 
-    assert page("POST", URL, json={"text": "Message."}).json()["kind"] == "stamp"
+    assert page("POST", URL, json=drafted(page)).json()["kind"] == "stamp"
 
     post.assert_not_called()
     assert told() == {finding: True}
@@ -194,9 +201,10 @@ def test_an_author_slack_does_not_know_gets_no_message_and_the_conversation_is_m
 def test_an_author_is_told_once(page, in_production):
     _, post = in_production
     make_finding(make_conversation())
-    page("POST", URL, json={"text": "Message."})
+    body = drafted(page)
+    page("POST", URL, json=body)
 
-    assert page("POST", URL, json={"text": "Message."}).status_code == 409
+    assert page("POST", URL, json=body).status_code == 409
     assert page("GET", URL).status_code == 409
     assert post.call_count == 1
 
@@ -204,17 +212,18 @@ def test_an_author_is_told_once(page, in_production):
 def test_two_admins_sending_at_once_tell_the_author_once(page, in_production, mocker):
     _, post = in_production
     make_finding(make_conversation())
+    body = drafted(page)
     read = audit_notify.untold
 
     def read_while_another_admin_sends(session, conversation_id):
         findings = read(session, conversation_id)
         mocker.patch("web.audit_notify.untold", read)
-        audit_notify.send(conversation_id, "Autre message.", "autre@example.org")
+        audit_notify.send(conversation_id, "Autre message.", {f.id: "98." for f in findings}, "autre@example.org")
         return findings
 
     mocker.patch("web.audit_notify.untold", side_effect=read_while_another_admin_sends)
 
-    assert page("POST", URL, json={"text": "Message."}).status_code == 409
+    assert page("POST", URL, json=body).status_code == 409
     assert post.call_count == 1
     assert sends() == [("dm", "sent", AUTHOR, "autre@example.org")]
 
@@ -226,15 +235,15 @@ def test_when_slack_refuses_nothing_is_marked_and_the_admin_can_try_again(page, 
     post.return_value = refusal
     finding = make_finding(make_conversation())
 
-    assert page("POST", URL, json={"text": "Message."}).status_code == 502
+    assert page("POST", URL, json=drafted(page)).status_code == 502
     assert (told(), sends()) == ({finding: False}, [("dm", "failed", AUTHOR, ADMIN)])
 
     post.side_effect, post.return_value = None, "1797.0002"
-    assert page("POST", URL, json={"text": "Message."}).status_code == 200
+    assert page("POST", URL, json=drafted(page)).status_code == 200
     assert told() == {finding: True}
 
 
-def test_the_conversation_shows_the_correction_once_its_author_is_told(page):
+def test_the_conversation_shows_the_correction_the_admin_approved_once_its_author_is_told(page):
     message = make_conversation()
     finding = make_finding(message)
 
@@ -243,12 +252,13 @@ def test_the_conversation_shows_the_correction_once_its_author_is_told(page):
 
     assert "audit-note" not in conversation()
 
-    page("POST", URL, json={"text": "Message."})
+    page("POST", URL, json=drafted(page, corrections={finding: "98 comptes actifs."}))
     html = conversation()
 
     assert "L'audit a relevé 1 erreur d'Autometa dans cette conversation." in html
     assert html.count("Autometa s'est trompé ici.") == 1
-    assert html.count("98 comptes, et non 96.") == 2
+    assert html.count("98 comptes actifs.") == 2
+    assert "98 comptes, et non 96." not in html
 
     with get_db() as session:
         session.get(AuditFinding, finding).status = "ignored"
@@ -263,7 +273,7 @@ def test_the_audit_page_offers_to_tell_the_author_then_says_who_did(page):
 
     assert "Prévenir l'auteur…" in findings()
 
-    page("POST", URL, json={"text": "Message."})
+    page("POST", URL, json=drafted(page))
     html = findings()
 
     assert "Prévenir l'auteur…" not in html

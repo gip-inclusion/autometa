@@ -430,13 +430,22 @@ async function auditNotice(button) {
     stamp: 'Aucun message Slack ne partira (auteur introuvable, ou hors production) : la correction sera seulement marquée dans la conversation.',
   }[draft.kind];
   box.replaceChildren();
-  const note = Object.assign(document.createElement('p'), { textContent: `${draft.findings} incident(s) de cette conversation. ${where}` });
+  const note = Object.assign(document.createElement('p'), { textContent: `${draft.findings.length} incident(s) de cette conversation. ${where}` });
   const text = Object.assign(document.createElement('textarea'), { className: 'form-control', value: draft.text });
+  // Why: la marque que voient les lecteurs de la conversation est la correction que l'admin garde ici, pas celle du modèle.
+  const corrections = draft.findings.map(finding => {
+    const field = Object.assign(document.createElement('input'), { className: 'form-control form-control-sm', value: finding.correction });
+    const label = Object.assign(document.createElement('p'), { textContent: `Correction marquée dans la conversation pour « ${finding.description} »` });
+    return { id: finding.id, label, field };
+  });
   const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Envoyer' });
   const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
-  send.onclick = () => { send.disabled = true; auditAct(url, { text: text.value }); };
+  send.onclick = () => {
+    send.disabled = true;
+    auditAct(url, { text: text.value, corrections: Object.fromEntries(corrections.map(c => [c.id, c.field.value])) });
+  };
   cancel.onclick = () => auditLoad(new URL(window.location.href));
-  box.append(note, text, send, cancel);
+  box.append(note, text, ...corrections.flatMap(c => [c.label, c.field]), send, cancel);
 }
 
 function auditSearch() {

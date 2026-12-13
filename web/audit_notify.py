@@ -66,12 +66,12 @@ def notice(conversation_id: str) -> dict:
         return {
             "kind": kind,
             "recipient": author,
-            "findings": len(findings),
+            "findings": [{"id": f.id, "description": f.description, "correction": f.correction} for f in findings],
             "text": wording(conversation_id, title, findings),
         }
 
 
-def send(conversation_id: str, text: str, admin: str) -> dict:
+def send(conversation_id: str, text: str, corrections: dict[int, str], admin: str) -> dict:
     """Takes the findings once, then tells the author; a refusal from Slack gives them back untold."""
     with get_db() as session:
         findings = untold(session, conversation_id)
@@ -103,6 +103,8 @@ def send(conversation_id: str, text: str, admin: str) -> dict:
         ).all()
         if len(claimed) != len(findings):
             raise HTTPException(status_code=409, detail="un autre envoi vient de prévenir l'auteur")
+        for finding in findings:
+            finding.told_correction = corrections[finding.id]
     ts = None
     if kind != "stamp":
         try:
@@ -121,10 +123,10 @@ def send(conversation_id: str, text: str, admin: str) -> dict:
 
 
 def notes(conversation_id: str) -> dict[int, list[str]]:
-    """The corrections to show in a conversation, by message: those its author has been told, unless ignored since."""
+    """The corrections an admin approved, by message: those its author has been told, unless ignored since."""
     with get_db() as session:
         rows = session.execute(
-            select(AuditFinding.message_id, AuditFinding.correction)
+            select(AuditFinding.message_id, AuditFinding.told_correction)
             .join(AuditSend, AuditSend.id == AuditFinding.send_id)
             .where(
                 AuditFinding.conversation_id == conversation_id,
