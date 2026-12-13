@@ -350,6 +350,66 @@ def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_w
     assert "1 conversation(s) abandonnée(s) après 2 nuits en échec" in models.posted.call_args_list[-2].args[0]
 
 
+def resumed_lines(posted) -> list[str]:
+    return [call.args[0] for call in posted.call_args_list if "est repris" in call.args[0]]
+
+
+def test_a_night_that_takes_up_an_unfinished_run_says_so_before_working(mocker):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    with get_db() as session:
+        session.add(AuditRun(kind="daily", status="incomplete", after_message_id=0, last_message_id=2))
+        session.flush()
+        run_id = session.scalar(select(AuditRun.id).where(AuditRun.status == "incomplete"))
+    mocker.patch("web.audit_run.write_material", side_effect=KeyError("aaa"))
+
+    with pytest.raises(KeyError):
+        audit_run.nightly(POLICY)
+
+    (line,) = resumed_lines(models.posted)
+    assert f"run {run_id}, il est repris" in line
+    assert "aaa" not in line
+    with get_db() as session:
+        assert session.get(AuditRun, run_id).stats["resumes"] == 1
+
+
+def test_a_run_killed_night_after_night_is_closed_with_its_conversations_unaudited_and_the_next_window_opens(mocker):
+    start_after()
+    make_conversation("aaa")
+    _, last = make_conversation("bbb")
+    models = Models(mocker)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, silent_run_minutes=0)
+    for step in ("plan_batches", "process"):
+        killed = mocker.patch(f"web.audit_run.{step}", side_effect=SystemExit)
+        with pytest.raises(SystemExit):
+            audit_run.nightly(policy)
+        mocker.stop(killed)
+    _, later = make_conversation("later")
+
+    run = audit_run.nightly(policy)
+
+    with get_db() as session:
+        given_up = session.scalar(select(AuditRun).where(AuditRun.last_message_id == last))
+        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["aaa", "bbb"])
+    assert (run.status, run.after_message_id, run.last_message_id) == ("closed", last, later)
+    assert len(resumed_lines(models.posted)) == 2
+    assert "2 conversation(s) abandonnée(s)" in models.posted.call_args_list[-2].args[0]
+
+
+def test_a_night_after_a_run_that_finished_says_nothing_at_the_start(mocker):
+    start_after()
+    make_conversation("aaa")
+    models = Models(mocker)
+    audit_run.nightly(POLICY)
+    make_conversation("bbb")
+
+    audit_run.nightly(POLICY)
+
+    assert resumed_lines(models.posted) == []
+    assert models.posted.call_count == 2
+
+
 def test_a_run_another_process_is_working_on_is_left_alone(mocker):
     start_after()
     make_conversation("aaa")
