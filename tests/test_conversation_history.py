@@ -415,6 +415,13 @@ def test_the_titles_are_those_of_the_users_latest_conversations_opened_before_th
     assert len(store.list_titles_before(ALICE, current.id, limit=1)) == 1
 
 
+def test_a_conversation_asked_from_slack_gets_no_titles_of_the_users_other_conversations():
+    conversation(ALICE, "Bonjour", title="Première")
+    current = store.create_conversation(user_id=ALICE, slack_thread=("C0123456789", "1765000000.000100"))
+
+    assert store.list_titles_before(ALICE, current.id, limit=15) == []
+
+
 @pytest.mark.parametrize("flag", ["--search", "--queries"])
 def test_search_leaves_out_the_current_conversation(monkeypatch, capsys, flag):
     earlier = conversation(ALICE, "Trafic de Dora")

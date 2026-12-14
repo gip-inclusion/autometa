@@ -128,7 +128,11 @@ class HistoryMixin:
 
     def list_titles_before(self, user_id: str, conv_id: str, limit: int) -> list:
         """Dernières conversations de la personne ouvertes avant celle-ci : date, identifiant, titre."""
-        opened = select(ConvModel.created_at).where(ConvModel.id == conv_id).scalar_subquery()
+        # Why: aucune pour une conversation venue de Slack ; ses réponses partent dans un fil, parfois d'un canal
+        # public, où les titres des conversations privées de la personne n'ont pas à être cités.
+        opened = (
+            select(ConvModel.created_at).where(ConvModel.id == conv_id, ConvModel.origin != "slack").scalar_subquery()
+        )
         stmt = (
             select(ConvModel.created_at, ConvModel.id, ConvModel.title)
             .where(
