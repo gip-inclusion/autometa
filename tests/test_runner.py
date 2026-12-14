@@ -476,6 +476,27 @@ def test_a_turn_that_closes_itself_has_no_engine_to_release(runner, mocker):
     mock_store.release_turn.assert_not_called()
 
 
+def test_an_engine_is_put_away_before_its_turn_closes_even_when_the_session_mark_cannot_be_written(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.set_engine_state.side_effect = RuntimeError("db blip")
+    order = []
+    mock_store.close_turn.side_effect = lambda *args: order.append("turn closed") or Closed(4)
+    running = make_running()
+
+    async def stream(**kwargs):
+        try:
+            running.revoked = True
+            yield make_event("assistant", "après")
+        finally:
+            order.append("engine put away")
+
+    runner.backend.send_message = stream
+
+    play(runner, running)
+
+    assert order == ["engine put away", "turn closed"]
+
+
 def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runner, mocker):
     patch_store(mocker)
     alert = mocker.patch.object(runner, "_maybe_alert_complexity", new=mocker.AsyncMock())
