@@ -312,13 +312,12 @@ class TaskRunner:
             try:
                 mine = list(self._running)
                 alive = await asyncio.to_thread(store.beat, mine)
-                for turn_id in set(mine) - alive:
-                    running = self._running.get(turn_id)
-                    # Why: le tour a été clos ailleurs (Arrêter dont le signal s'est perdu, balayage) : la
-                    # tâche qui le joue encore ici s'arrête d'écrire. Un tour déjà repris y repasse tant que sa
-                    # tâche vit : Arrêter a pu tomber avant que son moteur démarre, sans rien trouver à arrêter.
-                    if running:
-                        await self._revoke(running)
+                # Why: le tour a été clos ailleurs (Arrêter dont le signal s'est perdu, balayage) : la tâche qui le
+                # joue encore ici s'arrête d'écrire. Un tour déjà repris y repasse tant que sa tâche vit : Arrêter a pu
+                # tomber avant que son moteur démarre, sans rien trouver à arrêter. Les moteurs s'arrêtent ensemble :
+                # un à un, jusqu'à 5 s chacun, ils retarderaient le battement au-delà des 30 s du balayage.
+                taken_back = [self._running[turn_id] for turn_id in set(mine) - alive if turn_id in self._running]
+                await asyncio.gather(*(self._revoke(running) for running in taken_back))
             except Exception:
                 # Why: a DB blip must not kill the heartbeat — the sweep of every worker relies on it.
                 logger.exception("heartbeat loop iteration failed")

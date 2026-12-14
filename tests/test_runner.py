@@ -783,6 +783,28 @@ def test_heartbeat_revokes_the_local_turns_the_store_no_longer_lists(runner, moc
     runner.backend.cancel.assert_awaited_once_with("c2")
 
 
+def test_heartbeat_stops_the_engines_of_the_turns_taken_back_together_not_one_after_another(runner, mocker):
+    patch_store(mocker).beat.side_effect = lambda turn_ids: set()
+    taken_back = [make_running("c1", 1), make_running("c2", 2)]
+    runner._running = {running.turn.id: running for running in taken_back}
+    stopping = {"c1": asyncio.Event(), "c2": asyncio.Event()}
+
+    async def slow_cancel(conv_id):
+        stopping[conv_id].set()
+        await asyncio.gather(*(event.wait() for event in stopping.values()))
+
+    runner.backend.cancel = slow_cancel
+
+    async def _run():
+        heartbeat = asyncio.create_task(runner._heartbeat_loop())
+        await until(lambda: all(event.is_set() for event in stopping.values()))
+        await stop(heartbeat)
+
+    asyncio.run(_run())
+
+    assert all(running.revoked for running in taken_back)
+
+
 def test_heartbeat_stops_again_the_engines_of_a_turn_already_taken_back(runner, mocker):
     """Stop can land before the engine has started: the first cancel finds nothing to stop."""
     patch_store(mocker).beat.side_effect = lambda turn_ids: set()
