@@ -123,6 +123,9 @@ Une conversation `restricted` (« Privé ») n'est lue que par ses membres. Rien
   `/api/query`, n'en gardent ni titre ni extrait ; l'outil d'historique de l'agent ne la relit pas pour qui n'en est
   pas membre.
 
+Dans une conversation privée, la propriétaire qui écrit `@` suivi du prénom d'une personne en fait un membre,
+comme ailleurs : cette personne lit alors la conversation.
+
 Ce qu'elle publie reste visible de tous : rapports, tableaux de bord, fichiers sous `/interactive/`, pages Notion.
 Ses pièces jointes suivent le réglage.
 
