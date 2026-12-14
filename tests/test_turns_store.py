@@ -1,10 +1,11 @@
 """Tests des tours dans la base : un seul ouvert par conversation, pris une fois, clos une fois."""
 
 import threading
+import time
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from tests.conftest import truncate_all_tables
 from web.database import store
@@ -56,6 +57,21 @@ def age(conv_id: str, seconds: int, **columns) -> None:
             .where(TurnModel.conversation_id == conv_id)
             .values(**{column: past for column in columns or {"created_at": True}})
         )
+
+
+def waits_for_a_lock() -> None:
+    """Attend qu'une transaction de la base de test attende un verrou tenu par une autre."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with get_db() as session:
+            if session.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+                )
+            ):
+                return
+        time.sleep(0.02)
+    raise TimeoutError("aucune transaction n'attend de verrou")
 
 
 def returned(conv_id: str) -> list[str]:
@@ -240,6 +256,35 @@ def test_the_next_turn_waits_until_the_worker_of_a_stopped_turn_has_let_its_engi
 
     store.release_turn(stopped.id)
     assert store.take_turn("w2").question_id == resent.id
+
+
+def test_a_stop_landing_while_a_worker_takes_the_turn_still_holds_the_next_one(mocker):
+    conv_id, _ = ready("q0")
+    locked, go_on = threading.Event(), threading.Event()
+    calls = []
+
+    def now():
+        calls.append(None)
+        # Why: le second appel de `take_turn` tombe après la prise du verrou de la ligne, avant sa validation.
+        if len(calls) == 2:
+            locked.set()
+            go_on.wait(10)
+        return utcnow()
+
+    mocker.patch("web.stores.turns.utcnow", side_effect=now)
+    taking = threading.Thread(target=store.take_turn, args=("w1",))
+    taking.start()
+    locked.wait(10)
+    stopping = threading.Thread(target=store.close_turn, args=(conv_id, STOPPED))
+    stopping.start()
+    waits_for_a_lock()
+    go_on.set()
+    taking.join()
+    stopping.join()
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.take_turn("w2") is None
 
 
 def test_a_stopped_turn_whose_worker_went_silent_does_not_hold_the_next_one():

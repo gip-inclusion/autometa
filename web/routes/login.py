@@ -61,8 +61,9 @@ def unreachable(request: Request) -> Response:
 @router.get("/login", dependencies=[can("enter", "site")])
 async def login(request: Request, wanted: str = Query("/", alias="next")):
     # Why: seule une adresse de ce site est suivie au retour ; « //hôte », « /\hôte » ou un caractère
-    # de contrôle, que le navigateur retire, en sortiraient.
-    local = re.fullmatch(r"/(?![/\\])[^\\\x00-\x20]*", wanted)
+    # de contrôle, que le navigateur retire, en sortiraient. Bornée à 1 Ko : le cookie de session qui la garde
+    # jusqu'au retour, avec l'état de la connexion, doit tenir dans les 4 Ko qu'un navigateur accepte.
+    local = re.fullmatch(r"/(?![/\\])[^\\\x00-\x20]{0,1023}", wanted)
     request.session["next"] = wanted if local else "/"
     try:
         return await provider().authorize_redirect(request, config.OIDC_REDIRECT_URL)

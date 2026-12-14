@@ -1,16 +1,19 @@
-"""Redis injoignable, le runner démarre, prend les tours et les joue jusqu'au bout : seuls les signaux se perdent."""
+"""Le runner reprend : tours joués malgré Redis injoignable, conversations laissées en cours par l'ancien code."""
 
 import asyncio
 import socket
+from datetime import timedelta
 
+import fakeredis.aioredis
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from tests.conftest import truncate_all_tables
 from web.agents.fake import FakeBackend
 from web.database import store
 from web.db import get_db
-from web.models import Turn
+from web.helpers import utcnow
+from web.models import Conversation, Turn
 from web.runner import TaskRunner
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
@@ -21,6 +24,35 @@ def turn_ends(conv_id: str) -> list[tuple[str, str | None]]:
         return [
             tuple(row) for row in session.execute(select(Turn.status, Turn.outcome).filter_by(conversation_id=conv_id))
         ]
+
+
+def test_a_conversation_the_old_code_left_running_is_released_within_a_minute_of_the_deploy(mocker):
+    """L'ancien code n'écrivait pas de ligne `turns` : une conversation qu'il a laissée en cours est rendue vite."""
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    store.add_message(conv_id, "user", "q0")
+    store.update_conversation(conv_id, needs_response=True)
+    with get_db() as session:
+        session.execute(
+            update(Conversation).where(Conversation.id == conv_id).values(updated_at=utcnow() - timedelta(seconds=31))
+        )
+    runner = TaskRunner()
+
+    async def scenario():
+        sweep = asyncio.create_task(runner._sweep_loop())
+        async with asyncio.timeout(5):
+            while store.get_conversation(conv_id, include_messages=False).needs_response:
+                await asyncio.sleep(0.05)
+        sweep.cancel()
+        await asyncio.gather(sweep, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
+        ("user", "q0"),
+        ("assistant", "*Interrompu (tâche bloquée).*"),
+    ]
 
 
 @pytest.mark.parametrize("outage", ["refused", "silent"])

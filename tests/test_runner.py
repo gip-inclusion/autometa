@@ -642,6 +642,49 @@ def test_cancel_revokes_only_the_turn_it_closed_when_this_process_runs_it(runner
     assert runner.backend.cancel.await_count == revoked
 
 
+def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops_it(mocker, fake_redis):
+    patch_store(mocker).close_turn.return_value = Closed(5)
+    stopping, playing = make_runner(mocker, fake_redis), make_runner(mocker, fake_redis)
+    running = playing._running[5] = make_running("c1", 5)
+
+    async def _run():
+        listening = asyncio.create_task(playing._revocation_loop())
+        while (await fake_redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
+            await asyncio.sleep(0.01)
+        await stopping.cancel("c1")
+        await until(lambda: running.revoked)
+        await stop(listening)
+
+    asyncio.run(_run())
+
+    playing.backend.cancel.assert_awaited_with("c1")
+
+
+def test_cancel_still_closes_the_turn_when_redis_cannot_carry_its_revocation(runner, mocker, caplog):
+    patch_store(mocker).close_turn.return_value = Closed(5)
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    with caplog.at_level(logging.WARNING, logger="web.runner"):
+        assert asyncio.run(runner.cancel("c1")) is True
+
+    assert "revocation of turn 5 not published" in caplog.text
+
+
+def test_the_revocation_listener_outlives_a_redis_outage(runner, mocker, caplog):
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    async def _run():
+        listening = asyncio.create_task(runner._revocation_loop())
+        await asyncio.sleep(0.2)
+        alive = not listening.done()
+        await stop(listening)
+        return alive
+
+    with caplog.at_level(logging.WARNING, logger="web.runner"):
+        assert asyncio.run(_run()), "revocation listener died on a Redis outage"
+    assert "revocation signals unavailable" in caplog.text
+
+
 def test_cancel_all_backends_calls_get_agent_for_both_backends_when_fallback_configured(runner, mocker):
     mocker.patch("web.runner.config.AGENT_BACKEND", "cli")
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "cli-ollama")
@@ -784,6 +827,25 @@ def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mock
     assert [call.args for call in notify_done.await_args_list] == [("dead-worker", 9), ("before-the-table", 3)]
 
 
+def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_lives(runner, mocker, fake_redis):
+    mock_store = patch_store(mocker)
+    mock_store.lost_turns.return_value = [("played-by-old-code", None), ("old-worker-gone", None)]
+    mock_store.last_user_message_id.return_value = 3
+    _, notify_done = patch_signals(mocker, runner)
+
+    async def _run():
+        await fake_redis.set("autometa:running:played-by-old-code", "old-alive")
+        await fake_redis.set("autometa:worker:old-alive", "1")
+        await fake_redis.set("autometa:running:old-worker-gone", "old-dead")
+        sweep = asyncio.create_task(runner._sweep_loop())
+        await until(lambda: notify_done.await_count == 1)
+        await stop(sweep)
+
+    asyncio.run(_run())
+
+    assert [call.args[0] for call in mock_store.close_turn.call_args_list] == ["old-worker-gone"]
+
+
 def test_sweep_signals_nothing_for_a_turn_someone_else_already_closed(runner, mocker):
     mock_store = patch_store(mocker)
     mock_store.lost_turns.return_value = [("c1", 4)]
@@ -878,6 +940,21 @@ def test_a_signal_redis_cannot_take_is_dropped_with_a_warning(runner, mocker, ca
         asyncio.run(getattr(runner, name)(*args))
 
     assert "not published" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [("submit", ("c1\r\nFAUX", 3, "p")), ("notify", ("c1\r\nFAUX",)), ("notify_done", ("c1\r\nFAUX", 42))],
+)
+def test_a_conversation_id_is_logged_without_its_line_breaks(runner, mocker, caplog, name, args):
+    patch_store(mocker).submit_turn.return_value = False
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    with caplog.at_level(logging.INFO, logger="web.runner"):
+        asyncio.run(getattr(runner, name)(*args))
+
+    logged = [r.getMessage() for r in caplog.records if "FAUX" in r.getMessage()]
+    assert logged and all("c1FAUX" in line and "\n" not in line for line in logged)
 
 
 @pytest.mark.parametrize("error", [RedisConnectionError("down"), OSError("no route")])
