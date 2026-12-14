@@ -436,9 +436,9 @@ def close(run_id: int) -> AuditRun:
             **run.stats,
             "severities": severities,
             "failed_batches": failed,
-            "unaudited_conversations": [
+            "unaudited_conversations": sorted(
                 c for b in run.batches if b["status"] == "abandoned" for c in b["conversations"]
-            ],
+            ),
             **{key: sum(b.get(key, 0) for b in run.batches) for key in ("attached", "refuted", "unverified")},
         }
         run.status = "incomplete" if failed else "closed"
