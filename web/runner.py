@@ -188,9 +188,13 @@ class TaskRunner:
         last = await asyncio.to_thread(store.last_user_message_id, conv_id)
         # Why: la tâche qui joue ici ce tour cesse d'écrire avant que « Interrompu » soit posé, pas après. Elle ne
         # peut être que le tour visé, ou un tour déjà clos ailleurs, qui n'a plus rien à écrire non plus.
-        for running in self._running.values():
-            if running.turn.conversation_id == conv_id and question_id in (None, running.turn.question_id):
-                running.revoked = True
+        local = [
+            running
+            for running in self._running.values()
+            if running.turn.conversation_id == conv_id and question_id in (None, running.turn.question_id)
+        ]
+        for running in local:
+            running.revoked = True
         # Why: la base libère la conversation, rend la file et écrit « Interrompu » d'un seul geste, avant les
         # jusqu'à 5 s de l'arrêt des moteurs : un renvoi est accepté aussitôt, et le tour arrêté, clos ici, ne
         # pourra plus rien clore ni faire partir à sa fin.
@@ -198,8 +202,9 @@ class TaskRunner:
             store.close_turn, conv_id, STOPPED, note="*Interrompu.*", question_id=question_id
         )
         if closed is None and question_id is not None:
-            # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux.
-            return False
+            # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux. Joué ici, il a
+            # pu se clore lui-même, « Interrompu », avant cette clôture : il est bien arrêté.
+            return bool(local)
         await self.notify_done(conv_id, last)
         if closed:
             await self._take_back(conv_id, closed.turn_id)
@@ -442,6 +447,10 @@ class TaskRunner:
     async def _finish(self, running: Running, outcome: str, note: str | None) -> None:
         """Clôt le tour dans la base, qui dit quoi faire ensuite : enchaîner le tour qu'elle a ouvert, ou finir."""
         turn = running.turn
+        # Why: un tour repris se clôt « Interrompu », quelle que soit la façon dont sa tâche en est sortie : sa clôture
+        # peut passer avant celle d'Arrêter, ou rester la seule si celle-ci échoue. La première des deux écrit la note.
+        if running.revoked:
+            outcome, note = STOPPED, "*Interrompu.*"
         # Why: sortir d'abord de ce que joue ce processus — le tour que la clôture peut ouvrir dans la même
         # conversation est alors prenable aussitôt, et un tour que la base n'a pas pu clore cesse de battre.
         self._running.pop(turn.id, None)
