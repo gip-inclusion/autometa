@@ -145,7 +145,7 @@ def test_two_findings_with_the_same_key_are_both_kept(tmp_path):
         assert session.scalar(select(func.count()).select_from(AuditFinding)) == 2
 
 
-def test_an_open_run_is_imported_closed_and_an_abandoned_one_is_left_out(tmp_path):
+def test_an_open_run_is_imported_closed_but_unaudited_and_an_abandoned_one_is_left_out(tmp_path):
     folder = write_folder(
         tmp_path,
         {1: (run(1, status="ouvert"), [finding()]), 2: (run(2, status="abandonné"), [finding(message_id=250)])},
@@ -154,7 +154,7 @@ def test_an_open_run_is_imported_closed_and_an_abandoned_one_is_left_out(tmp_pat
     assert import_folder(folder)["runs"] == 1
 
     with get_db() as session:
-        assert [(r.id, r.status) for r in session.scalars(select(AuditRun))] == [(1, "closed")]
+        assert [(r.id, r.status, r.audited) for r in session.scalars(select(AuditRun))] == [(1, "closed", False)]
         assert session.scalar(select(func.count()).select_from(AuditFinding)) == 1
 
 

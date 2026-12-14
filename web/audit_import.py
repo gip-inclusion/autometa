@@ -65,7 +65,7 @@ def import_issues(session, folder: Path) -> int:
 
 
 def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, int]:
-    """Runs that are not yet in the tables, with their findings; an open run comes in closed, an abandoned one stays out."""
+    """Runs not yet in the tables, with their findings; an open run comes in closed but unaudited, an abandoned one stays out."""
     with get_db() as session:
         counts = {"criteria": import_criteria(session, folder), "issues": import_issues(session, folder)}
         session.flush()
@@ -83,7 +83,7 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
                     id=run.id,
                     kind=run.kind,
                     status="closed",
-                    audited=run.id not in unaudited,
+                    audited=run.status == "clos" and run.id not in unaudited,
                     after_message_id=run.after_message_id,
                     last_message_id=run.last_message_id,
                     stats=run.stats,
