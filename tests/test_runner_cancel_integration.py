@@ -204,3 +204,45 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
         ("user", "q1"),
         ("assistant", "Réponse factice : q1"),
     ]
+
+
+class Chatty(FakeBackend):
+    """Un moteur qui appelle des outils sans fin, un à chaque passage de la boucle, jusqu'à son arrêt."""
+
+    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None):
+        stop = self._stops[conversation_id] = asyncio.Event()
+        try:
+            while not stop.is_set():
+                yield AgentMessage(type="tool_use", content={"tool": "Bash", "input": {"command": "true"}})
+                await asyncio.sleep(0)
+        finally:
+            self._stops.pop(conversation_id, None)
+
+
+def test_nothing_is_written_under_the_stop_note_when_this_process_runs_the_turn(mocker):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.config.MAX_TOOL_CALLS", 0)
+    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.get_agent", return_value=Chatty())
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0")
+    runner = TaskRunner()
+
+    async def scenario():
+        await runner.submit(conv_id, question.id, question.content)
+        consumer = asyncio.create_task(runner._consumer_loop())
+        async with asyncio.timeout(10):
+            while len(store.get_conversation(conv_id).messages) < 5:
+                await asyncio.sleep(0.01)
+        await runner.cancel(conv_id)
+        async with asyncio.timeout(10):
+            while runner._running:
+                await asyncio.sleep(0.01)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert store.get_conversation(conv_id).messages[-1].content == "*Interrompu.*"

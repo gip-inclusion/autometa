@@ -179,6 +179,11 @@ class TaskRunner:
     async def cancel(self, conv_id: str, question_id: int | None = None) -> bool:
         """Arrête le tour en cours, ou seulement celui de `question_id` ; faux si ce tour-là n'est plus en cours."""
         last = await asyncio.to_thread(store.last_user_message_id, conv_id)
+        # Why: la tâche qui joue ici ce tour cesse d'écrire avant que « Interrompu » soit posé, pas après. Elle ne
+        # peut être que le tour visé, ou un tour déjà clos ailleurs, qui n'a plus rien à écrire non plus.
+        for running in self._running.values():
+            if running.turn.conversation_id == conv_id and question_id in (None, running.turn.question_id):
+                running.revoked = True
         # Why: la base libère la conversation, rend la file et écrit « Interrompu » d'un seul geste, avant les
         # jusqu'à 5 s de l'arrêt des moteurs : un renvoi est accepté aussitôt, et le tour arrêté, clos ici, ne
         # pourra plus rien clore ni faire partir à sa fin.

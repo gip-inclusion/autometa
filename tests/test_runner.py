@@ -635,18 +635,20 @@ def test_cancel_closes_the_turn_before_the_engines_have_stopped(runner, mocker):
 
 
 @pytest.mark.parametrize(
-    ("closed", "revoked"),
-    [(Closed(4), True), (Closed(5), False), (Closed(None), False), (None, False)],
-    ids=["turn running here", "turn running elsewhere", "conversation without a turn", "nothing to close"],
+    ("closed", "conv_id", "revoked", "engines_stopped"),
+    [(Closed(4), "c1", True, 1), (None, "c1", True, 0), (Closed(5), "c2", False, 0)],
+    ids=["turn running here", "turn already closed elsewhere", "turn of another conversation"],
 )
-def test_cancel_revokes_only_the_turn_it_closed_when_this_process_runs_it(runner, mocker, closed, revoked):
+def test_cancel_stops_the_writes_of_the_turn_this_process_runs_in_the_conversation(
+    runner, mocker, closed, conv_id, revoked, engines_stopped
+):
     patch_store(mocker).close_turn.return_value = closed
-    running = runner._running[4] = make_running()
+    running = runner._running[4] = make_running(conv_id)
 
     asyncio.run(runner.cancel("c1"))
 
     assert running.revoked is revoked
-    assert runner.backend.cancel.await_count == revoked
+    assert runner.backend.cancel.await_count == engines_stopped
 
 
 def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops_it(mocker, fake_redis):
