@@ -67,7 +67,7 @@ def criterion(code="A2", status="actif") -> dict:
     }
 
 
-def issue(code="S1", findings=()) -> dict:
+def issue(code="S1", findings=(), **changes) -> dict:
     return {
         "code": code,
         "title": "Totaux recopiés à la main",
@@ -75,6 +75,7 @@ def issue(code="S1", findings=()) -> dict:
         "signature": "total faux",
         "action": "Calculer par le code.",
         "findings": list(findings),
+        **changes,
     }
 
 
@@ -100,6 +101,23 @@ def test_import_writes_runs_findings_issues_and_criteria(tmp_path):
             ("unverified", "to_triage", None),
         ]
         assert rows[0].message_at.isoformat() == "2026-12-08T09:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [
+        ({"status": "ouvert"}, "to_triage"),
+        ({"status": "régression"}, "to_triage"),
+        ({"status": "livré"}, "watched"),
+        ({"status": "résolu"}, "ignored"),
+        ({"status": "ouvert", "notion_page_id": "page-s1"}, "accepted"),
+    ],
+)
+def test_an_issue_keeps_its_local_status_and_one_with_a_ticket_comes_in_accepted(tmp_path, local, expected):
+    import_folder(write_folder(tmp_path, {1: (run(1), [])}, issues=[issue(**local)]))
+
+    with get_db() as session:
+        assert session.scalar(select(AuditIssue.status)) == expected
 
 
 def test_two_findings_with_the_same_key_are_both_kept(tmp_path):

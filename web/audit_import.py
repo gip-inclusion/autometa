@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 VERIFICATION = {"confirmé": "confirmed", "partiel": "partial", "non vérifié": "unverified"}
 CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
+# Why: a delivered fix is watched for a return, a resolved issue is settled; a regression asks again.
+ISSUE_STATUS = {"ouvert": "to_triage", "régression": "to_triage", "livré": "watched", "résolu": "ignored"}
 
 
 def moment(value: str | None) -> datetime | None:
@@ -53,7 +55,7 @@ def import_issues(session, folder: Path) -> int:
             action=issue.action,
             criteria=issue.criteria,
             signature=issue.signature,
-            status="to_triage",
+            status="accepted" if issue.notion_page_id else ISSUE_STATUS[issue.status],
             notion_page_id=issue.notion_page_id,
             created_at=moment(issue.created_at) or func.now(),
         )
