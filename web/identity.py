@@ -62,7 +62,10 @@ def require_user(request: Request) -> None:
 def refuse(request: Request, exc: LoginRequired) -> Response:
     """Une page demandée par un navigateur part vers la connexion ; tout le reste reçoit un 401."""
     if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-        wanted = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        # Why: l'adresse telle que le navigateur l'a écrite ; décodée, un %20 serait refusé et un %2F, %3F ou %23
+        # mènerait ailleurs.
+        raw, query = request.scope["raw_path"], request.scope["query_string"]
+        wanted = raw + b"?" + query if query else raw
         return RedirectResponse(f"/login?next={quote(wanted, safe='')}", status_code=303)
     # Why: htmx recharge la page sur cet en-tête, et la page rechargée part vers la connexion.
     return JSONResponse({"error": "Connexion requise"}, status_code=401, headers={"HX-Refresh": "true"})

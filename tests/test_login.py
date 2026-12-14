@@ -114,6 +114,23 @@ def test_a_page_asked_by_a_browser_is_sent_to_login_with_its_address(app_mode, c
     assert response.headers["location"] == "/login?next=%2Fc%2Fabc%3Fx%3D1"
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/connaissances/sites/mon%20site.md",
+        "/connaissances/a%3Fb.md?x=1",
+        "/connaissances/a%23b.md",
+        "/connaissances/a%2Fb.md",
+    ],
+    ids=["espace", "point d'interrogation", "dièse", "barre oblique"],
+)
+def test_after_login_the_browser_comes_back_to_the_address_it_asked_as_it_wrote_it(app_mode, client, address):
+    refused = client.get(address, headers={"Accept": "text/html"})
+    wanted = parse_qs(urlsplit(refused.headers["location"]).query)["next"][0]
+
+    assert sign_in(client, MEMBER, wanted=wanted).headers["location"] == address
+
+
 @pytest.mark.parametrize("mode", ["proxy", "app"])
 @pytest.mark.parametrize(
     ("origin", "allowed"), [("https://tableaux.example.org", True), ("https://ailleurs.example.org", False)]
