@@ -137,11 +137,20 @@ def test_what_cannot_be_done_is_refused_and_changes_nothing(post, url, body, cod
 
 
 @pytest.mark.parametrize("status", ["accepted", "to_triage"])
-def test_an_issue_with_a_ticket_is_not_merged_whatever_its_status(post, status):
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/audit/issues/S1/merge", {"into": "S2"}),
+        ("/api/audit/findings/{finding}/issue", {"issue": "S2"}),
+        ("/api/audit/findings/{finding}/issue", {"issue": ""}),
+        ("/api/audit/findings/{finding}/issue", {"title": "Nouveau problème"}),
+    ],
+)
+def test_the_findings_of_an_issue_with_a_ticket_stay_in_it_whatever_its_status(post, status, url, body):
     (finding,) = make_issue("S1", status=status, ticket="page-s1")
     make_issue("S2", findings=0)
 
-    answer = post("/api/audit/issues/S1/merge", {"into": "S2"})
+    answer = post(url.format(finding=finding), body)
 
     assert (answer.status_code, answer.json()["detail"]) == (409, "ce problème a un ticket : ses incidents y restent")
     assert issues() == {"S1": status, "S2": "to_triage"}

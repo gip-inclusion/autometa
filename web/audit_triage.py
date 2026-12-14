@@ -61,6 +61,8 @@ def regroup(finding_id: int, admin: str, code: str = "", title: str = "") -> str
         finding = session.get(AuditFinding, finding_id)
         if finding is None:
             raise HTTPException(status_code=404, detail="incident introuvable")
+        if finding.issue_id is not None:
+            without_ticket(session.get(AuditIssue, finding.issue_id))
         issue = None
         if title:
             issue = AuditIssue(
