@@ -409,7 +409,7 @@ class TaskRunner:
             # Why: le disque des serveurs est vidé à chaque redémarrage, et l'agent lit les pièces jointes par leur chemin ;
             # ici, dans la tâche de la conversation, un téléchargement lent ne retient pas la boucle qui sert tout le monde.
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
-            engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend())
+            engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend(), turn.question_id)
             may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
             # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
             if running.revoked:
@@ -429,7 +429,7 @@ class TaskRunner:
                         "agent.limit_reset": end.limit_reset,
                     },
                 )
-                engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback)
+                engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback, turn.question_id)
                 # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
                 # streamerait une réponse dans un tour abandonné.
                 if running.revoked:
@@ -875,7 +875,7 @@ def limit_notice(limit_message: str, reset_iso: str | None) -> str:
     )
 
 
-def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
+def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
     """Session native du moteur et rattrapage des tours qu'il n'a pas vus, jusqu'à la question du tour."""
     state = store.get_engine_state(conv_id, backend)
     session_id = state["session_id"] or str(uuid.uuid4())
@@ -883,12 +883,12 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
         session_sync.download_session(session_id)
     resumable = session_sync.get_session_path(session_id).exists()
     seen = state["seen_through"] if resumable else None
-    messages = store.get_messages_since(conv_id, seen or 0)
-    questions = [m.id for m in messages if m.type == "user"]
+    # Why: une question posée après celle du tour (un renvoi après Arrêter) n'est pas la sienne.
+    messages = [m for m in store.get_messages_since(conv_id, seen or 0) if m.id <= question_id]
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], questions[-1])
+        return EngineTurn(backend, session_id, [], question_id)
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -898,8 +898,9 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
 
     # Why: ce qui suit la dernière question vue (sa réponse, « Interrompu », les alertes) est déjà dans la
     # session ou n'est que du bruit — le rattrapage part de la question suivante, et s'arrête avant celle
-    # du tour, qui arrive comme prompt.
-    history = build_catchup([m for m in messages if questions[0] <= m.id < questions[-1]])
+    # du tour, qui arrive comme prompt. Une session qui a déjà vu cette question (relance) n'a rien à rattraper.
+    start = min((m.id for m in messages if m.type == "user"), default=question_id)
+    history = build_catchup([m for m in messages if start <= m.id < question_id])
     if history and not resumable:
         # Why: amorcer une session envoie le transcript au moteur — donc à un tiers quand c'est le secours.
         # Les plafonds du rattrapage bornent cet égress, et sa taille est tracée.
@@ -911,7 +912,7 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, questions[-1])
+    return EngineTurn(backend, session_id, history, question_id)
 
 
 runner = TaskRunner()
