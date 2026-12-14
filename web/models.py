@@ -90,6 +90,8 @@ class Message(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     raw_events: Mapped[str | None] = mapped_column(Text)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Why: un message parti de la file d'attente a été écrit pendant un tour, avant d'en avoir lu la fin ; NULL sinon.
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
 
