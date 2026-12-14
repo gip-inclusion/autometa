@@ -12,6 +12,8 @@ from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
 
 EXCHANGES = ("user", "assistant", "report")
+# Why: d'une conversation demandée depuis Slack, le sujet est souvent dans le fil cité plus que dans la demande.
+SEARCHED = (*EXCHANGES, "slack_context")
 
 
 def cited_conversation(cited: str):
@@ -110,7 +112,7 @@ def main() -> None:
 
     if text is not None:
         try:
-            search(text, EXCHANGES if args.search is not None else ("tool_use",), user_email)
+            search(text, SEARCHED if args.search is not None else ("tool_use",), user_email)
         except OperationalError as error:
             # 57014 : requête annulée, ici par le délai que le store fixe à la recherche.
             if error.orig.pgcode != "57014":
@@ -125,9 +127,9 @@ def main() -> None:
             parser.error("--read needs --at, the position given by --search or --queries")
         conversation = cited_conversation(args.read)
         first, last = max(args.at - args.span, 1), args.at + args.span
-        # Why: les appels d'outils et leurs sorties ne se relisent que dans ses propres conversations ; d'une
-        # conversation citée par son lien, seuls les échanges se lisent, comme avec --show.
-        types = (*EXCHANGES, "tool_use", "tool_result") if conversation.user_id == user_email else EXCHANGES
+        # Why: les appels d'outils, leurs sorties et le fil Slack ne se relisent que dans ses propres conversations ;
+        # d'une conversation citée par son lien, seuls les échanges se lisent, comme avec --show.
+        types = (*SEARCHED, "tool_use", "tool_result") if conversation.user_id == user_email else EXCHANGES
         print(f"# {conversation.title or 'Sans titre'} — messages #{first} à #{last}")
         print_messages(store.read_messages(conversation.id, types, first, last))
     else:

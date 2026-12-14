@@ -117,6 +117,19 @@ def test_search_ranks_a_passage_with_the_rare_word_before_a_more_recent_one_with
     assert out.index(precise.id) < out.index(vague.id)
 
 
+def test_search_finds_a_conversation_by_the_slack_thread_it_was_asked_from(monkeypatch, capsys):
+    conv = conversation(ALICE, "Tu peux regarder ?")
+    message(conv.id, "slack_context", "Dans le canal : les orientations du Var ont chuté en novembre.")
+
+    run(monkeypatch, "--search", "orientations")
+    found = capsys.readouterr().out
+    run(monkeypatch, "--read", conv.id, "--at", "2")
+
+    assert f"/c/{conv.id}" in found
+    assert " #2 " in found
+    assert "--- #2 slack_context" in capsys.readouterr().out
+
+
 def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, capsys):
     conv = conversation(ALICE, "Bonjour")
     message(conv.id, "assistant", "Les orientations se comptent par structure.")
