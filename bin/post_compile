@@ -42,13 +42,6 @@ fi
 chmod +x "$HOME/bin/claude"
 "$HOME/bin/claude" --version || true
 
-# Scalingo rejects images over 2 GB. The installer's own copy of the CLI (~280 MB) is
-# dead weight once copied to bin/, and so are the dependencies' test suites (~165 MB):
-# nothing imports a tests/ package at runtime.
-rm -rf "$HOME/.local/share/claude" "$HOME/.local/bin/claude"
-find "$HOME/.scalingo/python/lib" -path '*/site-packages/*' -type d -name tests -prune -exec rm -rf {} +
-echo "-----> Removed the installer's CLI copy and the dependencies' test suites"
-
 # Mark onboarding as complete so the CLI skips the interactive setup wizard
 # (theme selection, login method) which doesn't work in non-interactive terminals.
 # Auth is handled via CLAUDE_CODE_OAUTH_TOKEN env var instead.
@@ -60,3 +53,12 @@ echo "-----> Created ~/.claude.json (onboarding bypass)"
 
 "$(dirname "$0")/install_merman.sh" \
     || echo "-----> WARNING: merman-cli not installed, Slack cards will name charts without showing them"
+
+# Scalingo rejects images over 2 GB. The installer's own copy of the CLI (~280 MB) is
+# dead weight once copied to bin/, and so are the dependencies' test suites (~165 MB):
+# nothing imports a tests/ package at runtime. The buildpack installs with `uv sync --compile-bytecode`
+# (~190 MB of __pycache__): each container recompiles what it imports, a slower boot traded for room.
+# Last step, since the installers above write bytecode again when they run Python.
+rm -rf "$HOME/.local/share/claude" "$HOME/.local/bin/claude"
+find "$HOME/.scalingo/python/lib" -path '*/site-packages/*' -type d \( -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
+echo "-----> Removed the installer's CLI copy, the dependencies' test suites and bytecode"

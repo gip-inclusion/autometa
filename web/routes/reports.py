@@ -3,7 +3,6 @@
 import json
 import logging
 import re
-import unicodedata
 
 import httpx
 import markdown as md
@@ -12,7 +11,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from markupsafe import Markup
 
-from lib import notion
+from lib import ascii_text, notion
 from web.config import ADMIN_USERS
 from web.database import get_db, store
 from web.deps import get_current_user, templates
@@ -45,8 +44,7 @@ def rapport_txt(report_id: int):
 
 def download_filename(report: Report) -> str:
     """Nom du fichier téléchargé, tiré du titre et replié sur le numéro quand le titre ne donne rien."""
-    ascii_title = unicodedata.normalize("NFKD", report.title or "").encode("ascii", "ignore").decode()
-    slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
+    slug = ascii_text.slug(report.title or "")
     return f"{slug}.md" if slug else f"rapport-{report.id}.md"
 
 

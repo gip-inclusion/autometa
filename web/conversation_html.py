@@ -372,7 +372,7 @@ def output(conv_id: str, running: bool) -> dict:
 
 
 def progress(messages: list[tuple[int, str, str]]) -> str:
-    """What the agent is doing, from the last message that says it: a tool call, an answer, an API call retried."""
+    """What the agent is doing, from the last message that says it: a tool call, an answer, an API call retried, a summary."""
     for _, kind, content in reversed(messages):
         if kind == "assistant":
             return "Appel modèle · génération de la réponse"
@@ -383,6 +383,13 @@ def progress(messages: list[tuple[int, str, str]]) -> str:
             status = f" · dernier statut {read['error_status']}" if read.get("error_status") not in (None, "") else ""
             tries = f"{read.get('attempt', '?')}/{read.get('max_retries', '?')}"
             return f"Appel API · tentative {tries}{status} · {read.get('error') or 'erreur'}"
+        if read.get("subtype") == "status":
+            if read.get("status") == "compacting":
+                return (
+                    "Votre conversation est longue : Autometa fait le point pour mieux vous répondre, "
+                    "cela prend un peu plus de temps."
+                )
+            return "Appel modèle · génération de la réponse"
         if kind == "user":
             break
     return ""

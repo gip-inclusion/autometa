@@ -2,12 +2,11 @@
 
 import math
 import re
-import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote
 
-from lib import notion
+from lib import ascii_text, notion
 from web import config
 
 # Why: Priorité, Période, Estimation et les statuts d'avancement de dev sont des décisions d'équipe.
@@ -178,7 +177,7 @@ def format_context(context: dict) -> str:
 
 def normalize(text: str) -> str:
     """Texte en minuscules, sans accents."""
-    return unicodedata.normalize("NFKD", text.replace("’", "'")).encode("ascii", "ignore").decode().lower()
+    return ascii_text.fold(text.replace("’", "'")).lower()
 
 
 def keywords(text: str) -> list[str]:

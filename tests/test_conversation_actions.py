@@ -203,8 +203,9 @@ def test_a_call_nested_too_deep_keeps_a_pill_and_breaks_neither_the_page_nor_its
     shown = described(call, '{"output": ' + DEEP + ', "api_calls": [{"source": "matomo"}]}')
 
     assert rendered(shown).startswith('<div class="action-pill')
-    # Why: selon la pile disponible, la lecture du JSON s'arrête (le texte tel quel), l'écriture de sa valeur
-    # s'arrête (rien), ou les deux tiennent (la valeur entière).
+    # Why: selon la pile de la machine, c'est la lecture du JSON ou l'écriture de sa valeur qui s'arrête à cette
+    # profondeur (le texte tel quel, ou rien), ou aucune des deux quand la pile est grande (make sous macOS
+    # porte la limite à 64 Mo) : la valeur entière.
     assert value_text(call, "", None) in (None, call, DEEP)
     assert value_text(DEEP, "", None) == DEEP
 
@@ -276,6 +277,7 @@ RESULT = json.dumps({"output": SIGNAL + "  sortie  ", "api_calls": [{"sql": "\\n
     [
         (CALL, "texte", None, LONG),
         (CALL, "n", None, '{"a":1}'),
+        ('{"tool":"T","input":[[[]]]}', "", None, "[[[]]]"),
         (CALL, "absente", None, None),
         ("pas du json", "texte", None, None),
         ("pas du json", "", None, "pas du json"),
@@ -291,6 +293,7 @@ RESULT = json.dumps({"output": SIGNAL + "  sortie  ", "api_calls": [{"sql": "\\n
     ids=[
         "entrée",
         "entrée-objet",
+        "entrée-liste",
         "entrée-inconnue",
         "appel-illisible",
         "appel-illisible-entier",

@@ -74,6 +74,16 @@ def test_the_api_key_is_what_sends_conversations_off_premises(monkeypatch, api_k
         importlib.reload(config)
 
 
+@pytest.mark.parametrize(("value", "expected"), [("30", 30), ("0", 0), ("", 0)])
+def test_emptying_the_relay_threshold_switches_it_off(monkeypatch, value, expected):
+    monkeypatch.setenv("CONTEXT_RELAY_PCT", value)
+    try:
+        assert importlib.reload(config).CONTEXT_RELAY_PCT == expected
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [(None, False), ("true", True), ("TRUE", True), ("false", False), ("entity", False), ("", False)],

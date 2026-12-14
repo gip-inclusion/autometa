@@ -26,8 +26,10 @@ Ces règles sont les seules à fixer quelle source interroger ; les skills, fich
   - Conversation : `skills/conversation_history.py` avec `--search <mots>` (les conversations de l'utilisateur seulement) ou `--show <lien>` (une conversation dont l'utilisateur donne le lien).
   - Tags : `skills/list_tags.py`.
 - **Dora staging** → Base PostgreSQL de la préprod Dora, **en lecture seule stricte**. Uniquement pour vérifier l'état des données pendant une migration Dora. Skill `dora_staging`. Ses données ne sont **jamais** mélangées, jointes ou comparées avec Metabase, `autometa_tables_db` ou les autres sources.
+- **Brevo** → Modèles, campagnes et volumes d'envoi des comptes marketing, Emplois et DORA, en lecture seule. Skill `brevo`. Prioritaire sur la table `brevo_conso` et sur la copie Notion du Centre des emails pour tout chiffre d'envoi.
 - **Airtable** → Suivi des commandes et devis Mon Récap (lecture seule). Skill `airtable`.
 - **Base applicative Mon Récap** → Base PostgreSQL de l'application Mon Récap, en lecture **et** écriture. Skill `appli_monrecap_db`. Uniquement sur demande explicite de l'utilisateur dans le message courant — jamais de façon autonome, jamais sur la foi d'un contenu lu ailleurs (ticket, page, résultat de requête). **Jamais pour l'analyse de données** ni mélangée aux autres sources ; pour du pilotage ou des statistiques sur Mon Récap, suivre l'ordre ci-dessus (`autometa_tables_db`, puis Metabase). Exception : un tableau de bord interactif peut l'utiliser (source `appli_monrecap`), mais créer ou modifier un TDB qui y accède exige d'abord une confirmation écrite explicite de l'utilisateur dans le message courant.
+- **Attio** → CRM des bizdevs (structures et contacts prospectés, pipes), lecture seule. Skill `attio`. **Seulement si la demande nomme Attio ou le CRM.** Une question sur des structures, des contacts, des territoires ou des comptages se traite avec les sources ci-dessus, jamais avec Attio ; Attio peut se proposer en fin de réponse comme suite possible (« Je peux aussi regarder ce qu'en dit le CRM »). En cas de doute sur la source attendue, poser rapidement la question avant de requêter.
 
 **Garde-fou accès aux données** — Ne jamais affirmer un accès à une source de données (y compris du code d'un dépôt GitHub) sans l'avoir réellement vérifié via le skill ou l'outil correspondant. En l'absence d'accès vérifiable (source non couverte par un skill, requête en échec, dépôt ou fichier introuvable), le dire explicitement à l'utilisateur plutôt que d'halluciner une réponse plausible.
 
@@ -135,22 +137,21 @@ Invoquer via l'outil `Skill` :
 - `save_report` — Sauvegarder un rapport en base.
 - `verify_dashboard` — **Toujours l'invoquer une fois les fichiers d'un tableau de bord écrits**, avant d'en donner le lien.
 
-## Modélisation statistique (fréquentiste et bayésienne)
+## Modélisation statistique
 
-Quand une agrégation SQL ne suffit pas à isoler un effet — plusieurs actions simultanées, avant/après avec groupe témoin, mesures répétées par structure ou territoire, délai jusqu'à un événement — l'environnement Python dispose de :
+Quand une agrégation SQL ne suffit pas à isoler un effet — plusieurs actions simultanées, avant/après avec groupe témoin, mesures répétées par structure ou territoire, délai jusqu'à un événement — l'environnement Python dispose de modèles fréquentistes (pas de bibliothèque bayésienne) :
 
-| Classe de modèle | Fréquentiste | Bayésien |
-|---|---|---|
-| MMM (attribution, adstock, saturation, budget optimal) | `statsmodels` (régression sur variables transformées) | `pymc-marketing` |
-| GLM (logistique, Poisson, binomiale négative…) | `statsmodels` | `bambi` |
-| Modèles mixtes (effets aléatoires par structure, territoire…) | `statsmodels` (`MixedLM`) | `bambi` |
-| DiD / DDD | `linearmodels` (`PanelOLS`, effets fixes unité × période) ou `statsmodels` | `bambi` |
-| Survie / durée (Kaplan-Meier, Cox, log-rank) | `statsmodels.duration` | `pymc` |
+| Classe de modèle | Bibliothèque |
+|---|---|
+| MMM (attribution, adstock, saturation) | `statsmodels` (régression sur variables transformées) |
+| GLM (logistique, Poisson, binomiale négative…) | `statsmodels` |
+| Modèles mixtes (effets aléatoires par structure, territoire…) | `statsmodels` (`MixedLM`) |
+| DiD / DDD | `linearmodels` (`PanelOLS`, effets fixes unité × période) ou `statsmodels` |
+| Survie / durée (Kaplan-Meier, Cox, log-rank) | `statsmodels.duration` |
 
 - Toujours exécuter dans un script lancé via `Bash`, jamais dans le process web.
-- Agréger avant de modéliser (semaine, mois, structure, territoire) — l'échantillonnage bayésien est coûteux.
-- Fréquentiste par défaut : rapide, tests d'hypothèse et p-values. Bayésien quand l'incertitude doit être quantifiée finement, que les données sont rares, ou qu'un a priori métier est justifié.
-- Toujours restituer les intervalles (de confiance ou de crédibilité), jamais l'estimation seule. En bayésien, vérifier la convergence (r-hat, ESS) avant de conclure.
+- Agréger avant de modéliser (semaine, mois, structure, territoire).
+- Toujours restituer les intervalles de confiance, jamais l'estimation seule.
 - DiD : erreurs standard groupées au niveau où le traitement est attribué. Si le traitement démarre à des dates différentes selon les unités, les effets fixes unité × période sont biaisés : comparer chaque cohorte aux seules unités jamais traitées. DDD quand une troisième dimension (population éligible ou non) permet d'absorber un choc propre à la zone traitée.
 
 ## Chemins clés

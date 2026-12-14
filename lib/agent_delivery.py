@@ -1,5 +1,6 @@
 """Deliver an agent's productions to its Slack and Notion destinations, as its mode allows: publish or not, review or not."""
 
+import hashlib
 import logging
 import re
 from collections.abc import Callable
@@ -9,7 +10,7 @@ import httpx
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from lib import agent_config, agent_files, notion, slack
+from lib import agent_config, agent_files, ascii_text, notion, slack
 from web import config
 from web.db import get_db
 from web.helpers import to_local
@@ -22,12 +23,14 @@ __all__ = [
     "approve",
     "build_digests",
     "file_entries",
+    "normalize_keys",
     "record",
     "reject",
     "run_subagents",
     "send",
     "send_pending",
     "show",
+    "slug_key",
     "summary",
     "validate_output",
 ]
@@ -50,6 +53,7 @@ SUBAGENT_ATTEMPTS_MAX = 3
 # Why: a delivery left sending past this was taken by a process that died before recording the outcome.
 CLAIM_TIMEOUT = timedelta(hours=1)
 LINK = re.compile(r"https?://[^\s)>\]]+")
+KEY = re.compile(r"[a-z0-9-]{1,80}")
 
 
 class DeliveryNotPending(ValueError):
@@ -77,11 +81,47 @@ def delivery_errors(index: int, delivery: object, modes: dict[str, str]) -> list
         return [f"{path} : title et text doivent être des textes non vides."]
     if len(delivery["title"]) > TITLE_MAX or len(delivery["text"]) > TEXT_MAX:
         return [f"{path} : title de {TITLE_MAX} caractères au plus, text de {TEXT_MAX} au plus."]
-    if "key" in delivery and not (
-        isinstance(delivery["key"], str) and re.fullmatch(r"[a-z0-9-]{1,80}", delivery["key"])
-    ):
+    if "key" in delivery and not (isinstance(delivery["key"], str) and KEY.fullmatch(delivery["key"])):
         return [f"{path} : key en minuscules, chiffres et tirets, 80 caractères au plus."]
     return []
+
+
+def slug_key(key: str) -> str:
+    """A free-form key as lowercase ASCII letters, digits and single dashes, 80 characters at most; empty if none is left."""
+    slug = ascii_text.slug(key)
+    # Why: two long keys sharing their first 71 characters must stay two pages or two entries, and the hash is of
+    # the slug so that a long key written another way (case, accents) keeps its page or entry.
+    return slug if len(slug) <= 80 else hashed(slug, slug)
+
+
+def hashed(slug: str, seed: str) -> str:
+    return f"{slug[:71].rstrip('-')}-{hashlib.sha256(seed.encode()).hexdigest()[:8]}"
+
+
+def normalize_keys(run_id: str, output: object) -> None:
+    """Each key as its slug; from one run to the next the slug is the key, so another spelling updates its page."""
+    deliveries = output.get("deliveries") if isinstance(output, dict) else None
+    keyed = [
+        # Why: a model with no key writes null, and a number is a key too; both refused the run for good.
+        (i, d, "" if d["key"] is None else str(d["key"]))
+        for i, d in enumerate(deliveries if isinstance(deliveries, list) else [])
+        if isinstance(d, dict) and "key" in d and isinstance(d["key"], str | int | None)
+    ]
+    owners: dict[tuple[str, str], str] = {}
+    # Why: two spellings of one slug in a run are two productions (one would overwrite the other); a key already
+    # clean keeps the slug, the other gets a suffix drawn from its own spelling, the same at every run.
+    for i, d, raw in sorted(keyed, key=lambda k: slug_key(k[2]) != k[2]):
+        key = slug_key(raw)
+        # Why: a key is free text from the production (a name, a case); logs name the delivery, never its words.
+        if key and owners.setdefault((str(d.get("destination")), key), raw) != raw:
+            key = hashed(key, raw)
+            logger.warning("run %s : deliveries[%s].key a le slug d'une autre clé du run, suffixée", run_id, i)
+        elif key != d["key"]:
+            logger.warning("run %s : deliveries[%s].key normalisée", run_id, i)
+        if key:
+            d["key"] = key
+        else:
+            del d["key"]
 
 
 def modes_of(agent: dict) -> dict[str, str]:

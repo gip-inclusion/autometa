@@ -19,7 +19,7 @@ EOF
 def run_post_compile(tmp_path: Path) -> Path:
     home, fake_bin = tmp_path / "build", tmp_path / "fake-bin"
     site_packages = home / ".scalingo" / "python" / "lib" / "python3.14" / "site-packages"
-    for path in ("scipy/tests", "scipy/linalg/tests", "jinja2"):
+    for path in ("scipy/tests", "scipy/linalg/tests", "scipy/__pycache__", "jinja2"):
         (site_packages / path).mkdir(parents=True)
     (site_packages / "scipy" / "linalg" / "basic.py").write_text("")
     (site_packages / "jinja2" / "tests.py").write_text("")
@@ -43,10 +43,11 @@ def test_post_compile_keeps_the_cli_but_drops_the_installer_copy(tmp_path):
     assert not (home / ".local" / "bin" / "claude").is_symlink()
 
 
-def test_post_compile_drops_dependency_test_suites_but_not_modules_named_tests(tmp_path):
+def test_post_compile_drops_dependency_test_suites_and_bytecode_but_not_modules_named_tests(tmp_path):
     site_packages = run_post_compile(tmp_path) / ".scalingo" / "python" / "lib" / "python3.14" / "site-packages"
 
     assert not (site_packages / "scipy" / "tests").exists()
     assert not (site_packages / "scipy" / "linalg" / "tests").exists()
+    assert not (site_packages / "scipy" / "__pycache__").exists()
     assert (site_packages / "scipy" / "linalg" / "basic.py").exists()
     assert (site_packages / "jinja2" / "tests.py").exists()

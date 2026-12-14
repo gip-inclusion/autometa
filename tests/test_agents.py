@@ -14,7 +14,7 @@ from tests.test_agent_delivery import FakeNotion, Rows
 from web.database import store as conversations
 from web.db import get_db
 from web.db import test_transaction as _test_tx
-from web.models import Agent, AgentFileVersion
+from web.models import Agent, AgentFileVersion, AgentRun, JobTag, Tag
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -65,6 +65,7 @@ def conversation(mocker):
 def engine(mocker):
     """The jobs engine, faked: one pipeline creation, one completed run of that pipeline."""
     mocker.patch("lib.agents.jobs.create_pipeline", return_value={"id": PIPELINE_ID})
+    mocker.patch("lib.agents.jobs.list_pipelines", return_value=[])
     mocker.patch("lib.agents.jobs.get_run", return_value={"pipeline_id": PIPELINE_ID, "status": "completed"})
     output = {"deliveries": [{"destination": "produit.signal_faible", "title": "MEP", "text": "Effet nul."}]}
     mocker.patch("lib.agents.jobs.get_run_output", return_value=json.dumps(output))
@@ -294,7 +295,7 @@ def test_the_skill_runs_its_script_as_a_module_with_the_python_on_path(capsys):
     """Scalingo has no .venv: the skill calls `python -m`, resolved from the repository root."""
     skill = Path("skills/agents/SKILL.md").read_text()
     lines = [line.split() for line in skill.splitlines() if line.startswith("python")]
-    assert len(lines) == 16
+    assert len(lines) == 18
     assert ".venv" not in skill
     with pytest.raises(SystemExit):
         cli.main(["--help"])
@@ -1333,3 +1334,126 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     assert not hasattr(agents.config, "AGENT_DESTINATION_TARGETS")
     assert not hasattr(agents.config, "AGENT_SLACK_BOT_TOKEN")
     assert not (agents.config.BASE_DIR / "config" / "agent_destinations.yaml").exists()
+
+
+CHANGED_PIPELINE = "55555555-5555-5555-5555-555555555555"
+RUN_PIPELINE = "44444444-4444-4444-4444-444444444444"
+
+
+def test_deleting_the_jobs_of_a_retired_agent_needs_a_later_yes_and_removes_every_version(
+    store, conversation, engine, mocker
+):
+    created = created_agent(conversation)
+    engine.create_pipeline.return_value = {"id": CHANGED_PIPELINE}
+    changed = agents.plan(CONFIG, "Tu es analyste produit, version 2.")
+    conversation.user_replies()
+    agents.apply(changed["id"])
+    retire(conversation, changed["id"])
+    retire(conversation, created["id"])
+    with get_db() as session:
+        agent_id = session.scalar(select(Agent.id).where(Agent.slug == SLUG))
+        session.add(AgentRun(id=RUN_ID, agent_id=agent_id, pipeline_id=RUN_PIPELINE, status="collected"))
+        session.add(Tag(name="veille", type="nature", label="Veille"))
+        session.flush()
+        session.add(JobTag(pipeline_id=PIPELINE_ID, tag_id=session.scalar(select(Tag.id).where(Tag.name == "veille"))))
+    removed = mocker.patch("lib.agents.jobs.delete_pipeline", side_effect=lambda p: p != RUN_PIPELINE)
+
+    shown = agents.present_delete_jobs(SLUG)
+    assert shown["pipelines"] == [PIPELINE_ID, RUN_PIPELINE, CHANGED_PIPELINE]
+    with pytest.raises(PermissionError, match="message ultérieur"):
+        agents.delete_jobs(SLUG)
+    removed.assert_not_called()
+
+    conversation.user_replies()
+    assert agents.delete_jobs(SLUG) == {
+        "agent": SLUG,
+        "deleted": [PIPELINE_ID, CHANGED_PIPELINE],
+        "already_gone": [RUN_PIPELINE],
+        "failed": [],
+    }
+    assert store.count(JobTag) == 0
+    with pytest.raises(PermissionError, match="suppression des jobs jamais proposé"):
+        agents.delete_jobs(SLUG)
+
+
+def test_the_jobs_of_an_agent_are_also_found_by_name_never_another_agents(store, conversation, engine, mocker):
+    """A job created by a change made before its id was noted is found by its name."""
+    retire(conversation, created_agent(conversation)["id"])
+    orphan, neighbour = "66666666-6666-6666-6666-666666666666", "77777777-7777-7777-7777-777777777777"
+    with get_db() as session:
+        session.add(
+            Agent(
+                slug=f"{SLUG}-v9",
+                config={},
+                system_prompt="x",
+                pipeline_id=neighbour,
+                version=1,
+                status="active",
+                owner_email="autre@example.org",
+                changeset_id="autre",
+            )
+        )
+    engine.list_pipelines.return_value = [
+        {"id": PIPELINE_ID, "name": f"agent-{SLUG}"},
+        {"id": orphan, "name": f"agent-{SLUG}-v3"},
+        {"id": neighbour, "name": f"agent-{SLUG}-v9"},
+        {"id": RUN_PIPELINE, "name": f"agent-{SLUG}-bis"},
+        {"id": CHANGED_PIPELINE, "name": "veille-dora"},
+    ]
+    removed = mocker.patch("lib.agents.jobs.delete_pipeline", return_value=True)
+
+    assert agents.present_delete_jobs(SLUG)["pipelines"] == [PIPELINE_ID, orphan]
+    conversation.user_replies()
+    assert agents.delete_jobs(SLUG)["deleted"] == [PIPELINE_ID, orphan]
+    assert [c.args[0] for c in removed.call_args_list] == [PIPELINE_ID, orphan]
+
+
+def test_an_interrupted_deletion_reports_what_is_gone_and_what_failed(store, conversation, engine, mocker):
+    created = created_agent(conversation)
+    engine.create_pipeline.return_value = {"id": CHANGED_PIPELINE}
+    changed = agents.plan(CONFIG, "Tu es analyste produit, version 2.")
+    conversation.user_replies()
+    agents.apply(changed["id"])
+    retire(conversation, changed["id"])
+    retire(conversation, created["id"])
+    with get_db() as session:
+        session.add(Tag(name="veille", type="nature", label="Veille"))
+        session.flush()
+        tag_id = session.scalar(select(Tag.id).where(Tag.name == "veille"))
+        session.add_all([JobTag(pipeline_id=p, tag_id=tag_id) for p in (PIPELINE_ID, CHANGED_PIPELINE)])
+    running = httpx.HTTPStatusError("409", request=httpx.Request("DELETE", "http://jobs"), response=httpx.Response(409))
+    mocker.patch("lib.agents.jobs.delete_pipeline", side_effect=[True, running])
+    agents.present_delete_jobs(SLUG)
+    conversation.user_replies()
+
+    assert agents.delete_jobs(SLUG) == {
+        "agent": SLUG,
+        "deleted": [PIPELINE_ID],
+        "already_gone": [],
+        "failed": [CHANGED_PIPELINE],
+    }
+    with get_db() as session:
+        assert session.scalars(select(JobTag.pipeline_id)).all() == [CHANGED_PIPELINE]
+
+
+@pytest.mark.parametrize(
+    ("retired", "user", "slug", "error", "message"),
+    [
+        (True, "autre@example.org", SLUG, PermissionError, "appartient à un autre compte"),
+        (False, "lj@example.org", SLUG, ValueError, "le retirer d'abord"),
+        (True, "lj@example.org", "agent-inconnu", ValueError, "aucun agent agent-inconnu"),
+    ],
+)
+def test_the_jobs_of_an_agent_are_never_deleted_for_another_account_an_active_or_unknown_agent(
+    store, conversation, engine, mocker, retired, user, slug, error, message
+):
+    created = created_agent(conversation)
+    if retired:
+        retire(conversation, created["id"])
+    removed = mocker.patch("lib.agents.jobs.delete_pipeline")
+    conversation.user_replies(email=user)
+    with pytest.raises(error, match=message):
+        agents.present_delete_jobs(slug)
+    with pytest.raises(error, match=message):
+        agents.delete_jobs(slug)
+    removed.assert_not_called()

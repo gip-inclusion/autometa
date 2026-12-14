@@ -89,8 +89,11 @@ def test_parse_user_tool_result_block_truncates_id():
     assert messages[0].content == {"tool": "toolu_01", "output": "result"}
 
 
-def test_parse_user_without_tool_result_yields_nothing():
-    assert parse({"type": "user", "message": {"content": [{"type": "text", "text": "hi"}]}}) == []
+@pytest.mark.parametrize(
+    "content", [[{"type": "text", "text": "hi"}], "Résumé de la conversation"], ids=["blocs", "texte"]
+)
+def test_parse_user_without_tool_result_yields_nothing(content):
+    assert parse({"type": "user", "message": {"content": content}}) == []
 
 
 @pytest.mark.parametrize(

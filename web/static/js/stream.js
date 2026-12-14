@@ -199,6 +199,9 @@ async function sendToAgent(message, { bubble, draft } = {}) {
       // Why: the server's block for the question takes the place of the bubble that bears its id.
       if (bubble) bubble.dataset.msgId = data.after_id;
       startStream();
+      if (document.querySelectorAll('#chatOutput .event-user').length === 1) {
+        loadSimilarConversations(convId);
+      }
     } else if (response.status === 404) {
       await recover({ createNew: true });
     } else {
@@ -216,6 +219,37 @@ async function sendToAgent(message, { bubble, draft } = {}) {
   }
 
   setSending(false);
+}
+
+async function loadSimilarConversations(convId) {
+  const container = document.getElementById('similarConversations');
+  if (!container || container.dataset.conversationId === convId) return;
+  container.dataset.conversationId = convId;
+  container.hidden = true;
+
+  try {
+    const response = await fetch(`/api/conversations/${convId}/similar`, { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) return;
+
+    const data = await response.json();
+    if (!container.isConnected || currentConversationId !== convId || !data.conversations.length) return;
+
+    container.innerHTML = `
+        <h2 class="h6">Conversations similaires</h2>
+        <ul class="list-unstyled mb-0">
+          ${data.conversations
+            .map(
+              (conv) => `
+            <li class="mt-2">
+              <a href="/c/${encodeURIComponent(conv.id)}" target="_blank" rel="noopener">${escapeHtml(conv.title || 'Sans titre')}</a>
+            </li>`,
+            )
+            .join('')}
+        </ul>`;
+    container.hidden = false;
+  } catch (error) {
+    console.warn('Failed to load similar conversations:', error);
+  }
 }
 
 // =============================================================================

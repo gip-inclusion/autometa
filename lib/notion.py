@@ -2,11 +2,11 @@
 
 import re
 import time
-import unicodedata
 from urllib.parse import quote
 
 import httpx
 
+from lib import ascii_text
 from web import config
 
 NOTION_TOKEN = config.NOTION_TOKEN
@@ -478,7 +478,7 @@ def parent_of(target_id: str) -> tuple[dict, dict]:
 
 def column_name(name: str) -> str:
     """A column name as matched: without accents, case or surrounding spaces."""
-    return unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().casefold().strip()
+    return ascii_text.fold(name).casefold().strip()
 
 
 def property_value(kind: str, value: str | list[str]) -> dict | None:
@@ -528,8 +528,13 @@ def replace_page(target_id: str, page_id: str, title: str, content: str, values:
     """Overwrite the title, the matching columns and the whole content of an existing page; returns its id and url."""
     _, columns = parent_of(target_id)
     page = notion_request("PATCH", f"pages/{page_id}", {"properties": page_properties(columns, title, values)})
+    replace_content(page_id, content)
+    return {"id": page["id"], "url": page["url"]}
+
+
+def replace_content(page_id: str, content: str) -> None:
+    """Replace the whole content of a page with markdown, leaving its properties as they are."""
     for block in get_block_children(page_id):
         if block["parent"].get("page_id") == page_id:
             notion_request("DELETE", f"blocks/{block['id']}")
     append_markdown(page_id, content)
-    return {"id": page["id"], "url": page["url"]}
