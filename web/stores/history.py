@@ -1,6 +1,6 @@
 """Recherche de passages et relecture dans les messages des conversations."""
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 
 from web.db import get_db
 from web.models import Conversation as ConvModel
@@ -22,7 +22,7 @@ RANKED_PASSAGES = text("""
                 from jsonb_path_query(m.content::jsonb - 'id', 'strict $.** ? (@.type() == "string")') value)
             else m.content end, 100000)) as tsv
         from messages m join conversations c on c.id = m.conversation_id
-        where c.user_id = :user_id and c.conv_type = 'exploration'
+        where c.user_id = :user_id and (c.conv_type = 'exploration' or c.conv_type is null)
           and c.id is distinct from :exclude_id and m.type = any(:types)
     ),
     terms as (
@@ -137,7 +137,7 @@ class HistoryMixin:
             select(ConvModel.created_at, ConvModel.id, ConvModel.title)
             .where(
                 ConvModel.user_id == user_id,
-                ConvModel.conv_type == "exploration",
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
                 ConvModel.created_at < opened,
             )
             .order_by(ConvModel.created_at.desc())

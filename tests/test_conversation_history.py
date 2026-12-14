@@ -415,6 +415,25 @@ def test_the_titles_are_those_of_the_users_latest_conversations_opened_before_th
     assert len(store.list_titles_before(ALICE, current.id, limit=1)) == 1
 
 
+def test_a_conversation_without_a_type_is_searched_and_listed_as_an_exploration(monkeypatch, capsys):
+    untyped = conversation(ALICE, "Bonjour", title="Ancienne")
+    message(untyped.id, "assistant", "Les orientations du Var.")
+    # Why: la base de prod garde la colonne d'avant Alembic, où le type d'une conversation peut manquer.
+    with get_db() as session:
+        session.execute(text("alter table conversations alter column conv_type drop not null"))
+        session.execute(text("update conversations set conv_type = null where id = :id"), {"id": untyped.id})
+    try:
+        run(monkeypatch, "--search", "orientations")
+        titles = store.list_titles_before(ALICE, conversation(ALICE, "Bonjour").id, limit=15)
+    finally:
+        with get_db() as session:
+            session.execute(text("update conversations set conv_type = 'exploration' where conv_type is null"))
+            session.execute(text("alter table conversations alter column conv_type set not null"))
+
+    assert f"/c/{untyped.id}" in capsys.readouterr().out
+    assert [cid for _, cid, _ in titles] == [untyped.id]
+
+
 def test_a_conversation_asked_from_slack_gets_no_titles_of_the_users_other_conversations():
     conversation(ALICE, "Bonjour", title="Première")
     current = store.create_conversation(user_id=ALICE, slack_thread=("C0123456789", "1765000000.000100"))
