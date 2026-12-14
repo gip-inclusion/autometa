@@ -253,6 +253,18 @@ def test_a_stopped_turn_whose_worker_went_silent_does_not_hold_the_next_one():
     assert store.take_turn("w2").question_id == resent.id
 
 
+def test_a_worker_still_beating_for_a_stopped_turn_keeps_holding_the_next_one():
+    conv_id, _ = ready("q0")
+    stopped = store.take_turn("w1")
+    store.close_turn(conv_id, STOPPED)
+    age(conv_id, 31, heartbeat_at=True)
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.beat([stopped.id]) == set()
+    assert store.take_turn("w2") is None
+
+
 @pytest.mark.parametrize("closed_by_its_worker", [True, False])
 def test_a_turn_closed_by_its_own_worker_or_never_taken_holds_nothing(closed_by_its_worker):
     conv_id, _ = ready("q0")
