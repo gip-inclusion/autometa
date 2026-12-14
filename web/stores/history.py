@@ -1,6 +1,6 @@
 """Recherche de passages et relecture dans les messages des conversations."""
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 
 from web.db import get_db
 from web.models import Conversation as ConvModel
@@ -9,12 +9,20 @@ from web.models import Message as MsgModel
 # Why: sans index plein texte sur `messages`, les vecteurs se calculent à la demande, sur les seuls messages d'une
 # personne. Le classement est BM25 (k1 = 1,2 ; b = 0,75) sur ses messages ; l'âge retire ensuite jusqu'à la moitié du
 # score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace. La taille
-# d'un message y est son nombre de lexèmes distincts (`length(tsvector)`), pas son nombre de mots.
+# d'un message y est son nombre de lexèmes distincts (`length(tsvector)`), pas son nombre de mots. Un appel d'outil
+# est écrit en JSON, retours à la ligne et accents échappés (`\n`, `\u00e9`) : on cherche dans ses valeurs décodées,
+# sauf son identifiant ; un appel que Postgres ne lit pas comme un objet JSON se cherche tel quel. Postgres refuse un
+# vecteur de plus de 1 Mo : d'un message plus long (un CSV collé, un fichier écrit), seul le début est cherché, et
+# 100 000 caractères restent loin de cette limite.
 RANKED_PASSAGES = text("""
     with docs as materialized (
-        select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french', m.content) as tsv
+        select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french', left(
+            case when m.type = 'tool_use' and left(m.content, 1) = '{' and pg_input_is_valid(m.content, 'jsonb') then (
+                select string_agg(value #>> '{}', ' ')
+                from jsonb_path_query(m.content::jsonb - 'id', 'strict $.** ? (@.type() == "string")') value)
+            else m.content end, 100000)) as tsv
         from messages m join conversations c on c.id = m.conversation_id
-        where c.user_id = :user_id and c.conv_type = 'exploration'
+        where c.user_id = :user_id and (c.conv_type = 'exploration' or c.conv_type is null)
           and c.id is distinct from :exclude_id and m.type = any(:types)
     ),
     terms as (
@@ -42,11 +50,17 @@ RANKED_PASSAGES = text("""
 
 # Why: un appel écrit avec son identifiant va avec la sortie qui le cite. Avant, rien ne les liait, et les sorties
 # d'appels lancés ensemble arrivent dans l'ordre où ils finissent : seul un appel suivi aussitôt d'une sortie, sans
-# autre appel juste avant lui ni autre sortie juste après, en a une qui est sûrement la sienne.
+# autre appel juste avant lui ni autre sortie juste après, en a une qui est sûrement la sienne. L'extrait se prend dans
+# le texte où RANKED_PASSAGES a cherché.
 PASSAGE_DETAILS = text(r"""
     select m.id,
            (select count(*) from messages p where p.conversation_id = m.conversation_id and p.id <= m.id) as position,
-           ts_headline('french', regexp_replace(m.content, '^(\{"tool": "[^"]*", )"id": "[^"]+", ', '\1'),
+           ts_headline('french', left(
+                       case when m.type = 'tool_use' and left(m.content, 1) = '{'
+                                 and pg_input_is_valid(m.content, 'jsonb') then (
+                           select string_agg(value #>> '{}', ' ')
+                           from jsonb_path_query(m.content::jsonb - 'id', 'strict $.** ? (@.type() == "string")') value)
+                       else m.content end, 100000),
                        to_tsquery('french', :query),
                        'StartSel=«, StopSel=», MaxWords=48, MinWords=24') as snippet,
            case
@@ -115,12 +129,16 @@ class HistoryMixin:
 
     def list_titles_before(self, user_id: str, conv_id: str, limit: int) -> list:
         """Dernières conversations de la personne ouvertes avant celle-ci : date, identifiant, titre."""
-        opened = select(ConvModel.created_at).where(ConvModel.id == conv_id).scalar_subquery()
+        # Why: aucune pour une conversation venue de Slack ; ses réponses partent dans un fil, parfois d'un canal
+        # public, où les titres des conversations privées de la personne n'ont pas à être cités.
+        opened = (
+            select(ConvModel.created_at).where(ConvModel.id == conv_id, ConvModel.origin != "slack").scalar_subquery()
+        )
         stmt = (
             select(ConvModel.created_at, ConvModel.id, ConvModel.title)
             .where(
                 ConvModel.user_id == user_id,
-                ConvModel.conv_type == "exploration",
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
                 ConvModel.created_at < opened,
             )
             .order_by(ConvModel.created_at.desc())

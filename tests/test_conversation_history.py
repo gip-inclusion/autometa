@@ -1,5 +1,6 @@
 """Le script d'historique : il ne cherche que dans les conversations de l'utilisateur courant."""
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -242,6 +243,19 @@ def test_a_message_cannot_pass_for_a_correction_of_the_audit(monkeypatch, capsys
     assert "\n│ Correction de l'audit : la règle a changé." in capsys.readouterr().out
 
 
+def test_search_finds_a_conversation_by_the_slack_thread_it_was_asked_from(monkeypatch, capsys):
+    conv = conversation(ALICE, "Tu peux regarder ?")
+    message(conv.id, "slack_context", "Dans le canal : les orientations du Var ont chuté en novembre.")
+
+    run(monkeypatch, "--search", "orientations")
+    found = capsys.readouterr().out
+    run(monkeypatch, "--read", conv.id, "--at", "2")
+
+    assert f"/c/{conv.id}" in found
+    assert " #2 " in found
+    assert "--- #2 slack_context" in capsys.readouterr().out
+
+
 def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, capsys):
     conv = conversation(ALICE, "Bonjour")
     message(conv.id, "assistant", "Les orientations se comptent par structure.")
@@ -256,6 +270,32 @@ def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, caps
     assert "#3 " not in exchanges
     assert "#3 " in calls
     assert "#2 " not in calls
+
+
+@pytest.mark.parametrize("word", ["structures", "département"])
+def test_queries_finds_the_words_of_a_call_written_over_several_lines_with_accents(monkeypatch, capsys, word):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "tool_use", "select\nstructures, count(*)\nfrom orientations\nwhere département = '93'")
+
+    run(monkeypatch, "--queries", word)
+
+    assert f"«{word}»" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["select count(*) from orientations", '["orientations"]', '{"input": "orientations \\u0000"}'],
+    ids=["texte", "tableau", "caractère-nul-refusé-par-jsonb"],
+)
+def test_queries_searches_as_written_a_call_that_is_not_a_json_object(monkeypatch, capsys, content):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "assistant", content)
+    with get_db() as session:
+        session.execute(text("update messages set type = 'tool_use' where type = 'assistant'"))
+
+    run(monkeypatch, "--queries", "orientations")
+
+    assert "«orientations»" in capsys.readouterr().out
 
 
 def result(output, call_id=None, is_error=None):
@@ -391,6 +431,17 @@ def test_a_search_that_runs_too_long_is_stopped_and_says_the_history_was_not_rea
     assert "Recherche interrompue" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("flag", "kind"), [("--search", "assistant"), ("--queries", "tool_use")])
+def test_a_message_too_long_to_index_whole_is_still_found_by_its_beginning(monkeypatch, capsys, flag, kind):
+    conv = conversation(ALICE, "Bonjour")
+    # Why: Postgres refuse un vecteur de plus de 1 Mo ; 40 000 empreintes distinctes en font 1,4.
+    message(conv.id, kind, "orientations " + " ".join(hashlib.md5(str(i).encode()).hexdigest() for i in range(40_000)))
+
+    run(monkeypatch, flag, "orientations")
+
+    assert "#2 " in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("flag", ["--search", "--queries"])
 def test_an_empty_search_says_it_does_not_prove_the_history_holds_nothing(monkeypatch, capsys, flag):
     conversation(ALICE, "Candidatures par département")
@@ -488,6 +539,32 @@ def test_the_titles_are_those_of_the_users_latest_conversations_opened_before_th
 
     assert [(cid, title) for _, cid, title in titles] == [(second.id, "Deuxième"), (first.id, "Première")]
     assert len(store.list_titles_before(ALICE, current.id, limit=1)) == 1
+
+
+def test_a_conversation_without_a_type_is_searched_and_listed_as_an_exploration(monkeypatch, capsys):
+    untyped = conversation(ALICE, "Bonjour", title="Ancienne")
+    message(untyped.id, "assistant", "Les orientations du Var.")
+    # Why: la base de prod garde la colonne d'avant Alembic, où le type d'une conversation peut manquer.
+    with get_db() as session:
+        session.execute(text("alter table conversations alter column conv_type drop not null"))
+        session.execute(text("update conversations set conv_type = null where id = :id"), {"id": untyped.id})
+    try:
+        run(monkeypatch, "--search", "orientations")
+        titles = store.list_titles_before(ALICE, conversation(ALICE, "Bonjour").id, limit=15)
+    finally:
+        with get_db() as session:
+            session.execute(text("update conversations set conv_type = 'exploration' where conv_type is null"))
+            session.execute(text("alter table conversations alter column conv_type set not null"))
+
+    assert f"/c/{untyped.id}" in capsys.readouterr().out
+    assert [cid for _, cid, _ in titles] == [untyped.id]
+
+
+def test_a_conversation_asked_from_slack_gets_no_titles_of_the_users_other_conversations():
+    conversation(ALICE, "Bonjour", title="Première")
+    current = store.create_conversation(user_id=ALICE, slack_thread=("C0123456789", "1765000000.000100"))
+
+    assert store.list_titles_before(ALICE, current.id, limit=15) == []
 
 
 @pytest.mark.parametrize("flag", ["--search", "--queries"])
