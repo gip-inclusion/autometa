@@ -345,7 +345,7 @@ def test_run_turn_prepares_the_turn_for_the_picked_backend_and_runs_it_there(run
 
     play(runner)
 
-    prepare.assert_called_once_with("c1", "cli-ollama")
+    prepare.assert_called_once_with("c1", "cli-ollama", 9)
     assert [call.args[0] for call in get_agent.call_args_list] == ["cli-ollama"]
 
 
@@ -392,7 +392,9 @@ def test_a_turn_rerouted_on_a_limit_is_closed_once_with_how_the_fallback_ended(
 ):
     mocker.patch("web.runner.config.AGENT_BACKEND", "cli")
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "cli-ollama")
-    prepare = mocker.patch("web.runner.prepare_turn", side_effect=lambda conv_id, backend: make_engine_turn(backend))
+    prepare = mocker.patch(
+        "web.runner.prepare_turn", side_effect=lambda conv_id, backend, question_id: make_engine_turn(backend)
+    )
     mock_store = patch_store(mocker)
     mock_store.add_message.return_value = mocker.MagicMock(id=42)
     runs = [[limit_event()], fallback_events]
@@ -405,7 +407,7 @@ def test_a_turn_rerouted_on_a_limit_is_closed_once_with_how_the_fallback_ended(
 
     play(runner)
 
-    assert [call.args for call in prepare.call_args_list] == [("c1", "cli"), ("c1", "cli-ollama")]
+    assert [call.args for call in prepare.call_args_list] == [("c1", "cli", 9), ("c1", "cli-ollama", 9)]
     mock_store.close_turn.assert_called_once_with("c1", outcome, 4, None)
 
 

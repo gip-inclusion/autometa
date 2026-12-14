@@ -2,10 +2,12 @@
 
 import asyncio
 import threading
+import time
 
 import fakeredis.aioredis
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from tests.conftest import truncate_all_tables
 from web.agents.base import AgentMessage
@@ -247,3 +249,96 @@ def test_nothing_is_written_under_the_stop_note_when_this_process_runs_the_turn(
     asyncio.run(scenario())
 
     assert store.get_conversation(conv_id).messages[-1].content == "*Interrompu.*"
+
+
+def stop_closing(mocker, effect):
+    """La clôture d'Arrêter (sans nom de tour) passe d'abord par `effect` : retard, base injoignable."""
+    close_turn = store.close_turn
+
+    def close(conv_id, outcome, *args, **named):
+        if not args:
+            effect()
+        return close_turn(conv_id, outcome, *args, **named)
+
+    mocker.patch.object(store, "close_turn", side_effect=close)
+
+
+def ends(conv_id: str) -> tuple[list[str], str]:
+    with get_db() as session:
+        outcomes = session.scalars(select(Turn.outcome).where(Turn.conversation_id == conv_id)).all()
+    return outcomes, store.get_conversation(conv_id).messages[-1].content
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["page naming its question", "no question named"])
+def test_a_turn_reaching_its_own_close_before_a_slow_stop_ends_interrupted(mocker, named):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.config.MAX_TOOL_CALLS", 0)
+    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.get_agent", return_value=Chatty())
+    stop_closing(mocker, lambda: time.sleep(0.3))
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0")
+    runner = TaskRunner()
+
+    async def scenario():
+        await runner.submit(conv_id, question.id, question.content)
+        consumer = asyncio.create_task(runner._consumer_loop())
+        async with asyncio.timeout(10):
+            while len(store.get_conversation(conv_id).messages) < 5:
+                await asyncio.sleep(0.01)
+        stopped = await runner.cancel(conv_id, question.id if named else None)
+        async with asyncio.timeout(10):
+            while runner._running:
+                await asyncio.sleep(0.01)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+        return stopped
+
+    assert asyncio.run(scenario()) is True
+    assert ends(conv_id) == (["stopped"], "*Interrompu.*")
+
+
+def database_down():
+    raise OperationalError("close_turn", {}, Exception("base injoignable"))
+
+
+@pytest.mark.parametrize(
+    "effect", [lambda: time.sleep(0.3), database_down], ids=["slow stop", "stop whose close fails"]
+)
+def test_a_turn_stopped_while_it_prepares_ends_interrupted_whoever_closes_it(mocker, effect):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.get_agent", return_value=FakeBackend())
+    stop_closing(mocker, effect)
+    preparing, prepared = threading.Event(), threading.Event()
+
+    def slow_restore(conv_id):
+        preparing.set()
+        prepared.wait(10)
+
+    mocker.patch("web.runner.uploads.restore_conversation_files", side_effect=slow_restore)
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0")
+    runner = TaskRunner()
+
+    async def scenario():
+        await runner.submit(conv_id, question.id, question.content)
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await asyncio.to_thread(preparing.wait, 10)
+        stop = asyncio.create_task(runner.cancel(conv_id, question.id))
+        await asyncio.sleep(0.05)
+        prepared.set()
+        await asyncio.gather(stop, return_exceptions=True)
+        async with asyncio.timeout(10):
+            while runner._running:
+                await asyncio.sleep(0.01)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert ends(conv_id) == (["stopped"], "*Interrompu.*")

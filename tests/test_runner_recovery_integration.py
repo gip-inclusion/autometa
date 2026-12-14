@@ -15,7 +15,7 @@ from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation, Turn
-from web.runner import TaskRunner
+from web.runner import Running, TaskRunner
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -140,6 +140,27 @@ def test_the_sweep_of_a_conversation_of_the_old_code_leaves_alone_a_turn_opened_
         fresh = store.start_turn(conv_id, "q1")
         await second.submit(conv_id, fresh.id, "q1")
         await second._release(*seen[0])
+
+    asyncio.run(scenario())
+
+    assert turn_ends(conv_id) == [("pending", None)]
+
+
+def test_a_turn_registered_but_not_yet_started_when_the_process_shuts_down_is_left_ready(mocker):
+    """L'arrêt annule la tâche du tour avant son premier pas : son `finally` ne tourne pas."""
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.get_agent", return_value=FakeBackend())
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0")
+    store.submit_turn(conv_id, question.id, "q0")
+    runner = TaskRunner()
+
+    async def scenario():
+        running = Running(await asyncio.to_thread(store.take_turn, runner._worker_id, []))
+        runner._running[running.turn.id] = running
+        running.task = asyncio.create_task(runner._run_turn(running))
+        await runner.shutdown()
 
     asyncio.run(scenario())
 

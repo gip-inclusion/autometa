@@ -8,6 +8,7 @@ import fakeredis.aioredis
 import pytest
 
 from web.agents.base import AgentMessage
+from web.database import Message
 from web.runner import TaskRunner
 from web.stores.turns import Closed, Turn
 
@@ -99,9 +100,11 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
 
     mock_store = mocker.patch("web.runner.store")
     # Why: la base est simulée — les tours soumis attendent ici que le consommateur les prenne, dans l'ordre.
-    pending = []
+    pending, asked = [], []
     mock_store.submit_turn.side_effect = lambda conv_id, question_id, prompt, *_: (
-        pending.append(Turn(question_id, conv_id, question_id, prompt, None)) or True
+        asked.append(Message(id=question_id, conversation_id=conv_id, type="user", content=prompt))
+        or pending.append(Turn(question_id, conv_id, question_id, prompt, None))
+        or True
     )
     mock_store.take_turn.side_effect = lambda worker, busy: pending.pop(0) if pending else None
     mock_store.close_turn.side_effect = lambda conv_id, outcome, turn_id, note: Closed(turn_id)
@@ -117,7 +120,9 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
         "session_id": sessions.get(conv_id),
         "seen_through": None,
     }
-    mock_store.get_messages_since.return_value = [mocker.Mock(id=1, type="user")]
+    mock_store.get_messages_since.side_effect = lambda conv_id, after: [
+        m for m in asked if m.conversation_id == conv_id and m.id > after
+    ]
 
     runner = TaskRunner()
     runner._calls = calls
