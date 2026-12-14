@@ -314,11 +314,11 @@ via webhooks n8n (mise à jour en temps réel).
 
 | Table | Granularité | Description |
 |-------|-------------|-------------|
-| `public.support_emplois_tickets_metrics` | 1 ligne/ticket | Métriques de traitement (délais de réponse, résolution, réouvertures) |
+| `public.support_emplois_tickets_metrics` | plusieurs lignes/ticket | Métriques de traitement (délais de réponse, résolution, réouvertures) — dédoublonner avant tout compte, moyenne ou jointure |
 | `public.support_emplois_tickets_infos` | 1 ligne/ticket | Contexte du ticket (demandeur, sujet, canal, horodatage) |
 | `public.support_emplois_tickets_tags` | N lignes/ticket | Tags (automatiques ou manuels) — un tag par ligne |
 
-**Clé de jointure :** `id_du_ticket` (integer) — commune aux trois tables.
+**Clé de jointure :** `id_du_ticket` (integer) — commune aux trois tables. Dans `support_emplois_tickets_metrics` elle se répète (environ deux lignes par ticket) : la ramener d'abord à une ligne par ticket avec la CTE `metrics` de la [fiche support](../stats/support-emplois.md), sinon un `COUNT(*)` compte deux fois trop et les moyennes penchent vers les tickets aux nombreuses lignes.
 
 **Délais disponibles :** `first_reply_time_minutes`, `first_resolution_time_minutes`, `full_resolution_time_minutes` (en minutes).
 
