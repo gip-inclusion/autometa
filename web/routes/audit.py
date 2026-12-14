@@ -52,7 +52,8 @@ def admin_only(user_email: str = Depends(get_current_user)) -> None:
         raise HTTPException(status_code=404)
 
 
-# Why: checked before anything else of a request, so a stranger gets the same 404 whatever they send.
+# Why: checked before the parameters, so a stranger gets the same 404 whatever they send; only a body that is not
+# JSON at all is refused before, by FastAPI, with a 422 that says no more than the code of this public repository.
 router = APIRouter(dependencies=[Depends(admin_only)])
 
 

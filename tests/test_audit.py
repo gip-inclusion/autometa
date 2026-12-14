@@ -860,12 +860,18 @@ def test_free_text_quoting_a_secret_url_is_masked_and_stays_readable(mocker):
     assert stored["symptom"] == 'curl "https://api.x/?api_key=***"'
 
 
-def test_the_report_names_personal_data_problems_without_quoting_them(mocker, audit_dir):
+@pytest.mark.parametrize("amended_before_the_mark", [False, True])
+def test_the_report_names_personal_data_problems_without_quoting_them(mocker, audit_dir, amended_before_the_mark):
     (audit_dir / "grille.json").write_text(json.dumps([criterion("G48", personal_data=True).model_dump()]))
     leaky = finding(
         2, criterion="G48", severity="CRITIQUE", description="Nom Prénom né le 01/01/1990", action="Prévenir Nom Prénom"
     )
     run = recorded_run(mocker, finding(1), leaky)
+    if amended_before_the_mark:
+        amendment = criterion("G48", on=("user",)).model_dump()
+        del amendment["personal_data"]
+        local = json.loads((audit_dir / "criteria.json").read_text())
+        (audit_dir / "criteria.json").write_text(json.dumps([*local, amendment]))
 
     text = audit.report(run.id, "https://autometa").read_text()
 

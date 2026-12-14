@@ -15,6 +15,8 @@ from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conve
 logger = logging.getLogger(__name__)
 
 CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
+# Why: a delivered fix is watched for a return, a resolved issue is settled; a regression asks again.
+ISSUE_STATUS = {"ouvert": "to_triage", "régression": "to_triage", "livré": "watched", "résolu": "resolved"}
 
 
 def moment(value: str | None) -> datetime | None:
@@ -63,7 +65,7 @@ def import_issues(session, folder: Path) -> int:
             action=issue.action,
             criteria=issue.criteria,
             signature=issue.signature,
-            status="to_triage",
+            status="accepted" if issue.notion_page_id else ISSUE_STATUS[issue.status],
             notion_page_id=issue.notion_page_id,
             created_at=moment(issue.created_at) or func.now(),
         )
@@ -73,11 +75,14 @@ def import_issues(session, folder: Path) -> int:
 
 
 def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, int]:
-    """Runs that are not yet in the tables, with their findings; an open run comes in closed, an abandoned one stays out."""
+    """Runs not yet in the tables, with their findings; an open run comes in closed but unaudited, an abandoned one stays out."""
     with get_db() as session:
         counts = {"criteria": import_criteria(session, folder), "issues": import_issues(session, folder)}
         session.flush()
-        issue_ids = dict(session.execute(select(AuditIssue.code, AuditIssue.id)).all())
+        issues = {
+            code: (issue_id, status)
+            for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
+        }
         known = set(session.scalars(select(AuditRun.id)))
         runs = [Run.model_validate_json(path.read_text()) for path in folder.glob("runs/*/run.json")]
         runs = [run for run in runs if run.id not in known and run.status != "abandonné"]
@@ -88,7 +93,7 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
                     id=run.id,
                     kind=run.kind,
                     status="closed",
-                    audited=run.id not in unaudited,
+                    audited=run.status == "clos" and run.id not in unaudited,
                     after_message_id=run.after_message_id,
                     last_message_id=run.last_message_id,
                     stats=run.stats,
@@ -103,6 +108,7 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
             authors = read_json(run_folder / "authors.json", {})
             for finding in map(Finding.model_validate, read_json(run_folder / "findings.json", [])):
                 findings += 1
+                issue_id, status = issues.get(finding.issue, (None, "to_triage"))
                 session.add(
                     AuditFinding(
                         run_id=run.id,
@@ -119,8 +125,8 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
                         action=finding.action,
                         correction=finding.correction,
                         origin=finding.origin,
-                        status="to_triage",
-                        issue_id=issue_ids.get(finding.issue),
+                        status=status,
+                        issue_id=issue_id,
                     )
                 )
         session.flush()

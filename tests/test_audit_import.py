@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from web import audit_import
 from web.audit import GRID
@@ -82,7 +82,7 @@ def criterion(code="A2", status="actif", **changes) -> dict:
     }
 
 
-def issue(code="S1", findings=()) -> dict:
+def issue(code="S1", findings=(), **changes) -> dict:
     return {
         "code": code,
         "title": "Totaux recopiés à la main",
@@ -90,6 +90,7 @@ def issue(code="S1", findings=()) -> dict:
         "signature": "total faux",
         "action": "Calculer par le code.",
         "findings": list(findings),
+        **changes,
     }
 
 
@@ -210,6 +211,44 @@ def test_the_about_content_migration_flags_the_criteria_the_grid_flags_and_can_r
         assert len(flagged) == 14
 
 
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [
+        ({"status": "ouvert"}, "to_triage"),
+        ({"status": "régression"}, "to_triage"),
+        ({"status": "livré"}, "watched"),
+        ({"status": "résolu"}, "resolved"),
+        ({"status": "ouvert", "notion_page_id": "page-s1"}, "accepted"),
+    ],
+)
+def test_an_issue_and_its_findings_keep_its_local_status_and_one_with_a_ticket_comes_in_accepted(
+    tmp_path, local, expected
+):
+    import_folder(write_folder(tmp_path, {1: (run(1), [finding(issue="S1")])}, issues=[issue(**local)]))
+
+    with get_db() as session:
+        assert (session.scalar(select(AuditIssue.status)), session.scalar(select(AuditFinding.status))) == (
+            expected,
+            expected,
+        )
+
+
+def test_a_finding_imported_into_an_issue_already_decided_takes_its_status(tmp_path):
+    import_folder(write_folder(tmp_path, {1: (run(1), [])}, issues=[issue()]))
+    with get_db() as session:
+        session.execute(update(AuditIssue).values(status="ignored"))
+
+    import_folder(
+        write_folder(tmp_path, {2: (run(2), [finding(issue="S1"), finding(message_id=230)])}, issues=[issue()])
+    )
+
+    with get_db() as session:
+        assert dict(session.execute(select(AuditFinding.message_id, AuditFinding.status)).all()) == {
+            120: "ignored",
+            230: "to_triage",
+        }
+
+
 def test_two_findings_with_the_same_key_are_both_kept(tmp_path):
     folder = write_folder(tmp_path, {1: (run(1), [finding(), finding(description="Second total faux.")])})
 
@@ -219,7 +258,7 @@ def test_two_findings_with_the_same_key_are_both_kept(tmp_path):
         assert session.scalar(select(func.count()).select_from(AuditFinding)) == 2
 
 
-def test_an_open_run_is_imported_closed_and_an_abandoned_one_is_left_out(tmp_path):
+def test_an_open_run_is_imported_closed_but_unaudited_and_an_abandoned_one_is_left_out(tmp_path):
     folder = write_folder(
         tmp_path,
         {1: (run(1, status="ouvert"), [finding()]), 2: (run(2, status="abandonné"), [finding(message_id=250)])},
@@ -228,7 +267,7 @@ def test_an_open_run_is_imported_closed_and_an_abandoned_one_is_left_out(tmp_pat
     assert import_folder(folder)["runs"] == 1
 
     with get_db() as session:
-        assert [(r.id, r.status) for r in session.scalars(select(AuditRun))] == [(1, "closed")]
+        assert [(r.id, r.status, r.audited) for r in session.scalars(select(AuditRun))] == [(1, "closed", False)]
         assert session.scalar(select(func.count()).select_from(AuditFinding)) == 1
 
 

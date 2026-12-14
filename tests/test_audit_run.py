@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from web import audit, audit_run
+from web import audit, audit_run, audit_triage
 from web.audit_run import Policy
 from web.db import get_db
 from web.helpers import utcnow
@@ -308,6 +308,15 @@ def test_a_turn_stuck_for_hours_does_not_hold_the_audit_back(mocker):
     assert audit_run.nightly(POLICY).last_message_id == last
 
 
+def test_a_turn_stuck_below_the_watermark_in_a_conversation_touched_since_does_not_hold_the_audit_back(mocker):
+    (stuck,) = make_conversation("stuck", texts=("Question sans réponse",), in_flight=True)
+    start_after(stuck)
+    _, last = make_conversation("after")
+    Models(mocker)
+
+    assert audit_run.nightly(POLICY).last_message_id == last
+
+
 def test_a_backlog_is_spread_over_several_nights_oldest_first(mocker):
     start_after()
     ends = [make_conversation(name)[1] for name in ("aaa", "bbb", "ccc")]
@@ -344,6 +353,23 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
         ("hard", "GRAVE", "confirmed", "to_triage"),
     ]
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
+
+
+def test_a_batch_whose_conversations_were_deleted_since_is_done_with_no_model_call(mocker):
+    start_after()
+    make_conversation("fine")
+    _, hard = make_conversation("hard")
+    models = Models(mocker, found=[finding("hard", hard)], failing={"hard"})
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1)
+    first = audit_run.nightly(policy)
+    with get_db() as session:
+        session.delete(session.get(Conversation, "hard"))
+    models.calls = []
+
+    second = audit_run.nightly(policy)
+
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", [])
+    assert models.calls == []
 
 
 def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
@@ -452,14 +478,41 @@ def test_a_night_after_a_run_that_finished_says_nothing_at_the_start(mocker):
     assert models.posted.call_count == 2
 
 
-def test_a_run_another_process_is_working_on_is_left_alone(mocker):
+@pytest.mark.parametrize("silent_minutes", [0, POLICY.auditor_minutes + POLICY.verifier_minutes + 10])
+def test_a_run_another_process_is_working_on_is_left_alone(mocker, silent_minutes):
     start_after()
     make_conversation("aaa")
     Models(mocker)
     with get_db() as session:
         session.add(
-            AuditRun(kind="daily", status="running", after_message_id=0, last_message_id=2, heartbeat_at=utcnow())
+            AuditRun(
+                kind="daily",
+                status="running",
+                after_message_id=0,
+                last_message_id=2,
+                heartbeat_at=utcnow() - timedelta(minutes=silent_minutes),
+            )
         )
+
+    with pytest.raises(RuntimeError, match="still running"):
+        audit_run.nightly(POLICY)
+
+
+def test_a_run_taken_up_again_is_left_alone_by_a_process_started_meanwhile(mocker):
+    start_after()
+    make_conversation("aaa")
+    Models(mocker)
+    with get_db() as session:
+        session.add(
+            AuditRun(
+                kind="daily",
+                status="running",
+                after_message_id=0,
+                last_message_id=2,
+                heartbeat_at=utcnow() - timedelta(days=1),
+            )
+        )
+    mocker.patch("web.audit_run.write_material", side_effect=lambda *args: audit_run.unfinished_run(POLICY))
 
     with pytest.raises(RuntimeError, match="still running"):
         audit_run.nightly(POLICY)
@@ -555,6 +608,32 @@ def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(
     with get_db() as session:
         assert session.scalar(select(AuditIssue.status)) == "to_triage"
         assert session.scalars(select(AuditFinding.status)).all() == ["to_triage", "to_triage"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "status"),
+    [("MINEUR", "GRAVE", "to_triage"), ("MINEUR", "MOYEN", "ignored"), ("GRAVE", "CRITIQUE", "ignored")],
+)
+def test_an_ignored_finding_comes_back_to_an_admin_only_when_a_reading_raises_it_to_serious(
+    mocker, first, second, status
+):
+    start_after()
+    _, answer = make_conversation("aaa")
+    with get_db() as session:
+        session.add(AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="to_triage"))
+    Models(mocker, found=[finding("aaa", answer, severity=first, correction="", issue="S3")])
+    audit_run.nightly(POLICY)
+    audit_triage.decide("S3", "ignored", "admin@example.org")
+    with get_db() as session:
+        later = AuditRun(kind="weekly", status="running", after_message_id=0, last_message_id=answer)
+        session.add(later)
+        session.flush()
+        session.expunge(later)
+    again = audit_run.audit.Finding(**finding("aaa", answer, severity=second, verification="confirmé"))
+
+    audit_run.record(later, [again], {}, {}, origin="second_look")
+
+    assert findings() == [("aaa", second, "confirmed", status)]
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -280,7 +282,9 @@ def test_nothing_leaves_when_the_findings_or_the_destination_changed_since_the_a
     assert sends() == []
 
 
-@pytest.mark.parametrize("refusal", [None, httpx.ConnectError("no route")])
+@pytest.mark.parametrize(
+    "refusal", [None, httpx.ConnectError("no route"), json.JSONDecodeError("Expecting value", "<html>502</html>", 0)]
+)
 def test_when_slack_refuses_nothing_is_marked_and_the_admin_can_try_again(page, in_production, refusal):
     _, post = in_production
     post.side_effect = [refusal] if isinstance(refusal, Exception) else None
@@ -293,6 +297,24 @@ def test_when_slack_refuses_nothing_is_marked_and_the_admin_can_try_again(page, 
     post.side_effect, post.return_value = None, "1797.0002"
     assert page("POST", URL, json=drafted(page)).status_code == 200
     assert told() == {finding: True}
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectTimeout("slow"), json.JSONDecodeError("Expecting value", "<html>502</html>", 0)]
+)
+def test_when_slack_cannot_say_who_the_author_is_the_admin_reads_why_and_nothing_leaves(page, in_production, failure):
+    lookup, post = in_production
+    lookup.side_effect = failure
+    finding = make_finding(make_conversation())
+    body = {"kind": "dm", "text": "Message.", "corrections": {finding: "98."}}
+
+    answers = [page("GET", URL), page("POST", URL, json=body)]
+
+    assert [(answer.status_code, answer.json()["detail"]) for answer in answers] == [
+        (502, "Slack ne répond pas : rien n'est parti, réessayer plus tard")
+    ] * 2
+    post.assert_not_called()
+    assert (told(), sends()) == ({finding: False}, [])
 
 
 def test_the_conversation_shows_the_correction_the_admin_approved_once_its_author_is_told(page):
