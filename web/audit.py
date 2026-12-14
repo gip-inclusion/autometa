@@ -246,7 +246,10 @@ def all_findings() -> list[Finding]:
 def load_criteria() -> list[Criterion]:
     """La grille versionnée, amendée par les critères proposés, activés ou retirés en local."""
     criteria = {c["code"]: c for c in read_json(GRID, [])}
-    criteria.update({c["code"]: c for c in read_json(AUDIT_DIR / "criteria.json", [])})
+    for c in read_json(AUDIT_DIR / "criteria.json", []):
+        # Why: un amendement local, parfois écrit avant que la marque existe, ne retire jamais celle de la grille.
+        marked = c.get("personal_data") or criteria.get(c["code"], {}).get("personal_data", False)
+        criteria[c["code"]] = {**c, "personal_data": marked}
     return [Criterion(**c) for c in criteria.values()]
 
 
