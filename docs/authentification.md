@@ -27,9 +27,9 @@ Toute lecture d'identité passe par `web/identity.py`.
   configuration, jamais déduite de la requête.
 - **Règle d'entrée.** Le fournisseur d'identité décide : qui il connecte entre, quel que soit le
   domaine de son adresse. L'application refuse seulement une adresse qu'il dit non vérifiée, ou mal
-  formée. Elle n'applique aucune règle de domaine : la restriction qu'oauth2-proxy appliquait
-  (`OAUTH2_PROXY_EMAIL_DOMAINS`) n'existe plus en mode `app`, et entre exactement qui le fournisseur
-  d'identité connecte. Une session ouverte vaut jusqu'à son expiration.
+  formée. Elle n'applique aucune règle de domaine à la connexion (Slack garde la sienne, voir § Slack) :
+  la restriction qu'oauth2-proxy appliquait (`OAUTH2_PROXY_EMAIL_DOMAINS`) n'existe plus en mode
+  `app`, et entre exactement qui le fournisseur d'identité connecte. Une session ouverte vaut jusqu'à son expiration.
 - **Session.** Cookie signé, `HttpOnly`, `SameSite=Lax` ; sur un serveur, `Secure` et préfixe
   `__Host-`. Un jour à compter de la connexion, sans prolongation, puis retour par le fournisseur
   d'identité, qui reconnecte sans rien demander la personne qu'il connaît encore. Le cookie n'est pas révocable un par un : changer `SESSION_SECRET` ferme toutes les
@@ -84,16 +84,18 @@ de session.
 ## Slack
 
 Une demande venue de Slack est admise quand la personne est membre à part entière de l'espace Slack
-de l'application (ni invitée, ni bot, ni compte désactivé) et que Slack donne son adresse. Aucune
-règle de domaine : la connexion à Slack passe par le même fournisseur d'identité. Avoir déjà une
-conversation dans Autometa n'ouvre plus rien à une personne qui n'est pas membre.
+de l'application (ni invitée, ni bot, ni compte désactivé) et que son adresse est en
+`inclusion.gouv.fr`, ce domaine exactement, sans ses sous-domaines. Contrairement à la connexion, Slack
+garde une règle de domaine, dans les deux modes : un espace Slack peut compter des membres à part
+entière d'autres organisations. Avoir déjà une conversation dans Autometa n'ouvre rien à qui ne remplit
+pas ces conditions.
 
 ## Passer d'un mode à l'autre
 
-L'application n'a aucune règle de domaine : avant la première bascule, vérifier dans Authentik ce qui en
+La connexion n'a aucune règle de domaine : avant la première bascule, vérifier dans Authentik ce qui en
 tient lieu, la liaison de politique de l'application, l'inscription, des adresses uniques et non
-modifiables et la revendication `email_verified`. L'admission depuis Slack ne dépend pas du mode :
-vérifier dès le déploiement que l'espace Slack exige la connexion par SSO.
+modifiables et la revendication `email_verified`. Depuis Slack, la règle de domaine (§ Slack) s'ajoute
+à l'exigence de connexion par SSO de l'espace, à vérifier elle aussi.
 
 Aucun déploiement : une variable et un redémarrage.
 
