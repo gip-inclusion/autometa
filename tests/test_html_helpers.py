@@ -1,11 +1,11 @@
 """Tests for web.routes.html time-display helpers (timezone localization)."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from web.helpers import format_relative_date
+from web.helpers import format_day, format_relative_date
 from web.routes.html import group_items_by_date
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -58,3 +58,11 @@ def test_group_items_late_utc_bucket(mocker):
     groups = group_items_by_date(items)
     assert "aujourd'hui" in groups
     assert len(groups["aujourd'hui"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [(date(2026, 12, 14), "lundi 14 décembre 2026"), (date(2027, 8, 1), "dimanche 1er août 2027")],
+)
+def test_format_day_writes_the_day_in_full(day, expected):
+    assert format_day(day) == expected

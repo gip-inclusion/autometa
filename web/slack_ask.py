@@ -25,6 +25,7 @@ from web import (
     slack_excerpts,
     slack_people,
     uploads,
+    users,
 )
 from web.database import store
 from web.helpers import to_local
@@ -620,6 +621,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         whisper(web, channel, asker, event.get("thread_ts"), REFUSAL.format(config.BASE_URL))
         logger.info("Demande Slack refusée : %s n'est pas admis", asker)
         return None
+    users.seen(who["email"], who["real_name"], asker)
     existing = store.slack_conversation(channel, thread_ts)
     held = store.get_conversation(existing, include_messages=False) if existing else None
     if held and held.slack_locked and who["email"] != (held.user_id or "").lower():
@@ -631,9 +633,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     if chosen:
         asked = f"{who['name']} a demandé : {slack_excerpts.shortened(' '.join(request.split()), 300)}"
         kept = json.dumps(json.loads(kept) | {"asked": asked}, ensure_ascii=False)
-    # Why: le site reconnaît la propriétaire d'une conversation à l'adresse exacte que lui donne son proxy ; la
-    # personne garde ici l'écriture que le site lui connaît déjà.
-    identity = store.owner_spelling(who["email"])
+    identity = who["email"]
     conv_id, created = (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity)
     conv = store.get_conversation(conv_id, include_messages=False)
     waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]

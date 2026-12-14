@@ -19,6 +19,7 @@ from web.models import Report as ReportModel
 from web.models import Turn as TurnModel
 from web.models import UploadedFile as FileModel
 from web.models import UsageEvent as UsageEventModel
+from web.models import User as UserModel
 from web.redaction import redact
 from web.stores.records import (
     Conversation,
@@ -51,12 +52,20 @@ def insert_conversation(session, model: ConvModel) -> str:
     raise RuntimeError("Identifiant de conversation déjà pris à chaque tirage")
 
 
-def insert_message(session, conv: ConvModel, type: str, content: str) -> Message:
-    """Ajoute un message, secrets masqués, à une conversation chargée dans la session ; la première question la titre."""
+def insert_message(session, conv: ConvModel, type: str, content: str, author: str | None = None) -> Message:
+    """Ajoute un message, secrets masqués ; une question est de `author`, ou de la propriétaire, et la première titre."""
     # Why: les sorties d'outil arrivent telles quelles — DSN, jeton Matomo, JWT ont été retrouvés en clair en base.
     content = redact(content)
-    msg = Message(conversation_id=conv.id, type=type, content=content)
-    model = MsgModel(conversation_id=conv.id, type=type, role=type, content=content, timestamp=msg.created_at)
+    written_by = (author or conv.user_id or "").lower() or None if type == "user" else None
+    msg = Message(conversation_id=conv.id, type=type, content=content, author_email=written_by)
+    model = MsgModel(
+        conversation_id=conv.id,
+        type=type,
+        role=type,
+        content=content,
+        author_email=written_by,
+        timestamp=msg.created_at,
+    )
     session.add(model)
     session.flush()
     msg.id = model.id
@@ -115,7 +124,7 @@ def first_group(c: ConvModel) -> list[dict]:
 def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str, bool]:
     """Fait partir ces messages en attente : les questions, le fil Slack des mentions ; et la demande pour l'agent."""
     c.pending_messages = [entry for entry in c.pending_messages if entry not in group] or None
-    sent = [insert_message(session, c, "user", entry["content"]) for entry in group]
+    sent = [insert_message(session, c, "user", entry["content"], entry.get("author")) for entry in group]
     # Why: une mention Slack attend avec le fil venu depuis la demande précédente ; il part en message à part sous
     # les questions, et la dernière demande revient telle que l'agent doit la lire, fil compris.
     threads = [entry["slack"] for entry in group if entry.get("slack")]
@@ -316,6 +325,7 @@ class ConversationsMixin:
                     type=msg.type,
                     role=msg.type,
                     content=msg.content,
+                    author_email=msg.author_email,
                     timestamp=msg.created_at,
                 )
                 session.add(new_msg)
@@ -546,16 +556,6 @@ class ConversationsMixin:
             found = session.execute(stmt.where(ConvModel.origin == "slack", unsettled)).all()
             return [conv_id for conv_id, live, pending in found if live or with_status(pending or [], "waiting")]
 
-    def owner_spelling(self, email: str) -> str:
-        """L'adresse d'une personne telle que le site l'écrit pour ses conversations ; à défaut, telle que donnée."""
-        # Why: le site reconnaît la propriétaire d'une conversation à l'adresse exacte que lui donne son proxy.
-        with get_db() as session:
-            stmt = select(ConvModel.user_id).where(func.lower(ConvModel.user_id) == email.lower())
-            known = session.scalar(
-                stmt.order_by((ConvModel.origin == "web").desc(), ConvModel.created_at.desc()).limit(1)
-            )
-            return known or email
-
     def turned_away(self, conv_id: str) -> list[dict]:
         """Retire et rend les mentions en attente d'autres que la propriétaire, une fois la conversation verrouillée."""
         with get_db() as session:
@@ -750,7 +750,7 @@ class ConversationsMixin:
             # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus
             # les demandes des autres ; le verrou se pose avec le message accepté, pas avant.
             c.slack_locked = c.slack_locked or (c.origin == "slack" and author is None)
-            question = insert_message(session, c, "user", content)
+            question = insert_message(session, c, "user", content, author)
             turn.question_id = question.id
             return question
 
@@ -917,6 +917,19 @@ class ConversationsMixin:
             content = case((unread, ""), else_=MsgModel.content)
             stmt = select(MsgModel.id, kind, content).where(MsgModel.conversation_id == conv_id, MsgModel.id >= since)
             return [tuple(row) for row in session.execute(stmt.order_by(MsgModel.timestamp, MsgModel.id))]
+
+    def get_thread_details(self, conv_id: str) -> dict[int, tuple[datetime, str | None, str | None]]:
+        """Pour chaque message que le fil montre : sa date, l'adresse de son auteur et le nom qu'on lui connaît."""
+        with get_db() as session:
+            kind = func.coalesce(MsgModel.type, MsgModel.role)
+            stmt = (
+                select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
+                .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
+                .where(MsgModel.conversation_id == conv_id)
+                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context")))
+                .order_by(MsgModel.timestamp, MsgModel.id)
+            )
+            return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
 
     def get_message_kinds(self, conv_id: str) -> list[tuple[int, str]]:
         """Chaque message d'une conversation, dans l'ordre : son identifiant et son type."""

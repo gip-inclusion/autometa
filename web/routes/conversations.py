@@ -598,7 +598,7 @@ async def stream_conversation(
         last_fallback = start
         question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
         done = _sse_event("done", {"conversation_id": conv_id, "question_id": question_id})
-        live = await asyncio.to_thread(conversation_html.Live, conv_id, after)
+        live = await asyncio.to_thread(conversation_html.Live, conv_id, after, user_email)
 
         def look(running: bool) -> list[str]:
             """Les blocs et les pastilles qui ont changé depuis le dernier regard, rendus pour la page."""

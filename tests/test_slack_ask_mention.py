@@ -594,17 +594,16 @@ def test_a_request_that_could_not_enter_leaves_the_thread_to_be_read_again_by_th
     assert [m["text"] for m in world.store.thread(conv_id)["messages"]] == ["entre les deux"]
 
 
-def test_the_owner_of_a_conversation_from_slack_is_written_as_the_site_already_knows_them(mocker, world):
-    world.store.spellings = {OWNER: "Camille.Martin@inclusion.gouv.fr"}
-    web = slack(mocker)
+def test_an_admitted_request_notes_the_person_with_their_slack_account_and_real_name(mocker, world, seen):
+    slack_ask.begin(slack(mocker), EVENT)
 
-    conv_id, asked, email = slack_ask.begin(web, EVENT)
+    seen.assert_called_once_with(OWNER, "Camille Martin", "U1")
 
-    assert world.store.get_conversation(conv_id).user_id == "Camille.Martin@inclusion.gouv.fr"
-    assert (asked, email) == ("combien de candidatures ?", "Camille.Martin@inclusion.gouv.fr")
-    world.store.close_turn(conv_id, FAILED)
-    again = slack_ask.begin(web, EVENT | {"ts": "1700000500.000100"})
-    assert again[1] == "combien de candidatures ?"
+
+def test_a_refused_request_notes_nobody(mocker, world, seen):
+    slack_ask.begin(slack(mocker), EVENT | {"user": "U2"})
+
+    seen.assert_not_called()
 
 
 def test_a_request_that_loses_the_race_with_the_lock_is_told_where_the_conversation_continues(mocker, world):

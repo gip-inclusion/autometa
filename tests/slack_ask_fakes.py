@@ -6,6 +6,7 @@ from itertools import count
 
 from slack_sdk.errors import SlackApiError
 
+from tests.module_copy import module_copy
 from web import config, slack_ask, slack_context, slack_people
 from web.stores.records import Conversation, Message
 from web.stores.turns import CLEAN, Closed, Turn
@@ -101,9 +102,6 @@ class Store:
     def shut_out(self, conv_id, author):
         conv = self.convs[conv_id]
         return bool(conv.slack_locked and author and author.lower() != (conv.user_id or "").lower())
-
-    def owner_spelling(self, email):
-        return self.spellings.get(email.lower(), email)
 
     def start_turn(self, conv_id, content, author=None):
         conv = self.convs[conv_id]
@@ -274,8 +272,9 @@ def instance(mocker, monkeypatch):
     monkeypatch.setattr(slack_people, "people", {})
     monkeypatch.setattr(slack_people, "home", {"team": "T0HOME"})
     monkeypatch.setattr(slack_ask, "following", {})
-    mocker.patch.object(slack_ask.time, "sleep")
-    mocker.patch.object(slack_ask.asyncio, "sleep", mocker.AsyncMock(return_value=None))
+    # Why: remplacée sur le module asyncio lui-même, l'attente le serait pour tous les fils du processus de tests.
+    module_copy(mocker, slack_ask, "time", sleep=mocker.MagicMock())
+    module_copy(mocker, slack_ask, "asyncio", sleep=mocker.AsyncMock(return_value=None))
     mocker.patch.object(slack_ask, "generate_conversation_title")
     mocker.patch.object(slack_ask, "generate_conversation_tags")
     store = mocker.patch.object(slack_ask, "store", Store())

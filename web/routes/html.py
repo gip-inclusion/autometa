@@ -565,7 +565,7 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
             "user_email": user_email,
             "can_upload": can_upload,
             "can_relaunch": can_relaunch,
-            "output": conversation_html.output(conv_id, current_conv.needs_response),
+            "output": conversation_html.output(conv_id, current_conv.needs_response, user_email),
             "audit_notes": audit_notify.notes(conv_id),
             "slack_thread_url": slack_ask.thread_url(current_conv) if current_conv.origin == "slack" else "",
             **data,

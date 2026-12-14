@@ -860,6 +860,27 @@ body.has-sidebar {
   margin-top: 0;
 }
 
+/* A line where the thread enters a new day */
+.event-day {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+  font-size: 0.7rem;
+  color: var(--bs-gray-600);
+}
+
+.event-day:first-child {
+  margin-top: 0;
+}
+
+.event-day::before,
+.event-day::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--bs-border-color);
+}
+
 /* User messages - right-aligned, offset from assistant */
 .event-user {
   background: #fafafa;
@@ -873,7 +894,7 @@ body.has-sidebar {
 
 .event-user::before,
 .event-origin {
-  content: var(--user-label, "Vous");
+  content: "Vous";
   display: block;
   font-size: 0.65rem;
   font-weight: 600;
@@ -883,12 +904,40 @@ body.has-sidebar {
   letter-spacing: 0.03em;
 }
 
+.event-user[data-author]::before,
+.event-origin-who::before {
+  content: attr(data-author);
+}
+
+/* The time a message was written, beside its author while the pointer is on it */
+.event-user[data-time]:hover::before {
+  content: attr(data-author) " · " attr(data-time);
+}
+
 .event-user.from-slack::before {
   display: none;
 }
 
-.event-origin-who::before {
-  content: var(--user-label, "Vous");
+.event-user.from-slack:hover .event-origin::after {
+  content: " · " attr(data-time);
+}
+
+.event-assistant,
+.event-report,
+.event-limit {
+  position: relative;
+}
+
+.event-assistant[data-time]:hover::before,
+.event-report[data-time]:hover::before,
+.event-limit[data-time]:hover::before {
+  content: attr(data-time);
+  display: block;
+  position: absolute;
+  top: -0.75rem;
+  left: 0;
+  font-size: 0.65rem;
+  color: var(--bs-gray-600);
 }
 
 /* File context pills in user messages */

@@ -307,8 +307,10 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
     if (shown?.served === block.served) continue;
     // Why: the link under the pointer may be replaced, and a removed element never sees the pointer leave.
     outlineSection(null);
+    // Why: a day's line comes with the first block of its day, which may be there already: the question as typed.
+    const opened = first.startsWith('day-') && chatOutput.querySelector(`:scope > [data-msg-id~="${first.slice(4)}"]`);
     if (shown) shown.replaceWith(block);
-    else chatOutput.appendChild(block);
+    else chatOutput.insertBefore(block, opened || null);
     fresh.push(block);
   }
   // Why: a reference comes under an answer long after it; only their row is redone, and what the page drew in the
@@ -775,7 +777,7 @@ async function install(convId) {
   // errors, the mark of a link's target. The server's blocks stay; the stream brings again those of a turn that
   // was running.
   for (const child of [...chatOutput.children]) {
-    if (!child.matches('.event-block[data-msg-id]')) child.remove();
+    if (!child.matches('.event-block[data-msg-id], .event-day')) child.remove();
   }
   for (const marked of chatOutput.querySelectorAll('.permalink-target, .permalink-section-outline')) {
     marked.classList.remove('permalink-target', 'permalink-section-outline');
