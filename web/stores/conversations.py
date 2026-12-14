@@ -8,7 +8,7 @@ from datetime import datetime
 from itertools import takewhile
 from typing import Optional
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from web import access, config, session_sync, slack_context
@@ -93,6 +93,20 @@ def join(session, conv: ConvModel, email: str, added_by: str | None = None) -> b
     conv.memberships.append(MemberModel(email=email, added_by=(added_by or email).lower(), added_at=utcnow()))
     member_line(session, conv, "member_joined", email)
     return True
+
+
+def unjoin(session, conv: ConvModel, email: str) -> None:
+    """Retire, avec sa ligne, qui n'est entré qu'en mettant des messages en attente, une fois tous retirés sans partir."""
+    email = email.lower()
+    entered = [m for m in conv.memberships if m.email == email and m.added_by == email]
+    if not entered or any(author_of(conv, e) == email for e in conv.pending_messages or []):
+        return
+    theirs = select(MsgModel.id).where(MsgModel.conversation_id == conv.id, MsgModel.author_email == email)
+    if session.scalar(theirs.where(MsgModel.type == "user").limit(1)):
+        return
+    conv.memberships = [m for m in conv.memberships if m not in entered]
+    line = session.scalar(theirs.where(MsgModel.type == "member_joined").order_by(MsgModel.id.desc()).limit(1))
+    session.execute(delete(MsgModel).where(MsgModel.id == line))
 
 
 def member_line(session, conv: ConvModel, type: str, email: str) -> None:
@@ -909,6 +923,7 @@ class ConversationsMixin:
             if entry is None:
                 return None
             c.pending_messages = [e for e in pending if e is not entry] or None
+            unjoin(session, c, author_of(c, entry))
             return entry["content"]
 
     def ack_returned(self, conv_id: str, entry_ids: list[str], reader: str) -> list[dict]:
@@ -921,6 +936,7 @@ class ConversationsMixin:
             taken = [e for e in page_entries(pending, "returned", reader, c.user_id) if e["id"] in entry_ids]
             if taken:
                 c.pending_messages = [e for e in pending if e not in taken] or None
+                unjoin(session, c, reader)
             return taken
 
     def pending_messages(self, conv_id: str) -> list[dict]:

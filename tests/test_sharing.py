@@ -389,6 +389,58 @@ def test_the_thread_keeps_a_line_for_whoever_stops_being_a_member(client, join, 
     assert lines(conv_id)[-2:] == [JOINED, ("member_left", GUEST)]
 
 
+def queued_by_guest(conv_id: str, slack: bool = False) -> str:
+    """Bob met un message en attente derrière le tour de la propriétaire ; rend l'identifiant de l'entrée."""
+    if not store.get_conversation(conv_id, include_messages=False).needs_response:
+        store.start_turn(conv_id, "q0", OWNER, from_slack=slack)
+    store.queue_message(conv_id, "de Bob", GUEST, **({"slack": "{}", "slack_user": "U2"} if slack else {}))
+    return store.pending_messages(conv_id)[-1]["id"]
+
+
+def taken_back(client, conv_id: str, entry_id: str) -> None:
+    client.delete(API.format(conv_id) + f"/queue/{entry_id}", **signed_in(GUEST))
+
+
+def given_back_then_taken(client, conv_id: str, entry_id: str) -> None:
+    store.close_turn(conv_id, FAILED)
+    client.post(API.format(conv_id) + "/queue/returned/ack", json={"ids": [entry_id]}, **signed_in(GUEST))
+
+
+def given_back_to_slack(client, conv_id: str, entry_id: str) -> None:
+    store.close_turn(conv_id, FAILED)
+    store.take_queued(conv_id, entry_id)
+
+
+@pytest.mark.parametrize("withdraw", [taken_back, given_back_then_taken, given_back_to_slack])
+def test_whoever_withdraws_the_only_message_that_made_them_a_member_is_one_no_longer_nor_said_to_have_joined(
+    client, withdraw
+):
+    conv_id = conversation(access.OPEN, slack=withdraw is given_back_to_slack)
+
+    withdraw(client, conv_id, queued_by_guest(conv_id, slack=withdraw is given_back_to_slack))
+
+    assert (rows(conv_id), JOINED in lines(conv_id)) == ([], False)
+    assert sharing.shared_with(GUEST, 10) == []
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(lambda client, conv_id: send(client, conv_id, GUEST), id="wrote before"),
+        pytest.param(lambda client, conv_id: sharing.add_member(conv_id, OWNER, GUEST), id="added by the owner"),
+        pytest.param(lambda client, conv_id: queued_by_guest(conv_id), id="another message waiting"),
+    ],
+)
+def test_withdrawing_a_message_leaves_a_member_who_wrote_was_added_or_still_has_one_waiting(client, before):
+    conv_id = conversation(access.OPEN)
+    before(client, conv_id)
+
+    taken_back(client, conv_id, queued_by_guest(conv_id))
+
+    assert [email for email, _ in rows(conv_id)] == [GUEST]
+    assert lines(conv_id).count(JOINED) == 1
+
+
 def test_no_line_is_written_for_who_was_a_member_already_for_the_owner_or_for_who_was_not_a_member(client):
     conv_id = conversation(access.OPEN, GUEST)
 
