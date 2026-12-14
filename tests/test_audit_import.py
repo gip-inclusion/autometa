@@ -193,15 +193,20 @@ def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twi
         ({"status": "ouvert"}, "to_triage"),
         ({"status": "régression"}, "to_triage"),
         ({"status": "livré"}, "watched"),
-        ({"status": "résolu"}, "ignored"),
+        ({"status": "résolu"}, "resolved"),
         ({"status": "ouvert", "notion_page_id": "page-s1"}, "accepted"),
     ],
 )
-def test_an_issue_keeps_its_local_status_and_one_with_a_ticket_comes_in_accepted(tmp_path, local, expected):
-    import_folder(write_folder(tmp_path, {1: (run(1), [])}, issues=[issue(**local)]))
+def test_an_issue_and_its_findings_keep_its_local_status_and_one_with_a_ticket_comes_in_accepted(
+    tmp_path, local, expected
+):
+    import_folder(write_folder(tmp_path, {1: (run(1), [finding(issue="S1")])}, issues=[issue(**local)]))
 
     with get_db() as session:
-        assert session.scalar(select(AuditIssue.status)) == expected
+        assert (session.scalar(select(AuditIssue.status)), session.scalar(select(AuditFinding.status))) == (
+            expected,
+            expected,
+        )
 
 
 def test_a_finding_imported_into_an_issue_already_decided_takes_its_status(tmp_path):

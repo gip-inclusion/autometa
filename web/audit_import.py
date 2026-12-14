@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
 # Why: a delivered fix is watched for a return, a resolved issue is settled; a regression asks again.
-ISSUE_STATUS = {"ouvert": "to_triage", "régression": "to_triage", "livré": "watched", "résolu": "ignored"}
+ISSUE_STATUS = {"ouvert": "to_triage", "régression": "to_triage", "livré": "watched", "résolu": "resolved"}
 
 
 def moment(value: str | None) -> datetime | None:
