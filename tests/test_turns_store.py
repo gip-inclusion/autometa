@@ -192,6 +192,17 @@ def test_a_clean_end_opens_the_turn_of_the_waiting_messages_ready_to_run_in_the_
     assert store.take_turn("w").id == closed.next.id
 
 
+def test_in_a_conversation_without_owner_the_waiting_messages_leave_in_the_name_of_the_turn_that_ends():
+    conv_id, question_id = asked(owner=None)
+    store.submit_turn(conv_id, question_id, "q0", asker=BOB)
+    running = store.take_turn("w")
+    store.queue_message(conv_id, "q1")
+
+    closed = store.close_turn(conv_id, CLEAN, running.id)
+
+    assert closed.next.user == BOB
+
+
 def test_a_clean_end_with_nothing_waiting_frees_the_conversation():
     conv_id, _ = ready()
     running = store.take_turn("w")

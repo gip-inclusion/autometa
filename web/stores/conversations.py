@@ -825,7 +825,8 @@ class ConversationsMixin:
             # d'une autre attendent qu'un tour s'ouvre en son nom (`next_turn`).
             if group and author_of(c, group[0]) == author_of(c):
                 c.turn_user = group[0].get("author")
-                following = begin_turn(session, c, group[0].get("author"), turn and turn.trace_headers)
+                who = group[0].get("author") or (turn and turn.user_email)
+                following = begin_turn(session, c, who, turn and turn.trace_headers)
                 return Closed(turn and turn.id, depart(session, c, following, group))
             if not (outcome == CLEAN and waiting):
                 returned = with_status(pending, "returned")
