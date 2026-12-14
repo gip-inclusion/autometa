@@ -152,12 +152,15 @@ class TaskRunner:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Why: une tâche annulée avant son premier pas ne passe pas par `_finish`, qui retire son tour d'ici en
+        # premier ; un tour resté ici n'a donc jamais commencé. L'arrêt n'interrompt pas non plus une prise déjà
+        # partie dans son thread. Ces tours, que ce processus ne jouera pas, redeviennent prêts pour celui qui suit.
+        unplayed = list(self._running)
         if self._taking:
-            # Why: l'arrêt n'interrompt pas une prise déjà partie dans son thread ; le tour qu'elle a pu prendre,
-            # que ce processus ne jouera pas, redevient prêt à jouer pour celui qui suit.
             (taken,) = await asyncio.gather(self._taking, return_exceptions=True)
-            if isinstance(taken, Turn):
-                await asyncio.to_thread(store.hand_back, taken.id)
+            unplayed += [taken.id] if isinstance(taken, Turn) else []
+        for turn_id in unplayed:
+            await asyncio.to_thread(store.hand_back, turn_id)
         logger.info("Task runner stopped")
 
     def wake(self) -> None:
