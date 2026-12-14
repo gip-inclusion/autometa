@@ -54,8 +54,12 @@ def main(argv=None) -> int:
     deliver = commands.add_parser("deliver", help="livrer la sortie d'un run terminé")
     deliver.add_argument("--agent", required=True)
     deliver.add_argument("--run", required=True)
-    for name in ("show-delivery", "approve-delivery"):
-        sub = commands.add_parser(name)
+    for name, help_text in (
+        ("show-delivery", "voir un envoi, son statut et son erreur, sans rien proposer"),
+        ("propose-approve", "montrer l'envoi à approuver ou à réessayer, sans rien envoyer"),
+        ("approve-delivery", "envoyer, seulement après confirmation dans un message ultérieur"),
+    ):
+        sub = commands.add_parser(name, help=help_text)
         sub.add_argument("--agent", required=True)
         sub.add_argument("--delivery", required=True)
     files = {
@@ -94,7 +98,8 @@ def main(argv=None) -> int:
         "propose-delete-jobs": lambda: agents.present_delete_jobs(args.agent),
         "delete-jobs": lambda: agents.delete_jobs(args.agent),
         "deliver": lambda: agents.deliver_run(args.agent, args.run),
-        "show-delivery": lambda: agents.present_delivery(args.agent, args.delivery),
+        "show-delivery": lambda: agents.show_delivery(args.agent, args.delivery),
+        "propose-approve": lambda: agents.present_delivery(args.agent, args.delivery),
         "approve-delivery": lambda: agents.approve_delivery(args.agent, args.delivery),
         "file": lambda: agents.read_file(args.agent, args.name, args.version),
         "history": lambda: agents.file_history(args.agent, args.name),

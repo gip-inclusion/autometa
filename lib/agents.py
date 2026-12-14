@@ -44,6 +44,7 @@ __all__ = [
     "launch",
     "execute",
     "deliver_run",
+    "show_delivery",
     "present_delivery",
     "approve_delivery",
     "tick",
@@ -730,8 +731,15 @@ def tick() -> None:
         raise RuntimeError(f"{len(problems)} problèmes dans le passage des agents : " + " ; ".join(problems))
 
 
+def show_delivery(slug: str, delivery_id: str) -> dict:
+    """A delivery of the agent, its status and its error; reading proposes nothing."""
+    with get_db() as session:
+        agent = active_agent(session, slug)
+        return {"notice": UNTRUSTED, **agent_delivery.as_dict(agent_delivery.show(session, agent.id, delivery_id))}
+
+
 def present_delivery(slug: str, delivery_id: str) -> dict:
-    """A delivery awaiting review, marked as shown so that only a later message may approve it."""
+    """A delivery to approve, marked as shown so that only a later message may approve it."""
     with get_db() as session:
         agent = active_agent(session, slug)
         row = agent_delivery.show(session, agent.id, delivery_id)

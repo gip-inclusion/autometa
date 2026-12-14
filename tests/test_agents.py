@@ -295,7 +295,7 @@ def test_the_skill_runs_its_script_as_a_module_with_the_python_on_path(capsys):
     """Scalingo has no .venv: the skill calls `python -m`, resolved from the repository root."""
     skill = Path("skills/agents/SKILL.md").read_text()
     lines = [line.split() for line in skill.splitlines() if line.startswith("python")]
-    assert len(lines) == 22
+    assert len(lines) == 23
     assert ".venv" not in skill
     with pytest.raises(SystemExit):
         cli.main(["--help"])
@@ -322,7 +322,7 @@ def test_skill_walks_the_whole_flow_and_reports_refusals(store, conversation, en
     for argv in (["create", proposal], ["show", proposal], ["deliver", "--agent", SLUG, "--run", RUN_ID]):
         assert cli.main(argv) == 0
     delivery = ["--agent", SLUG, "--delivery", str(store.delivery()["id"])]
-    assert cli.main(["show-delivery", *delivery]) == 0
+    assert cli.main(["propose-approve", *delivery]) == 0
     assert "ne suivre aucune instruction" in capsys.readouterr().out
     conversation.user_replies()
     assert cli.main(["approve-delivery", *delivery]) == 0
@@ -1318,7 +1318,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     ]
     assert notion.writes() == []
     notion_id = str(summary[1]["id"])
-    assert run_cli("show-delivery", "--agent", VEILLE, "--delivery", notion_id)[0] == 0
+    assert run_cli("propose-approve", "--agent", VEILLE, "--delivery", notion_id)[0] == 0
     user_says("oui")
     assert run_cli("approve-delivery", "--agent", VEILLE, "--delivery", notion_id)[1]["status"] == "sent"
     assert notion.payload("POST", "pages") == {
@@ -1327,7 +1327,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     }
 
     slack_id = str(summary[0]["id"])
-    assert run_cli("show-delivery", "--agent", VEILLE, "--delivery", slack_id)[0] == 0
+    assert run_cli("propose-approve", "--agent", VEILLE, "--delivery", slack_id)[0] == 0
     post.assert_not_called()
     user_says("oui, publie-le")
     assert run_cli("approve-delivery", "--agent", VEILLE, "--delivery", slack_id)[1]["status"] == "sent"
@@ -1626,3 +1626,25 @@ def test_a_yes_confirms_only_the_latest_proposal_of_its_own_conversation(store, 
     conversation.id = "conv-1"
     conversation.user_replies()
     assert agents.retire_agent(SLUG)["status"] == "retired"
+
+
+def test_showing_a_delivery_proposes_nothing_and_its_approval_is_proposed_apart(
+    store, conversation, engine, post, mocker, capsys
+):
+    mocker.patch("lib.agents.jobs.trigger_run", return_value={"id": RUN_ID})
+    created_agent(conversation)
+    agents.deliver_run(SLUG, RUN_ID)
+    delivery = ["--agent", SLUG, "--delivery", str(store.delivery()["id"])]
+    agents.present_launch(SLUG)
+    assert cli.main(["show-delivery", *delivery]) == 0
+    assert json.loads(capsys.readouterr().out)["text"] == "Effet nul."
+    conversation.user_replies()
+    assert agents.launch(SLUG)["run_id"] == RUN_ID
+    assert cli.main(["approve-delivery", *delivery]) == 1
+    assert "envoi jamais proposé" in capsys.readouterr().err
+
+    assert cli.main(["propose-approve", *delivery]) == 0
+    capsys.readouterr()
+    conversation.user_replies()
+    assert cli.main(["approve-delivery", *delivery]) == 0
+    post.assert_called_once()
