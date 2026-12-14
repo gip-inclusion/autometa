@@ -46,7 +46,10 @@ VERBS = (
     *("regarde", "réfléchit", "mouline", "explore", "inspecte", "investigue"),
     *("tourbillonne", "fouille", "épluche", "recoupe", "décortique", "creuse"),
 )
-REFUSAL = "Je ne peux pas vous répondre ici : Autometa ne répond qu'aux membres de cet espace Slack."
+REFUSAL = (
+    "Je ne peux pas vous répondre : depuis Slack, Autometa ne répond qu'aux membres de cet espace dont l'adresse "
+    "est en inclusion.gouv.fr."
+)
 PRIVATE = "{} : l'agent n'a accès qu'aux messages qui mentionnent explicitement Autometa{}."
 SHORTCUT = "ask_autometa"
 LOCKED = "Cette conversation se poursuit dans Autometa : {}/c/{}"
@@ -71,8 +74,8 @@ def introduce(web: WebClient) -> None:
 
 
 def admitted(who: dict) -> bool:
-    """Vrai pour un membre à part entière de l'espace Slack dont l'adresse est connue, quel que soit son domaine."""
-    return who["member"] and bool(who["email"])
+    """Vrai pour un membre à part entière de l'espace Slack dont l'adresse est en inclusion.gouv.fr, sous-domaines exclus."""
+    return who["member"] and who["email"].rpartition("@")[2] == "inclusion.gouv.fr"
 
 
 def readable(web: WebClient, text: str) -> str:
