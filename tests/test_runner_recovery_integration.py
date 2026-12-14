@@ -120,3 +120,27 @@ def test_a_turn_taken_while_the_process_shuts_down_is_left_ready_for_the_next_on
     asyncio.run(scenario())
 
     assert turn_ends(conv_id) == [("pending", None)]
+
+
+def test_the_sweep_of_a_conversation_of_the_old_code_leaves_alone_a_turn_opened_since_it_looked(mocker):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    store.add_message(conv_id, "user", "q0")
+    store.update_conversation(conv_id, needs_response=True)
+    with get_db() as session:
+        session.execute(
+            update(Conversation).where(Conversation.id == conv_id).values(updated_at=utcnow() - timedelta(seconds=31))
+        )
+    first, second = TaskRunner(), TaskRunner()
+
+    async def scenario():
+        seen = await asyncio.to_thread(store.lost_turns, [], 30, 60, 30)
+        await first._release(*seen[0])
+        fresh = store.start_turn(conv_id, "q1")
+        await second.submit(conv_id, fresh.id, "q1")
+        await second._release(*seen[0])
+
+    asyncio.run(scenario())
+
+    assert turn_ends(conv_id) == [("pending", None)]

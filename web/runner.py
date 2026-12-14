@@ -351,7 +351,7 @@ class TaskRunner:
             "opening": "*Interrompu (la demande n'est pas partie).*",
         }
         note = notes.get(status, "*Interrompu (tâche bloquée).*")
-        if await asyncio.to_thread(store.close_turn, conv_id, LOST, turn_id, note):
+        if await asyncio.to_thread(store.close_turn, conv_id, LOST, turn_id, note, untracked=turn_id is None):
             logger.warning("Released lost turn %s of conversation %s", turn_id, conv_id)
             await self.notify_done(conv_id, question_id)
 

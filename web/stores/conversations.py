@@ -799,8 +799,9 @@ class ConversationsMixin:
         turn_id: int | None = None,
         note: str | None = None,
         question_id: int | None = None,
+        untracked: bool = False,
     ) -> Optional[Closed]:
-        """Clôt le tour en cours, s'il est bien `turn_id` ou celui de `question_id` ; None si rien n'a été clos."""
+        """Clôt le tour en cours, s'il est bien `turn_id`, celui de `question_id`, ou sans ligne avec `untracked`."""
         # Why: une fin propre ouvre le tour des messages en attente ; toute autre les rend à leur barre de saisie
         # et laisse `note` dans le fil, dans la même transaction que la libération.
         with get_db() as session:
@@ -812,6 +813,10 @@ class ConversationsMixin:
                 return None
             # Why: Arrêter vise le tour que la page montrait ; s'il vient de finir, celui qui l'a suivi n'est pas à arrêter.
             if turn and question_id is not None and turn.question_id != question_id:
+                return None
+            # Why: le balayage libère une conversation de l'ancien code, sans ligne de tour, qu'il a vue un instant
+            # plus tôt ; un tour ouvert depuis n'est pas le sien.
+            if turn and untracked:
                 return None
             if turn:
                 # Why: clos par un autre que le processus qui le joue (Arrêter, le balayage), un tour en cours garde
