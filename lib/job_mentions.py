@@ -83,6 +83,16 @@ Derniers runs :
 {last_output(runs)}"""
 
 
+def job_names() -> set[str]:
+    """Les noms des jobs connus ; aucun si le service de jobs ne répond pas."""
+    try:
+        return {p["name"] for p in jobs.list_pipelines()}
+    # Why: comme pour le contexte, une réponse non JSON ou inattendue du service ne doit pas retenir le message.
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        logger.warning("autometa-jobs unavailable for person mentions: %s", exc)
+        return set()
+
+
 def build_context(text: str) -> str:
     """Préambule à joindre au prompt pour les jobs mentionnés ; vide si aucun n'est connu."""
     names = mentioned_names(text)

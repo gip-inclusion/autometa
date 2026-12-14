@@ -507,7 +507,11 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
             break
     if queue is not None:
         await runner.notify(conv_id, "queue")
-        return {"status": "queued", "queue": queue, "added": add_named(conv_id, user_email, content)}
+        return {
+            "status": "queued",
+            "queue": queue,
+            "added": await run_in_thread(add_named, conv_id, user_email, content),
+        }
     if user_msg is None:
         if full and conv.conv_type != "knowledge":
             return JSONResponse(
@@ -534,7 +538,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     mentions = None
     try:
-        added = add_named(conv_id, user_email, content)
+        added = await run_in_thread(add_named, conv_id, user_email, content)
         # Why: le front n'ouvre le flux qu'au retour de ce POST ; un service de jobs lent ne doit pas le retenir.
         mentions = await asyncio.wait_for(run_in_thread(job_mentions.build_context, content), timeout=5)
     except TimeoutError:

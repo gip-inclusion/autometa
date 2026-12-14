@@ -244,7 +244,11 @@ function initJobMentions(input) {
       loadJobNames(),
     ]);
     if (mentionAtCaret(input)?.query.toLowerCase() !== query) return;
-    const people = found.filter((p) => p.handle && !members.has(p.email)).slice(0, 5);
+    // Why: a word that names a job names the job; the server adds no one by it.
+    const named = new Set(jobs.map((n) => n.toLowerCase()));
+    const people = found
+      .filter((p) => p.handle && !members.has(p.email) && !named.has(p.handle.toLowerCase()))
+      .slice(0, 5);
     const names = jobs.filter((n) => n.toLowerCase().startsWith(query)).slice(0, 8);
     if (!people.length && !names.length) return close();
     active = 0;

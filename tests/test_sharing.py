@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
@@ -639,6 +640,22 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
     assert "Analyse Dora." in prompt
     assert prompt.endswith(content)
     assert [m.content for m in store.get_conversation(conv_id).messages] == [content, ZOE]
+
+
+@pytest.mark.parametrize(
+    "known, added",
+    [
+        pytest.param(lambda: [{"id": PIPELINE_ID, "name": "zoe"}], [], id="a job bears the word"),
+        pytest.param(httpx.ConnectError("injoignable"), [{"email": ZOE, "name": "Zoé Leroy"}], id="jobs unreachable"),
+    ],
+)
+def test_a_word_that_names_a_job_names_the_job_and_adds_nobody(client, mocker, known, added):
+    mocker.patch("lib.job_mentions.jobs").list_pipelines.side_effect = known
+    conv_id = conversation()
+    store.start_turn(conv_id, "q0")
+
+    assert send(client, conv_id, OWNER, "et @Zoe ?").json()["added"] == added
+    assert [email for email, _ in rows(conv_id)] == [p["email"] for p in added]
 
 
 @pytest.mark.parametrize(
