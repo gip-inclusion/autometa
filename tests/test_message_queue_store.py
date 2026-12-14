@@ -5,8 +5,11 @@ import threading
 import uuid
 
 import pytest
+from sqlalchemy import select
 
 from web.database import page_entries, store
+from web.db import get_db
+from web.models import Message
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -34,6 +37,18 @@ def test_queue_message_adds_to_a_running_conversation_in_order():
 
     assert [e["content"] for e in waiting] == ["q1", "q2"]
     assert contents(conv.id, "waiting") == ["q1", "q2"]
+
+
+def test_a_message_sent_from_the_queue_keeps_when_it_was_written():
+    conv = make_conversation()
+    queued_at = store.queue_message(conv.id, "q1")[0]["created_at"]
+    store.end_turn(conv.id, flush=True)
+
+    with get_db() as session:
+        kept = session.scalars(
+            select(Message.raw_events).where(Message.conversation_id == conv.id).order_by(Message.id)
+        )
+        assert [json.loads(k) if k else None for k in kept] == [None, {"queued_at": queued_at}]
 
 
 def test_queue_message_on_an_idle_conversation_stores_nothing():

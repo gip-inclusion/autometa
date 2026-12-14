@@ -15,8 +15,7 @@ from sqlalchemy.orm import Session
 from lib import agent_config, agent_connectors, agent_delivery, agent_files, agent_subagents, job_inputs, jobs
 from web import config, cron
 from web.db import get_db
-from web.models import Agent, AgentDelivery, AgentProposal, AgentRun, Conversation, JobTag, Message
-from web.stores.records import with_status
+from web.models import Agent, AgentDelivery, AgentProposal, AgentRun, JobTag, Message
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +127,6 @@ def propose(
     conversation_id = config.agent_conversation_id()
     if not conversation_id:
         raise ValueError("une proposition se présente et se confirme dans une conversation")
-    waiting = session.scalar(select(Conversation.pending_messages).where(Conversation.id == conversation_id))
     # Why: as for a dashboard, anyone may change another's agent once warned; the warning opens the question,
     # which a confirmation requires to have been shown.
     warned = owner and agent_delivery.warning(slug, owner, config.agent_user_email())
@@ -143,13 +141,8 @@ def propose(
         agent_slug=slug,
         action=action,
         # Why: dans une conversation à plusieurs, seule la personne à qui la proposition a été faite la confirme.
-        # A message already waiting, whoever wrote it, will be read as the answer though written before.
         payload=payload
-        | {
-            "proposed_to": config.agent_user_email(),
-            "queued": bool(with_status(waiting or [], "waiting")),
-            "question": f"{warned} {question}" if warned else question,
-        }
+        | {"proposed_to": config.agent_user_email(), "question": f"{warned} {question}" if warned else question}
         | ({"owner": owner} if owner else {}),
         status="planned",
         conversation_id=conversation_id,
@@ -171,13 +164,15 @@ def confirm(session: Session, proposal: AgentProposal) -> str:
     conversation_id = config.agent_conversation_id()
     if conversation_id != proposal.conversation_id:
         raise PermissionError("la confirmation doit venir de la conversation où la proposition a été présentée")
-    if proposal.payload.get("queued"):
-        raise PermissionError(
-            "un message attendait quand la proposition a été faite, il n'y répond pas : la proposer à nouveau"
-        )
     first, latest = user_messages(session, conversation_id, proposal.after_message_id)
     if first is None:
         raise PermissionError("aucune confirmation : attendre un message ultérieur de l'utilisateur")
+    # Why: a message that waited in the queue while the proposing turn ran was written before its end was read.
+    if session.scalar(select(Message.raw_events).where(Message.id == first)) is not None:
+        raise PermissionError(
+            "le message qui suit la proposition a été écrit pendant le tour qui la montrait, il n'y répond pas : "
+            "y répondre, puis la proposer à nouveau"
+        )
     asked = proposal.payload.get("proposed_to")
     if asked and asked.lower() != (config.agent_user_email() or "").lower():
         raise PermissionError("seule la personne à qui la proposition a été faite peut la confirmer")
@@ -252,7 +247,7 @@ def as_manifest(proposal: AgentProposal) -> dict:
         "id": proposal.id,
         "status": proposal.status,
         "kind": proposal.action,
-        **{key: value for key, value in proposal.payload.items() if key not in ("proposed_to", "queued")},
+        **{key: value for key, value in proposal.payload.items() if key != "proposed_to"},
         "shown": {"conversation_id": proposal.conversation_id, "after_message_id": proposal.after_message_id},
         "decided_by": proposal.decided_by,
     }
