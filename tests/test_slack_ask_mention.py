@@ -9,7 +9,7 @@ from slack_sdk.errors import SlackApiError
 
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, OWNER, PEOPLE, instance, refused, reply, slack
 from web import access, slack_ask
-from web.stores.turns import CLEAN, FAILED, LOST
+from web.stores.turns import CLEAN, FAILED, LOST, STOPPED
 
 THREAD = "1700000000.000100"
 EVENT = {"type": "app_mention", "user": "U1", "text": f"<@{BOT}> combien de candidatures ?", "ts": "1700000300.000100"}
@@ -251,6 +251,24 @@ def test_a_mention_whose_living_message_cannot_be_posted_gives_its_turn_back_and
     assert world.store.convs == {}
 
 
+def test_a_mention_whose_living_message_cannot_be_posted_leaves_alone_a_turn_opened_meanwhile(mocker, world):
+    web = slack(mocker)
+    conv_id, _, _ = slack_ask.begin(web, EVENT)
+    world.store.close_turn(conv_id, FAILED)
+
+    def stopped_and_asked_on_the_site(**given):
+        world.store.close_turn(conv_id, STOPPED)
+        world.store.start_turn(conv_id, "depuis le site")
+        raise refused(mocker)
+
+    web.chat_postMessage.side_effect = stopped_and_asked_on_the_site
+
+    with pytest.raises(SlackApiError):
+        slack_ask.begin(web, EVENT | {"ts": "1700000500.000100"})
+
+    assert world.store.get_conversation(conv_id).needs_response
+
+
 def test_two_mentions_at_once_give_one_conversation_one_living_message_and_no_lost_request(mocker, world):
     web = slack(mocker)
 
@@ -400,7 +418,7 @@ def test_a_request_whose_turn_was_given_back_before_it_left_says_so_in_the_threa
 
     def slow_slack(**given):
         # Why: Slack a tant tardé que le balayage a rendu le tour, ouvert sans sa demande depuis plus d'une minute.
-        world.store.close_turn(next(iter(world.store.convs)), LOST, note="*Interrompu (redémarrage serveur).*")
+        world.store.close_turn(next(iter(world.store.convs)), LOST, note="*Interrompu (la demande n'est pas partie).*")
         return post(**given)
 
     web.chat_postMessage.side_effect = slow_slack
