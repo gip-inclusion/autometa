@@ -255,6 +255,9 @@ def reason(error: Exception) -> str:
 def audited(batch: dict, index: list[dict], work: Path, policy: Policy) -> audit.AuditOutput:
     """What an auditor finds in one batch of conversations."""
     members = [item for item in index if item["id"] in batch["conversations"]]
+    if not members:
+        # Why: a batch planned on an earlier night may have lost every conversation, deleted since.
+        return audit.AuditOutput(verdicts=[], findings=[])
     (work / "lots" / batch["id"]).mkdir(parents=True, exist_ok=True)
     file = audit.write_batches(members, 1, work / "lots" / batch["id"])[0]["file"]
     instructions = prompts.prompt("audit_auditor_run", rules=prompts.text("audit_auditor"))

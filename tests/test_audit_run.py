@@ -346,6 +346,23 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
 
 
+def test_a_batch_whose_conversations_were_deleted_since_is_done_with_no_model_call(mocker):
+    start_after()
+    make_conversation("fine")
+    _, hard = make_conversation("hard")
+    models = Models(mocker, found=[finding("hard", hard)], failing={"hard"})
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1)
+    first = audit_run.nightly(policy)
+    with get_db() as session:
+        session.delete(session.get(Conversation, "hard"))
+    models.calls = []
+
+    second = audit_run.nightly(policy)
+
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", [])
+    assert models.calls == []
+
+
 def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
     start_after()
     make_conversation("fine")
