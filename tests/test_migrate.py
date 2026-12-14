@@ -1,5 +1,7 @@
 """Tests for the deploy migration runner."""
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.exc import OperationalError
 
 from lib import migrate
@@ -71,3 +73,7 @@ def test_main_success_does_not_report(mocker):
 
     assert migrate.main() == 0
     capture.assert_not_called()
+
+
+def test_the_migrations_form_one_chain_with_a_single_head():
+    assert len(ScriptDirectory.from_config(Config("alembic.ini")).get_heads()) == 1
