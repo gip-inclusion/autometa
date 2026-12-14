@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from web import audit, audit_run
+from web import audit, audit_run, audit_triage
 from web.audit_run import Policy
 from web.db import get_db
 from web.helpers import utcnow
@@ -519,19 +519,6 @@ def test_a_run_taken_up_again_is_left_alone_by_a_process_started_meanwhile(mocke
         audit_run.nightly(POLICY)
 
 
-def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker):
-    mocker.patch("sys.argv", ["audit_run"])
-    mocker.patch("web.audit_run.nightly", side_effect=KeyError("postgresql://app:hunter2secret@db"))
-    posted = mocker.patch("web.audit_run.alerts.notify_alert_channel")
-
-    with pytest.raises(KeyError):
-        audit_run.main()
-
-    (message,) = posted.call_args.args
-    assert "KeyError" in message
-    assert "hunter2secret" not in message
-
-
 def test_a_secret_in_a_message_is_a_finding_with_no_model_involved_and_is_masked_for_the_auditors(mocker, tmp_path):
     start_after()
     _, answer = make_conversation("aaa", texts=("La base ?", "postgresql://app:hunter2secret@db.internal:5432/prod"))
@@ -597,11 +584,88 @@ def test_a_model_call_that_fails_or_answers_out_of_shape_is_an_error(mocker, tmp
         audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
 
-@pytest.mark.parametrize(("audits", "started"), [(True, [("python -m web.audit_run", "L")]), (False, [])])
-def test_the_audit_is_launched_in_its_own_container_only_where_conversations_are_audited(mocker, audits, started):
-    mocker.patch("web.audit_run.config.ENV", mocker.Mock(audits_conversations=audits))
-    start = mocker.patch("web.audit_run.scalingo.start_one_off")
+def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(mocker):
+    start_after()
+    _, answer = make_conversation("aaa")
+    with get_db() as session:
+        issue = AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="resolved")
+        session.add(issue)
+        session.flush()
+        earlier = finding("old", 0, severity="MINEUR")
+        session.add(
+            AuditFinding(
+                **earlier,
+                run_id=session.scalar(select(AuditRun.id)),
+                verification="unverified",
+                origin="audit",
+                status="resolved",
+                issue_id=issue.id,
+            )
+        )
+    Models(mocker, found=[finding("aaa", answer, severity="MINEUR", issue="S3")])
 
-    audit_run.launch()
+    audit_run.nightly(POLICY)
 
-    assert [(call.args[0], call.kwargs["size"]) for call in start.call_args_list] == started
+    with get_db() as session:
+        assert session.scalar(select(AuditIssue.status)) == "to_triage"
+        assert session.scalars(select(AuditFinding.status)).all() == ["to_triage", "to_triage"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "status"),
+    [("MINEUR", "GRAVE", "to_triage"), ("MINEUR", "MOYEN", "ignored"), ("GRAVE", "CRITIQUE", "ignored")],
+)
+def test_an_ignored_finding_comes_back_to_an_admin_only_when_a_reading_raises_it_to_serious(
+    mocker, first, second, status
+):
+    start_after()
+    _, answer = make_conversation("aaa")
+    with get_db() as session:
+        session.add(AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="to_triage"))
+    Models(mocker, found=[finding("aaa", answer, severity=first, correction="", issue="S3")])
+    audit_run.nightly(POLICY)
+    audit_triage.decide("S3", "ignored", "admin@example.org")
+    with get_db() as session:
+        later = AuditRun(kind="weekly", status="running", after_message_id=0, last_message_id=answer)
+        session.add(later)
+        session.flush()
+        session.expunge(later)
+    again = audit_run.audit.Finding(**finding("aaa", answer, severity=second, verification="confirmé"))
+
+    audit_run.record(later, [again], {}, {}, origin="second_look")
+
+    assert findings() == [("aaa", second, "confirmed", status)]
+
+
+@pytest.mark.parametrize(
+    ("second", "expected", "fate"),
+    [
+        (
+            {"severity": "GRAVE", "verification": "confirmé", "correction": "96."},
+            ("GRAVE", "confirmed", "96."),
+            "raised",
+        ),
+        ({"severity": "MOYEN", "verification": "partiel"}, ("MOYEN", "partial", ""), "raised"),
+        ({"severity": "GRAVE", "verification": "non vérifié"}, ("MOYEN", "unverified", ""), "duplicate"),
+        ({"severity": "MINEUR", "verification": "confirmé"}, ("MOYEN", "confirmed", ""), "raised"),
+        ({"severity": "MOYEN", "verification": "non vérifié"}, ("MOYEN", "unverified", ""), "duplicate"),
+    ],
+)
+def test_a_checked_second_reading_raises_a_known_finding_and_never_lowers_its_severity(mocker, second, expected, fate):
+    start_after()
+    _, answer = make_conversation("aaa")
+    Models(mocker, found=[finding("aaa", answer, severity="MOYEN", correction="")])
+    first = audit_run.nightly(POLICY)
+    with get_db() as session:
+        later = AuditRun(kind="weekly", status="running", after_message_id=0, last_message_id=answer)
+        session.add(later)
+        session.flush()
+        session.expunge(later)
+    again = audit_run.audit.Finding(**finding("aaa", answer, **{"correction": "", **second}))
+
+    counts = audit_run.record(later, [again], {}, {}, origin="second_look")
+
+    assert counts == {fate: 1}
+    with get_db() as session:
+        stored = session.scalar(select(AuditFinding))
+        assert (stored.severity, stored.verification, stored.correction, stored.run_id) == (*expected, first.id)

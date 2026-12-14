@@ -1,8 +1,14 @@
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import func, select, update
 
+from web import audit_import
+from web.audit import GRID
 from web.audit_import import import_folder, main
 from web.db import get_db
 from web.db import test_transaction as _test_tx
@@ -16,6 +22,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 def _rolled_back(_db):
     with _test_tx():
         yield
+
+
+@pytest.fixture(autouse=True)
+def grid(tmp_path_factory, monkeypatch):
+    path = tmp_path_factory.mktemp("grid") / "audit_grid.json"
+    path.write_text("[]")
+    monkeypatch.setattr(audit_import, "GRID", path)
+    return path
 
 
 def finding(**changes) -> dict:
@@ -57,13 +71,14 @@ def write_folder(tmp_path, runs: dict[int, tuple[dict, list[dict]]], issues=(), 
     return tmp_path
 
 
-def criterion(code="A2", status="actif") -> dict:
+def criterion(code="A2", status="actif", **changes) -> dict:
     return {
         "code": code,
         "family": "A. Fiabilité",
         "definition": "Donnée mal reportée",
         "detection": "lecture",
         "status": status,
+        **changes,
     }
 
 
@@ -103,21 +118,95 @@ def test_import_writes_runs_findings_issues_and_criteria(tmp_path):
         assert rows[0].message_at.isoformat() == "2026-12-08T09:00:00+00:00"
 
 
+def test_a_criterion_comes_in_with_its_personal_data_flag(tmp_path):
+    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35", personal_data=True)])
+
+    import_folder(folder)
+
+    with get_db() as session:
+        assert {c.code: c.personal_data for c in session.scalars(select(AuditCriterion))} == {"A2": False, "G35": True}
+
+
+def test_a_local_criteria_file_without_the_flag_never_takes_it_off(tmp_path, grid):
+    folder = write_folder(tmp_path, {}, criteria=[criterion(), criterion("G35"), criterion("G37")])
+    grid.write_text(json.dumps([criterion("G35", personal_data=True)]))
+    with get_db() as session:
+        session.add(
+            AuditCriterion(
+                code="G37", family="G", definition="d", detection="lecture", status="active", personal_data=True
+            )
+        )
+
+    for _ in range(2):
+        import_folder(folder)
+
+    with get_db() as session:
+        assert {c.code: c.personal_data for c in session.scalars(select(AuditCriterion))} == {
+            "A2": False,
+            "G35": True,
+            "G37": True,
+        }
+
+
+def test_a_fresh_table_takes_its_flags_from_the_versioned_grid_when_the_folder_carries_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit_import, "GRID", GRID)
+    grid = json.loads(GRID.read_text())
+    unflagged = [{k: v for k, v in c.items() if k != "personal_data"} for c in grid]
+    folder = write_folder(tmp_path, {}, criteria=unflagged)
+
+    import_folder(folder)
+
+    with get_db() as session:
+        stored = set(session.scalars(select(AuditCriterion.code).where(AuditCriterion.personal_data)))
+    assert stored == {c["code"] for c in grid if c.get("personal_data")}
+
+
+def test_the_grid_migration_brings_an_imported_table_to_the_grid_and_can_run_twice():
+    path = next(Path("alembic/versions").glob("*_audit_grid_service_users.py"))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    grid = {c["code"]: c for c in json.loads(GRID.read_text())}
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(code=code, family="G", definition="Ancienne définition", detection="mixte", status="active")
+            for code in ("A2", "C15", "G35", "G37")
+        )
+        session.flush()
+
+        for _ in range(2):
+            with Operations.context(MigrationContext.configure(session.connection())):
+                migration.upgrade()
+
+        session.expire_all()
+        rows = {c.code: c for c in session.scalars(select(AuditCriterion))}
+        assert {code for code, c in rows.items() if c.personal_data} == {"C15", "G35", "G37"}
+        assert {code: rows[code].definition for code in ("G35", "G37")} == {
+            code: grid[code]["definition"] for code in ("G35", "G37")
+        }
+        assert rows["A2"].definition == "Ancienne définition"
+
+
 @pytest.mark.parametrize(
     ("local", "expected"),
     [
         ({"status": "ouvert"}, "to_triage"),
         ({"status": "régression"}, "to_triage"),
         ({"status": "livré"}, "watched"),
-        ({"status": "résolu"}, "ignored"),
+        ({"status": "résolu"}, "resolved"),
         ({"status": "ouvert", "notion_page_id": "page-s1"}, "accepted"),
     ],
 )
-def test_an_issue_keeps_its_local_status_and_one_with_a_ticket_comes_in_accepted(tmp_path, local, expected):
-    import_folder(write_folder(tmp_path, {1: (run(1), [])}, issues=[issue(**local)]))
+def test_an_issue_and_its_findings_keep_its_local_status_and_one_with_a_ticket_comes_in_accepted(
+    tmp_path, local, expected
+):
+    import_folder(write_folder(tmp_path, {1: (run(1), [finding(issue="S1")])}, issues=[issue(**local)]))
 
     with get_db() as session:
-        assert session.scalar(select(AuditIssue.status)) == expected
+        assert (session.scalar(select(AuditIssue.status)), session.scalar(select(AuditFinding.status))) == (
+            expected,
+            expected,
+        )
 
 
 def test_a_finding_imported_into_an_issue_already_decided_takes_its_status(tmp_path):

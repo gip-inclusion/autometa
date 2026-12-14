@@ -100,7 +100,7 @@ problème et le lien vers la conversation.
 
 ## Grille
 
-La grille partagée est `plugins/retrospect/skills/conversations/grille.json`, versionnée : la changer passe par une PR.
+La grille partagée est `config/audit_grid.json`, versionnée et livrée avec l'application : la changer passe par une PR.
 Les critères proposés, activés ou retirés en local vivent dans `data/audit/criteria.json` et priment sur la grille.
 `$A criteria` liste les critères actifs (`--all` pour tous). Un critère actif doté d'une expression est appliqué à
 l'extraction ; les autres demandent la lecture des auditeurs.

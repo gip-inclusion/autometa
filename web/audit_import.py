@@ -1,13 +1,14 @@
 """One-off import of the audit runs kept as JSON files by the local tool into the audit tables."""
 
 import argparse
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import func, select, update
 
-from web.audit import VERIFICATION, Criterion, Finding, Issue, Run, read_json
+from web.audit import GRID, VERIFICATION, Criterion, Finding, Issue, Run, read_json
 from web.db import get_db
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, Conversation
 
@@ -15,16 +16,24 @@ logger = logging.getLogger(__name__)
 
 CRITERION_STATUS = {"proposé": "proposed", "actif": "active", "retiré": "retired"}
 # Why: a delivered fix is watched for a return, a resolved issue is settled; a regression asks again.
-ISSUE_STATUS = {"ouvert": "to_triage", "régression": "to_triage", "livré": "watched", "résolu": "ignored"}
+ISSUE_STATUS = {"ouvert": "to_triage", "régression": "to_triage", "livré": "watched", "résolu": "resolved"}
 
 
 def moment(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def flagged(session, entries: list[dict], flag: str) -> set[str]:
+    """The criteria that carry the flag in a file or already in the table: an import never takes a flag off."""
+    stored = session.scalars(select(AuditCriterion.code).where(getattr(AuditCriterion, flag)))
+    return {c["code"] for c in entries if c.get(flag)} | set(stored)
+
+
 def import_criteria(session, folder: Path) -> int:
-    """The shared grid, then the local criteria that amend it."""
-    criteria = {c["code"]: c for name in ("grille.json", "criteria.json") for c in read_json(folder / name, [])}
+    """The versioned grid shipped with the application, then the folder's criteria that amend it."""
+    entries = json.loads(GRID.read_text()) + read_json(folder / "criteria.json", [])
+    personal = flagged(session, entries, "personal_data")
+    criteria = {c["code"]: c for c in entries}
     for criterion in map(Criterion.model_validate, criteria.values()):
         session.merge(
             AuditCriterion(
@@ -35,6 +44,7 @@ def import_criteria(session, folder: Path) -> int:
                 message_types=criterion.on,
                 pattern=criterion.pattern,
                 status=CRITERION_STATUS[criterion.status],
+                personal_data=criterion.code in personal,
                 added_at=criterion.added_at,
                 added_by=criterion.added_by,
             )

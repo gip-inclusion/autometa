@@ -185,6 +185,18 @@ def test_the_criterion_definition_explains_the_code(get):
     assert '<span class="audit-item-what">Donnée mal reportée</span>' in get("/audit/findings?days=0").text
 
 
+def test_the_criteria_tab_says_which_criteria_are_about_personal_data(get):
+    with get_db() as session:
+        session.add_all(
+            AuditCriterion(
+                code=code, family="G", definition=code, detection="lecture", status="active", personal_data=personal
+            )
+            for code, personal in {"G35": True, "G36": False}.items()
+        )
+
+    assert get("/audit/criteria").text.count("données personnelles : ni prévenu") == 1
+
+
 def test_issues_group_the_counts_of_their_findings_by_severity(get):
     make_run()
     issue_id = make_issue()
@@ -397,3 +409,19 @@ def test_a_run_that_is_not_finished_says_so(get, status, label):
         label == "en cours",
         label == "incomplet, repris la nuit prochaine",
     ]
+
+
+def test_an_issue_unseen_for_two_weeks_is_pointed_out_as_possibly_fixed(get):
+    make_run()
+    make_finding("Total ancien faux", days_ago=20, issue_id=make_issue("S1", "watched"))
+    make_finding("Total récent faux", days_ago=1, issue_id=make_issue("S2", "watched"))
+    make_finding("Colonne inventée", days_ago=30, issue_id=make_issue("S3", "ignored"))
+
+    html = get("/audit?status=").text
+    quiet = {
+        code: "absent depuis deux semaines" in html[html.index(f'id="issue-{code}"') :].split("</details>")[0]
+        for code in ("S1", "S2", "S3")
+    }
+
+    assert quiet == {"S1": True, "S2": False, "S3": False}
+    assert "Marquer résolu" in html

@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import select
 
 from web.db import get_db
-from web.models import AuditFinding, AuditIssue, AuditRun
+from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -95,9 +95,9 @@ def test_only_an_admin_on_the_page_itself_decides(post, url, body):
     assert post(url, body).status_code == 200
 
 
-@pytest.mark.parametrize("status", ["watched", "ignored", "to_triage"])
-def test_an_issue_decides_for_all_its_findings(post, status):
-    first, second = make_issue("S1", status="watched", findings=2)
+@pytest.mark.parametrize("status", ["watched", "resolved", "ignored", "to_triage"])
+def test_an_issue_decides_for_all_its_findings_even_with_a_ticket(post, status):
+    first, second = make_issue("S1", status="watched", findings=2, ticket="page-s1")
     (other,) = make_issue("S2", status="watched")
 
     assert post("/api/audit/issues/S1/status", {"status": status}).json() == {"code": "S1", "status": status}
@@ -236,3 +236,23 @@ def test_an_issue_is_filed_under_a_theme_or_under_none(post, theme):
 
     with get_db() as session:
         assert session.scalar(select(AuditIssue.theme)) == theme
+
+
+@pytest.mark.parametrize(("status", "code"), [("active", 200), ("retired", 200), ("proposed", 422)])
+def test_an_admin_activates_or_retires_a_criterion(post, client, status, code):
+    with get_db() as session:
+        session.add(
+            AuditCriterion(
+                code="G48", family="G", definition="Message en anglais", detection="lecture", status="proposed"
+            )
+        )
+
+    assert post("/api/audit/criteria/G48/status", {"status": status}, user="someone@example.org").status_code == 404
+    assert post("/api/audit/criteria/G48/status", {"status": status}).status_code == code
+    assert post("/api/audit/criteria/Z99/status", {"status": "active"}).status_code == 404
+
+    with get_db() as session:
+        assert session.get(AuditCriterion, "G48").status == (status if code == 200 else "proposed")
+    html = client.get("/audit/criteria", headers={"X-Forwarded-Email": ADMIN}).text
+    assert "Message en anglais" in html
+    assert ("Activer" in html) == (status != "active")

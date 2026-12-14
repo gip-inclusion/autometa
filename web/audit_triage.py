@@ -6,7 +6,7 @@ from sqlalchemy import select, update
 from web.audit import next_code
 from web.db import get_db
 from web.helpers import utcnow
-from web.models import AuditFinding, AuditIssue
+from web.models import AuditCriterion, AuditFinding, AuditIssue
 
 
 def issue_named(session, code: str) -> AuditIssue:
@@ -84,3 +84,12 @@ def regroup(finding_id: int, admin: str, code: str = "", title: str = "") -> str
         if left and session.scalar(select(AuditFinding.id).where(AuditFinding.issue_id == left.id).limit(1)) is None:
             session.delete(left)
         return issue.code if issue else None
+
+
+def set_criterion(code: str, status: str) -> None:
+    """An admin activates a proposed criterion, refuses it, or retires one the audit no longer needs."""
+    with get_db() as session:
+        criterion = session.get(AuditCriterion, code)
+        if criterion is None:
+            raise HTTPException(status_code=404, detail="critère introuvable")
+        criterion.status = status

@@ -4,7 +4,7 @@
 
 {% block content %}
 {% set boost = 'hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true"' | safe %}
-{% set views = [("issues", "/audit", "ri-stack-line", "Problèmes"), ("findings", default_view, "ri-error-warning-line", "Incidents"), ("runs", "/audit/runs", "ri-history-line", "Runs")] %}
+{% set views = [("issues", "/audit", "ri-stack-line", "Problèmes"), ("findings", default_view, "ri-error-warning-line", "Incidents"), ("runs", "/audit/runs", "ri-history-line", "Runs"), ("criteria", "/audit/criteria", "ri-list-check-2", "Critères")] %}
 {% set periods = [(7, "7 jours"), (30, "30 jours"), (90, "90 jours"), (0, "Tout")] %}
 
 {% macro severity_counts(counts) %}
@@ -53,7 +53,7 @@
   #section-audit .audit-pill-mineur, #section-audit .audit-pill-ignored { background: #e9ecef; color: #3d444b; }
   #section-audit .audit-pill-to_triage { background: #e3e3fd; color: #000091; }
   #section-audit .audit-pill-watched { background: #d9f0f5; color: #0a4f5c; }
-  #section-audit .audit-pill-accepted { background: #d8f3e0; color: #14532d; }
+  #section-audit .audit-pill-accepted, #section-audit .audit-pill-resolved { background: #d8f3e0; color: #14532d; }
   #section-audit .audit-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; color: #6c757d; font-size: 0.8125rem; }
   #section-audit .audit-item-meta a { color: inherit; }
   #section-audit .audit-item dl { margin: 0.75rem 0 0; padding-left: 0.75rem; border-left: 2px solid #dee2e6; font-size: 0.875rem; }
@@ -73,6 +73,10 @@
   #section-audit .audit-theme-name { font-weight: 600; }
   #section-audit .audit-theme-size { color: #565e66; font-size: 0.8125rem; }
   #section-audit .audit-theme .audit-item { padding-left: 2.5rem; }
+  #section-audit .audit-told { margin: 0.75rem 0 0; padding-left: 0.75rem; color: #14532d; font-size: 0.875rem; }
+  #section-audit .audit-form textarea { width: 100%; min-height: 11rem; font-size: 0.875rem; }
+  #section-audit .audit-form input[type="text"] { width: 100%; font-size: 0.875rem; }
+  #section-audit .audit-form p { width: 100%; margin: 0; color: #565e66; font-size: 0.8125rem; }
   #section-audit .audit-counts { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
   @media (max-width: 991.98px) {
     #section-audit { height: calc(100vh - 56px); height: calc(100dvh - 56px); }
@@ -229,6 +233,15 @@
               {% if f.correction %}<dt>Correction</dt><dd>{{ f.correction }}</dd>{% endif %}
               <dt>Cause</dt><dd>{{ f.cause }}</dd>
             </dl>
+            {% if f.told %}
+            <p class="audit-told"><i class="ri-mail-check-line"></i>
+              Auteur {{ {"dm": "prévenu par message Slack", "thread": "prévenu dans le fil Slack", "stamp": "non joint dans Slack : correction marquée dans la conversation"}[f.told.kind] }}
+              par {{ f.told.sent_by.split("@")[0] }}, {{ format_relative_date(f.told.created_at) }}.</p>
+            {% elif f.correctable %}
+            <div class="audit-actions audit-form" data-conversation="{{ f.conversation_id }}">
+              <button class="btn btn-sm btn-primary" type="button" onclick="auditNotice(this)">Prévenir l'auteur…</button>
+            </div>
+            {% endif %}
             <div class="audit-actions">
               <label class="small" for="finding-issue-{{ f.id }}">Problème</label>
               <select class="form-select form-select-sm" id="finding-issue-{{ f.id }}" data-finding="{{ f.id }}" data-current="{{ f.issue or '' }}" onchange="auditRegroup(this)">
@@ -265,8 +278,9 @@
                 <span class="audit-pill audit-pill-{{ i.status }}">{{ statuses[i.status] }}</span>
                 {{ severity_counts(i.counts) }}
                 {% if i.counts %}<a href="/audit/findings?issue={{ i.code }}" {{ boost }}>voir les {{ i.counts.values() | sum }} incidents <i class="ri-arrow-right-line"></i></a>{% endif %}
+                {% if i.quiet %}<span class="audit-pill audit-pill-accepted" title="Aucun incident depuis deux semaines : peut-être réglé">absent depuis deux semaines</span>{% endif %}
                 {% if i.first_seen %}<span>vu du {{ i.first_seen.strftime("%d/%m/%Y") }} au {{ i.last_seen.strftime("%d/%m/%Y") }}</span>{% endif %}
-                <span>{{ "ticket Notion" if i.notion_page_id else "sans ticket" }}</span>
+                {% if i.notion_page_id %}<a href="https://www.notion.so/{{ i.notion_page_id | replace('-', '') }}" target="_blank" rel="noopener"><i class="ri-external-link-line"></i> ticket Notion</a>{% else %}<span>sans ticket</span>{% endif %}
               </div>
             </summary>
             <dl>
@@ -276,9 +290,12 @@
               {% if i.decided_by %}<dt>Dernière décision</dt><dd>{{ i.decided_by.split("@")[0] }}, {{ format_relative_date(i.decided_at) }}</dd>{% endif %}
             </dl>
             <div class="audit-actions" data-issue="{{ i.code }}" data-title="{{ i.title }}">
-              {% for value, label in [("watched", "Suivre"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
+              {% for value, label in [("watched", "Suivre"), ("resolved", "Marquer résolu"), ("ignored", "Écarter"), ("to_triage", "Remettre à trier")] if value != i.status %}
               <button class="btn btn-sm btn-outline-primary" type="button" onclick="auditDecide(this, '{{ value }}')">{{ label }}</button>
               {% endfor %}
+              {% if i.notion_page_id is none %}
+              <button class="btn btn-sm btn-primary" type="button" onclick="auditTicket(this)">Accepter : créer un ticket…</button>
+              {% endif %}
               <button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditRename(this)">Renommer</button>
               <select class="form-select form-select-sm" aria-label="Thème du problème" data-current="{{ i.theme }}" onchange="auditTheme(this)">
                 <option value="" {% if not i.theme %}selected{% endif %}>Sans thème</option>
@@ -303,6 +320,30 @@
           <p class="audit-list-note">Aucun problème.</p>
           {% endfor %}
 
+          {% elif view == "criteria" %}
+          <p class="audit-list-note"><strong>{{ criteria | length }}</strong> critères. Un critère proposé par la passe hebdomadaire ne sert à rien tant qu'un admin ne l'a pas activé. <span id="auditSearchCount"></span></p>
+          {% for c in criteria %}
+          <div class="audit-item" data-search="{{ [c.code, c.family, c.definition] | join(' ') | lower }}">
+            <div class="audit-item-head">
+              <strong>{{ c.code }}</strong>
+              <span class="audit-pill audit-pill-{{ {'proposed': 'to_triage', 'active': 'accepted', 'retired': 'ignored'}[c.status] }}">{{ {"proposed": "proposé", "active": "actif", "retired": "retiré"}[c.status] }}</span>
+              <span class="audit-item-what">{{ c.family }}</span>
+              <span class="audit-item-date">{{ c.findings }} incident{{ "s" if c.findings != 1 }}</span>
+            </div>
+            <div class="audit-item-text">{{ c.definition }}</div>
+            <div class="audit-item-meta">
+              <span>détection : {{ c.detection }}</span>
+              {% if c.personal_data %}<span>données personnelles : ni prévenu, ni cité hors de cette page</span>{% endif %}
+              {% if c.pattern %}<code>{{ c.pattern | truncate(120) }}</code>{% endif %}
+              {% if c.added_by %}<span>ajouté par {{ c.added_by }}{% if c.added_at %}, le {{ c.added_at }}{% endif %}</span>{% endif %}
+            </div>
+            <div class="audit-actions" data-criterion="{{ c.code }}">
+              {% if c.status != "active" %}<button class="btn btn-sm btn-primary" type="button" onclick="auditCriterion(this, 'active')">Activer</button>{% endif %}
+              {% if c.status != "retired" %}<button class="btn btn-sm btn-outline-secondary" type="button" onclick="auditCriterion(this, 'retired')">{{ "Refuser" if c.status == "proposed" else "Retirer" }}</button>{% endif %}
+            </div>
+          </div>
+          {% endfor %}
+
           {% else %}
           <p class="audit-list-note"><strong>{{ runs | length }}</strong> run{{ "s" if runs | length != 1 }}. <span id="auditSearchCount"></span></p>
           {% for r in runs %}
@@ -319,6 +360,12 @@
             <div class="audit-item-meta mt-1">
               <span>messages {{ r.after_message_id + 1 }} à {{ r.last_message_id }}</span>
               {% if r.conversations is not none %}<span>{{ r.conversations }} conversations</span>{% endif %}
+              {% if r.kind == "weekly" %}
+              {% set grouping = r.stats.get("grouping", {}) %}{% set look = r.stats.get("second_look", {}) %}
+              <span>{{ grouping.get("grouped", 0) }} incidents regroupés, {{ grouping.get("new_issues", 0) }} problèmes nouveaux</span>
+              {% if look.get("failed") %}<span>second regard en échec</span>
+              {% elif look %}<span title="Part tirée au hasard : c'est elle qui mesure le taux d'oubli">second regard : {{ look.random | length + look.aimed | length }} conversations relues, {{ look.random_with_a_serious_miss }} sur {{ look.random | length }} tirées au hasard avec un incident grave manqué{% if look.raised %}, {{ look.raised }} incident{{ "s" if look.raised != 1 }} connu{{ "s" if look.raised != 1 }} relevé{{ "s" if look.raised != 1 }}{% endif %}</span>{% endif %}
+              {% endif %}
               {{ severity_counts(r.counts) }}
               {% if r.stats.resumes %}<span>repris {{ r.stats.resumes }} fois</span>{% endif %}
               {% set abandoned = r.batches | selectattr("status", "equalto", "abandoned") | list | length %}
@@ -382,6 +429,10 @@ async function auditAct(url, body) {
   auditLoad(new URL(window.location.href));
 }
 
+function auditCriterion(button, status) {
+  auditAct(`/api/audit/criteria/${button.parentElement.dataset.criterion}/status`, { status });
+}
+
 function auditDecide(button, status) {
   auditAct(`/api/audit/issues/${button.parentElement.dataset.issue}/status`, { status });
 }
@@ -414,6 +465,56 @@ function auditRegroup(select) {
   const title = prompt('Titre du nouveau problème');
   if (title && title.trim()) return auditAct(url, { title: title.trim() });
   select.value = select.dataset.current;
+}
+
+// Why: l'admin lit et peut réécrire le message avant qu'il parte ; rien n'est envoyé sans son clic sur « Envoyer ».
+async function auditNotice(button) {
+  const box = button.parentElement;
+  const url = `/api/audit/conversations/${box.dataset.conversation}/notice`;
+  const draft = await fetch(url).then(response => response.json());
+  if (!draft.text) return alert('Refusé : ' + (draft.detail || 'aucun message à envoyer'));
+  const where = {
+    dm: `Message Slack à ${draft.recipient}, et correction marquée dans la conversation.`,
+    thread: 'Réponse dans le fil Slack de la conversation, et correction marquée dans la conversation.',
+    stamp: 'Aucun message Slack ne partira (auteur introuvable, ou hors production) : la correction sera seulement marquée dans la conversation.',
+  }[draft.kind];
+  box.replaceChildren();
+  const note = Object.assign(document.createElement('p'), { textContent: `${draft.findings.length} incident(s) de cette conversation. ${where}` });
+  const text = Object.assign(document.createElement('textarea'), { className: 'form-control', value: draft.text });
+  // Why: la marque que voient les lecteurs de la conversation est la correction que l'admin garde ici, pas celle du modèle.
+  const corrections = draft.findings.map(finding => {
+    const field = Object.assign(document.createElement('input'), { className: 'form-control form-control-sm', value: finding.correction });
+    const label = Object.assign(document.createElement('p'), { textContent: `Correction marquée dans la conversation pour « ${finding.description} »` });
+    return { id: finding.id, label, field };
+  });
+  const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Envoyer' });
+  const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
+  send.onclick = () => {
+    send.disabled = true;
+    auditAct(url, { kind: draft.kind, text: text.value, corrections: Object.fromEntries(corrections.map(c => [c.id, c.field.value])) });
+  };
+  cancel.onclick = () => auditLoad(new URL(window.location.href));
+  box.append(note, text, ...corrections.flatMap(c => [c.label, c.field]), send, cancel);
+}
+
+// Why: l'admin lit et peut réécrire le ticket avant sa création ; un ticket par problème, jamais par incident.
+async function auditTicket(button) {
+  const box = button.parentElement;
+  const url = `/api/audit/issues/${box.dataset.issue}/ticket`;
+  const draft = await fetch(url).then(response => response.json());
+  if (!draft.title) return alert('Refusé : ' + (draft.detail || 'aucun ticket à créer'));
+  box.replaceChildren();
+  box.classList.add('audit-form');
+  const note = Object.assign(document.createElement('p'), { textContent: 'Ticket du Backlog unifié, équipe Autometa, au bac à sable. Rien n\'est créé avant « Créer le ticket ».' });
+  const title = Object.assign(document.createElement('input'), { className: 'form-control', type: 'text', value: draft.title });
+  const body = Object.assign(document.createElement('textarea'), { className: 'form-control', value: draft.body });
+  const kind = Object.assign(document.createElement('select'), { className: 'form-select form-select-sm' });
+  draft.types.forEach(name => kind.append(Object.assign(document.createElement('option'), { value: name, textContent: name })));
+  const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Créer le ticket' });
+  const cancel = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-outline-secondary', type: 'button', textContent: 'Annuler' });
+  send.onclick = () => { send.disabled = true; auditAct(url, { title: title.value, body: body.value, kind: kind.value }); };
+  cancel.onclick = () => auditLoad(new URL(window.location.href));
+  box.append(note, title, body, kind, send, cancel);
 }
 
 function auditSearch() {

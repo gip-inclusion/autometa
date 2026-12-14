@@ -1,6 +1,5 @@
 """The nightly audit of conversations: the messages since the last run are read by models, and what holds is recorded."""
 
-import argparse
 import collections
 import json
 import logging
@@ -11,15 +10,16 @@ import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
 from lib import prompts
-from web import alerts, audit, config, scalingo
+from web import alerts, audit, config
 from web.audit import VERIFICATION
 from web.db import get_db
 from web.helpers import utcnow
@@ -65,6 +65,12 @@ class Policy:
     # Why: a run says nothing during an attempt, up to auditor_minutes + verifier_minutes; silent for twice as long,
     # it has died and the next one picks its batches up.
     silent_run_minutes: int = 120
+    grouper_model: str = config.AUDIT_GROUPER_MODEL
+    # Why: a grouping call reads every finding it ranges; past this many it loses track of them.
+    findings_per_grouping: int = 150
+    grouper_minutes: int = 30
+    # Why: one batch a week is enough to see a miss rate build up over two months without doubling the consumption.
+    second_look_conversations: int = 12
     source: str = "database"
 
 
@@ -112,7 +118,9 @@ def upper_bound(read, policy: Policy, after: int) -> int:
 def unfinished_run(policy: Policy) -> AuditRun | None:
     """A run that stopped before its last batch; one still speaking belongs to another process."""
     with get_db() as session:
-        run = session.scalar(select(AuditRun).where(AuditRun.status.in_(("running", "incomplete"))))
+        run = session.scalar(
+            select(AuditRun).where(AuditRun.kind == "daily", AuditRun.status.in_(("running", "incomplete")))
+        )
         if run is None:
             return None
         speaking = run.heartbeat_at and run.heartbeat_at > utcnow() - timedelta(minutes=policy.silent_run_minutes)
@@ -147,7 +155,7 @@ def open_run(read, policy: Policy, after: int | None, last: int | None, audited:
 
 
 def write_material(read, run: AuditRun, work: Path, policy: Policy) -> tuple[list[dict], dict, dict]:
-    """Everything an auditor reads, written under `work`; returns the conversations' index, their authors and message dates."""
+    """Everything an auditor reads about a run's window, written under `work`; returns the index, authors and dates."""
     convs, messages, context = audit.window_material(run.after_message_id, run.last_message_id, read=read)
     with get_db() as session:
         previous = collections.defaultdict(list)
@@ -155,18 +163,28 @@ def write_material(read, run: AuditRun, work: Path, policy: Policy) -> tuple[lis
         for f in earlier:
             key = f"{f.conversation_id}:{f.message_id}:{f.criterion}"
             previous[f.conversation_id].append(Previous(key, f.severity, f.description))
-        criteria = [
-            audit.Criterion(
-                code=c.code,
-                family=c.family,
-                definition=c.definition,
-                detection=c.detection,
-                on=c.message_types,
-                pattern=c.pattern,
-                status="actif",
-            )
-            for c in session.scalars(select(AuditCriterion).where(AuditCriterion.status == "active"))
-        ]
+    return lay_out(work, convs, messages, context, previous)
+
+
+def active_criteria(session) -> list[audit.Criterion]:
+    return [
+        audit.Criterion(
+            code=c.code,
+            family=c.family,
+            definition=c.definition,
+            detection=c.detection,
+            on=c.message_types,
+            pattern=c.pattern,
+            status="actif",
+        )
+        for c in session.scalars(select(AuditCriterion).where(AuditCriterion.status == "active"))
+    ]
+
+
+def lay_out(work: Path, convs: dict, messages: list[dict], context: list[dict], previous: dict) -> tuple:
+    """Writes the transcripts, the full messages, the grid and the known issues; returns the index, authors and dates."""
+    with get_db() as session:
+        criteria = active_criteria(session)
         issues = session.execute(select(AuditIssue.code, AuditIssue.title).order_by(AuditIssue.id)).all()
     index, _ = audit.write_transcripts(work, convs, messages, context, previous, criteria)
     (work / "msg").mkdir()
@@ -284,8 +302,8 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
 
 
 def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: dict, origin: str = "audit") -> dict:
-    """Writes the findings that are new, in the window and on a known criterion; returns how many of each fate."""
-    counts = collections.Counter()
+    """Writes the findings that are new, in the window and on a known criterion; one already known may only be raised."""
+    counts, attached = collections.Counter(), set()
     with get_db() as session:
         criteria = set(session.scalars(select(AuditCriterion.code)))
         issues = {
@@ -293,45 +311,81 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
             for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
         }
         known = {
-            f"{conv}:{message}:{criterion}"
-            for conv, message, criterion in session.execute(
-                select(AuditFinding.conversation_id, AuditFinding.message_id, AuditFinding.criterion).where(
-                    AuditFinding.conversation_id.in_({f.conversation_id for f in findings})
-                )
+            f"{f.conversation_id}:{f.message_id}:{f.criterion}": f
+            for f in session.scalars(
+                select(AuditFinding).where(AuditFinding.conversation_id.in_({f.conversation_id for f in findings}))
             )
         }
         for finding in map(audit.masked, findings):
             in_window = run.after_message_id < finding.message_id <= run.last_message_id
-            if finding.key in known or not in_window or finding.criterion not in criteria:
-                counts["duplicate" if finding.key in known else "rejected"] += 1
+            if finding.key in known:
+                counts["raised" if raised(known[finding.key], finding) else "duplicate"] += 1
+                continue
+            if not in_window or finding.criterion not in criteria:
+                counts["rejected"] += 1
                 continue
             issue_id, issue_status = issues.get(finding.issue, (None, None))
-            # Why: an ignored issue silences its minor recurrences; a serious one always comes back to an admin.
-            quiet = issue_status == "ignored" and finding.severity not in audit.SERIOUS
-            session.add(
-                AuditFinding(
-                    run_id=run.id,
-                    conversation_id=finding.conversation_id,
-                    message_id=finding.message_id,
-                    message_at=dates.get(finding.message_id),
-                    author_email=authors.get(finding.conversation_id),
-                    criterion=finding.criterion,
-                    cause=finding.cause,
-                    severity=finding.severity,
-                    verification=VERIFICATION[finding.verification],
-                    description=finding.description,
-                    evidence=finding.evidence,
-                    action=finding.action,
-                    correction=finding.correction,
-                    origin=origin,
-                    status="ignored" if quiet else "to_triage" if issue_status in (None, "ignored") else issue_status,
-                    issue_id=issue_id,
-                )
+            known[finding.key] = AuditFinding(
+                run_id=run.id,
+                conversation_id=finding.conversation_id,
+                message_id=finding.message_id,
+                message_at=dates.get(finding.message_id),
+                author_email=authors.get(finding.conversation_id),
+                criterion=finding.criterion,
+                cause=finding.cause,
+                severity=finding.severity,
+                verification=VERIFICATION[finding.verification],
+                description=finding.description,
+                evidence=finding.evidence,
+                action=finding.action,
+                correction=finding.correction,
+                origin=origin,
+                status=status_in(issue_status, finding.severity),
+                issue_id=issue_id,
             )
-            known.add(finding.key)
+            session.add(known[finding.key])
             counts["recorded"] += 1
             counts["attached"] += issue_id is not None
+            attached |= {issue_id} if issue_id else set()
+        reopen(session, attached)
     return dict(counts)
+
+
+def raised(stored: AuditFinding, again: audit.Finding) -> bool:
+    """A second reading that judges a known finding more serious, once checked, raises it; it never lowers one."""
+    # Why: severity is noisy from one reading to the next; only a checked reading may move it, and only upward,
+    # so that a serious finding nobody rated as such still reaches an admin.
+    checked = VERIFICATION[again.verification] != "unverified"
+    graver = audit.SEVERITIES.index(again.severity) < audit.SEVERITIES.index(stored.severity)
+    if not (checked and (graver or stored.verification == "unverified")):
+        return False
+    if graver:
+        if stored.status == "ignored" and stored.severity not in audit.SERIOUS and again.severity in audit.SERIOUS:
+            stored.status = "to_triage"
+        stored.severity = again.severity
+    stored.verification = VERIFICATION[again.verification]
+    stored.correction = again.correction or stored.correction
+    return True
+
+
+def status_in(issue_status: str | None, severity: str) -> str:
+    """The status a finding takes when it joins an issue, or stays alone."""
+    # Why: an ignored issue silences its minor recurrences; a serious one always comes back to an admin.
+    if issue_status == "ignored":
+        return "to_triage" if severity in audit.SERIOUS else "ignored"
+    # Why: a finding that joins a resolved issue says it is not resolved; it comes back to an admin.
+    return "to_triage" if issue_status in (None, "resolved") else issue_status
+
+
+def reopen(session, issue_ids: set[int]) -> None:
+    """A resolved issue that gets a new finding is back to triage with all its findings: that is a regression."""
+    reopened = session.scalars(
+        update(AuditIssue)
+        .where(AuditIssue.id.in_(issue_ids), AuditIssue.status == "resolved")
+        .values(status="to_triage")
+        .returning(AuditIssue.id)
+    ).all()
+    session.execute(update(AuditFinding).where(AuditFinding.issue_id.in_(reopened)).values(status="to_triage"))
 
 
 def settle_batch(run_id: int, batch_id: str, **changes) -> None:
@@ -449,6 +503,18 @@ def announce(run: AuditRun) -> None:
     alerts.notify_alert_channel(" ".join(lines) + f" {config.PROD_URL}/audit/findings?run={run.id}")
 
 
+@contextmanager
+def workspace(name: str):
+    """A folder the models read in, with a home of their own beside it; neither outlives the work."""
+    root = Path(tempfile.mkdtemp(prefix=f"audit-{name}-"))
+    (root / "work").mkdir()
+    try:
+        yield root / "work"
+    finally:
+        # Why: the transcripts hold everyone's conversations; they do not outlive the run.
+        shutil.rmtree(root)
+
+
 def nightly(policy: Policy = Policy(), after: int | None = None, last: int | None = None) -> AuditRun | None:
     """Finishes the run a previous night left, then audits the messages since the watermark."""
     read = reader(policy)
@@ -468,10 +534,7 @@ def nightly(policy: Policy = Policy(), after: int | None = None, last: int | Non
 
 def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
     """Audits the batches of one run still to do, closes it if it can and says so in the channel."""
-    root = Path(tempfile.mkdtemp(prefix=f"audit-{run.id}-"))
-    work = root / "work"
-    work.mkdir()
-    try:
+    with workspace(str(run.id)) as work:
         index, authors, dates = write_material(read, run, work, policy)
         if not run.batches:
             batches = plan_batches(index, policy, work)
@@ -484,54 +547,11 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
                     "conversations": len(index),
                     "messages": len(dates),
                     "policy": asdict(policy),
-                    "criteria": list(
-                        session.scalars(
-                            select(AuditCriterion.code)
-                            .where(AuditCriterion.status == "active")
-                            .order_by(AuditCriterion.code)
-                        )
-                    ),
+                    "criteria": sorted(c.code for c in active_criteria(session)),
                 }
             run.batches = batches
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
             list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), left(run)))
-    finally:
-        # Why: the transcripts hold everyone's conversations; they do not outlive the run.
-        shutil.rmtree(root)
     run = close(run.id)
     announce(run)
     return run
-
-
-def launch() -> None:
-    """Starts the night's audit in a container of its own, where conversations are audited at all."""
-    if config.ENV.audits_conversations:
-        # Why: several auditors at once, each a model process, do not fit the default container.
-        scalingo.start_one_off("python -m web.audit_run", size="L")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("database", "metabase"), default="database")
-    parser.add_argument("--after", type=int, help="le message après lequel commencer, quand aucun run n'existe")
-    parser.add_argument("--last", type=int, help="le dernier message de la fenêtre")
-    parser.add_argument("--unaudited", action="store_true", help="clore la fenêtre sans l'auditer")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    policy = Policy(source=args.source)
-    if args.unaudited:
-        run = open_run(reader(policy), policy, args.after, args.last, audited=False)
-    else:
-        try:
-            run = nightly(policy, args.after, args.last)
-        except Exception as error:
-            # Why: nobody reads the container's logs; the class alone, since the text may quote a conversation.
-            alerts.notify_alert_channel(
-                f":x: Audit des conversations : la nuit a échoué ({type(error).__name__}), voir les journaux du conteneur."
-            )
-            raise
-    logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no run")
-
-
-if __name__ == "__main__":
-    main()
