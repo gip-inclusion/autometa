@@ -362,6 +362,22 @@ def test_an_unexpected_job_context_error_releases_the_turn(client, submit_mock, 
     submit_mock.assert_not_called()
 
 
+def test_an_unexpected_job_context_error_leaves_alone_the_turn_a_resend_opened_meanwhile(client, submit_mock, mocker):
+    conv_id = store.create_conversation(user_id=ALICE).id
+
+    def stopped_and_resent(content):
+        store.close_turn(conv_id, "stopped")
+        store.start_turn(conv_id, "renvoyé")
+        raise RuntimeError("bug")
+
+    mocker.patch("web.routes.conversations.job_mentions.build_context", side_effect=stopped_and_resent)
+
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": "@veille-dora"})
+
+    assert store.get_conversation(conv_id).needs_response
+
+
 def test_dod_3_send_message_with_unknown_mention_goes_as_written(client, submit_mock, mocker):
     jobs = mocker.patch("lib.job_mentions.jobs")
     jobs.list_pipelines.return_value = [{"id": "p1", "name": "veille-dora", "system_prompt": "x"}]
