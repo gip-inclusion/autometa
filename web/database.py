@@ -5,6 +5,7 @@ from web.stores.conversations import ConversationsMixin
 from web.stores.dashboards import DashboardsMixin
 from web.stores.favorites import FavoritesMixin
 from web.stores.files import FilesMixin
+from web.stores.history import HistoryMixin
 from web.stores.pins import PinsMixin
 from web.stores.records import (
     VALID_CONVERSATION_COLUMNS,
@@ -45,7 +46,15 @@ __all__ = [
 
 
 class ConversationStore(
-    ConversationsMixin, TurnsMixin, PinsMixin, FavoritesMixin, ReportsMixin, DashboardsMixin, TagsMixin, FilesMixin
+    ConversationsMixin,
+    TurnsMixin,
+    PinsMixin,
+    FavoritesMixin,
+    ReportsMixin,
+    DashboardsMixin,
+    TagsMixin,
+    FilesMixin,
+    HistoryMixin,
 ):
     """PostgreSQL-backed conversation and report store."""
 

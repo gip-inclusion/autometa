@@ -137,6 +137,15 @@
           <i class="ri-compass-3-line" aria-hidden="true"></i>
           <a href="https://autometa.inclusion.gouv.fr/rapports/309">Pensez à utiliser le guide pratique d'investigation des données pour vos problématiques data</a>
         </div>
+        {% if audit_notes %}
+        {% set audit_count = audit_notes.values() | map("length") | sum %}
+        <details class="audit-banner">
+          <summary><i class="ri-shield-check-line" aria-hidden="true"></i> L'audit a relevé {{ audit_count }} erreur{{ "s" if audit_count != 1 }} d'Autometa dans cette conversation.</summary>
+          <ul>
+            {% for corrections in audit_notes.values() %}{% for correction in corrections %}<li>{{ correction }}</li>{% endfor %}{% endfor %}
+          </ul>
+        </details>
+        {% endif %}
         <div class="chat-output" id="chatOutput" hx-disable data-last-id="{{ output.last_id }}">
           {%- with blocks = output.blocks %}{% include "_conversation_blocks.html" %}{% endwith -%}
         </div>

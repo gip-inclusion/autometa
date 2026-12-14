@@ -14,8 +14,8 @@ Données du support utilisateurs de La plateforme, issues de **Zendesk**.
 
 ```
 support_emplois_tickets_infos  ──┐
-                                  ├── id_du_ticket ──> support_emplois_tickets_metrics
-support_emplois_tickets_tags   ──┘                     (1 ligne par ticket)
+(1 ligne par ticket)              ├── id_du_ticket ──> support_emplois_tickets_metrics
+support_emplois_tickets_tags   ──┘                     (plusieurs lignes par ticket)
 (N lignes par ticket)
 ```
 
@@ -27,11 +27,23 @@ Les trois tables se joignent via `id_du_ticket` (integer).
 
 Métriques clés par ticket : délais de traitement, nombre de réouvertures, etc.
 
-**Volumétrie :** 1 ligne par ticket
+**Volumétrie :** plusieurs lignes par ticket. Le webhook ajoute une ligne à chaque envoi, le plus souvent identique aux précédentes : au 12/12/2026, 97 973 lignes pour 45 748 tickets, et un ticket sur trois seulement n'a qu'une ligne. Un `COUNT(*)`, une moyenne ou une jointure sur la table brute compte donc les tickets plusieurs fois.
+
+Ramener d'abord la table à une ligne par ticket, la plus avancée. Faute d'horodatage d'insertion, réouvertures puis assignation départagent deux lignes à égalité :
+
+```sql
+WITH metrics AS (
+    SELECT DISTINCT ON (id_du_ticket) *
+    FROM public.support_emplois_tickets_metrics
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
+)
+SELECT COUNT(*) FROM metrics;
+```
 
 | Colonne | Type | Description |
 |---------|------|-------------|
-| `id_du_ticket` | integer | Clé primaire (FK vers les deux autres tables) |
+| `id_du_ticket` | integer | Identifiant du ticket ; il se répète, ce n'est pas une clé primaire |
 | `created_at` | date | Date de création du ticket |
 | `assigned_at` | date | Date d'assignation à un agent |
 | `solved_at` | date | Date de résolution |
@@ -43,12 +55,18 @@ Métriques clés par ticket : délais de traitement, nombre de réouvertures, et
 
 ```sql
 -- Temps de réponse moyen par mois (en heures)
+WITH metrics AS (
+    SELECT DISTINCT ON (id_du_ticket) *
+    FROM public.support_emplois_tickets_metrics
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
+)
 SELECT
     DATE_TRUNC('month', created_at) as mois,
     COUNT(*) as nb_tickets,
     ROUND(AVG(first_reply_time_minutes) / 60.0, 1) as delai_premiere_reponse_h,
     ROUND(AVG(full_resolution_time_minutes) / 60.0, 1) as delai_resolution_h
-FROM public.support_emplois_tickets_metrics
+FROM metrics
 WHERE solved_at IS NOT NULL
 GROUP BY 1
 ORDER BY 1;
@@ -86,10 +104,16 @@ ORDER BY nb_tickets DESC
 LIMIT 20;
 
 -- Tickets avec un tag spécifique
+WITH metrics AS (
+    SELECT DISTINCT ON (id_du_ticket) *
+    FROM public.support_emplois_tickets_metrics
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
+)
 SELECT t.*, i.sujet_du_ticket, m.full_resolution_time_minutes
 FROM public.support_emplois_tickets_tags t
 JOIN public.support_emplois_tickets_infos i ON t.id_du_ticket = i.id_du_ticket
-JOIN public.support_emplois_tickets_metrics m ON t.id_du_ticket = m.id_du_ticket
+JOIN metrics m ON t.id_du_ticket = m.id_du_ticket
 WHERE t.tag = 'ddets'
 ORDER BY i.ticket_cree_date DESC;
 ```
@@ -100,7 +124,7 @@ ORDER BY i.ticket_cree_date DESC;
 
 Informations contextuelles sur chaque ticket : identité du demandeur, sujet, canal.
 
-**Volumétrie :** 1 ligne par ticket
+**Volumétrie :** 1 ligne par ticket (au 14/12/2026, 47 682 lignes pour 47 682 tickets distincts)
 
 | Colonne | Type | Description |
 |---------|------|-------------|
@@ -116,6 +140,12 @@ Informations contextuelles sur chaque ticket : identité du demandeur, sujet, ca
 
 ```sql
 -- Vue complète d'un ticket
+WITH metrics AS (
+    SELECT DISTINCT ON (id_du_ticket) *
+    FROM public.support_emplois_tickets_metrics
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
+)
 SELECT
     i.id_du_ticket,
     i.ticket_cree_date,
@@ -127,7 +157,7 @@ SELECT
     m.reopens_number,
     STRING_AGG(t.tag, ', ' ORDER BY t.tag) as tags
 FROM public.support_emplois_tickets_infos i
-JOIN public.support_emplois_tickets_metrics m ON i.id_du_ticket = m.id_du_ticket
+JOIN metrics m ON i.id_du_ticket = m.id_du_ticket
 LEFT JOIN public.support_emplois_tickets_tags t ON i.id_du_ticket = t.id_du_ticket
 GROUP BY i.id_du_ticket, i.ticket_cree_date, i.sujet_du_ticket, i.canal,
          i.e_mail_du_demandeur, m.first_reply_time_minutes,
@@ -152,10 +182,16 @@ ORDER BY 1;
 ### Tickets non résolus
 
 ```sql
+WITH metrics AS (
+    SELECT DISTINCT ON (id_du_ticket) *
+    FROM public.support_emplois_tickets_metrics
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
+)
 SELECT i.id_du_ticket, i.sujet_du_ticket, i.ticket_cree_date,
        m.reopens_number, m.replies_number
 FROM public.support_emplois_tickets_infos i
-JOIN public.support_emplois_tickets_metrics m ON i.id_du_ticket = m.id_du_ticket
+JOIN metrics m ON i.id_du_ticket = m.id_du_ticket
 WHERE m.solved_at IS NULL
 ORDER BY i.ticket_cree_date;
 ```
@@ -172,6 +208,12 @@ WITH profil AS (
              WHEN bool_or(id_institution IS NOT NULL) THEN 'institution' END AS profil
     FROM public.utilisateurs
     GROUP BY email
+),
+metrics AS (
+    SELECT DISTINCT ON (id_du_ticket) *
+    FROM public.support_emplois_tickets_metrics
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT
     COALESCE(p.profil, 'inconnu') as profil,
@@ -179,7 +221,7 @@ SELECT
     ROUND(AVG(m.full_resolution_time_minutes) / 60.0, 1) as delai_resolution_h
 FROM public.support_emplois_tickets_infos i
 LEFT JOIN profil p ON i.e_mail_du_demandeur = p.email
-JOIN public.support_emplois_tickets_metrics m ON i.id_du_ticket = m.id_du_ticket
+JOIN metrics m ON i.id_du_ticket = m.id_du_ticket
 GROUP BY 1
 ORDER BY nb_tickets DESC;
 ```
