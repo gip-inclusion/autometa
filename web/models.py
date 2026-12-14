@@ -710,6 +710,10 @@ class AuditRun(Base):
     last_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
     stats: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     summary: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # Why: each batch names its conversations and its state, so an interrupted run resumes the batches it lacks.
+    batches: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    error: Mapped[str | None] = mapped_column(Text)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -768,6 +772,23 @@ class AuditFinding(Base):
         Index("idx_audit_findings_issue", "issue_id"),
         Index("idx_audit_findings_triage", "status", "severity"),
     )
+
+
+class AuditObservation(Base):
+    """Something an auditor saw that no criterion of the grid covers; the raw material of new criteria."""
+
+    __tablename__ = "audit_observations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[int | None] = mapped_column(Integer)
+    symptom: Mapped[str] = mapped_column(Text, nullable=False)
+    mechanism: Mapped[str] = mapped_column(Text, nullable=False)
+    why_serious: Mapped[str] = mapped_column(Text, nullable=False)
+    detection: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (Index("idx_audit_observations_run", "run_id"),)
 
 
 class AuditCriterion(Base):

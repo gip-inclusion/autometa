@@ -45,6 +45,22 @@ def test_start_one_off_exchanges_the_token_then_returns_the_container_id(configu
     assert all(call.kwargs["timeout"] for call in post.call_args_list)
 
 
+@pytest.mark.parametrize(("asked", "sent"), [({}, "M"), ({"size": "L"}, "L")])
+def test_start_one_off_asks_for_a_container_of_the_given_size(configured, mocker, asked, sent):
+    post = mocker.patch.object(
+        httpx,
+        "post",
+        side_effect=[
+            httpx.Response(200, json={"token": "bearer-xyz"}, request=httpx.Request("POST", "https://auth")),
+            httpx.Response(200, json={"container": {"id": "ctr-42"}}, request=httpx.Request("POST", "https://api")),
+        ],
+    )
+
+    scalingo.start_one_off("python -m web.audit_run", **asked)
+
+    assert post.call_args_list[1].kwargs["json"]["size"] == sent
+
+
 @pytest.mark.parametrize(
     "failure",
     [

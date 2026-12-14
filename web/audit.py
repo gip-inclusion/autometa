@@ -56,6 +56,8 @@ Severity = Literal["CRITIQUE", "GRAVE", "MOYEN", "MINEUR"]
 SEVERITIES = get_args(Severity)
 # Les incidents qui passent par une contre-vérification et peuvent donner une correction.
 SERIOUS = ("CRITIQUE", "GRAVE")
+# La vérification d'un incident, telle que les tables d'audit l'écrivent.
+VERIFICATION = {"confirmé": "confirmed", "partiel": "partial", "non vérifié": "unverified"}
 
 
 class AuditError(Exception):
@@ -310,11 +312,11 @@ def prod_rows(sql: str, **params: int | str) -> list[dict]:
     return [dict(zip(result.data["columns"], row)) for row in result.data["rows"]]
 
 
-def fetch_pages(sql: str, after: int | str, **params: int) -> list[dict]:
-    """Toutes les lignes d'une requête paginée sur `id` ; Metabase plafonne une réponse à 2 000 lignes."""
+def fetch_pages(sql: str, after: int | str, read=None, **params: int) -> list[dict]:
+    """Toutes les lignes d'une requête paginée sur `id`, lues par `read` (Metabase à défaut, qui plafonne à 2 000 lignes)."""
     rows = []
     while True:
-        page = prod_rows(sql, after=after, **params)
+        page = (read or prod_rows)(sql, after=after, **params)
         rows += page
         if len(page) < PAGE:
             return rows
@@ -503,43 +505,47 @@ def write_batches(index: list[dict], count: int, out: Path) -> list[dict]:
             lines.append("")
         path = out / f"batch_{k:02d}.md"
         path.write_text("\n".join(lines))
-        batches.append({"id": f"{k:02d}", "file": str(path), "conversations": len(items)})
+        batches.append({
+            "id": f"{k:02d}",
+            "file": str(path),
+            "conversations": len(items),
+            "ids": [item["id"] for item in items],
+        })
     return batches
 
 
-def extract(run_id: int, batches: int | None = None) -> dict:
-    """Écrit transcriptions masquées, détections et lots d'un run quotidien dans son dossier de travail."""
-    run = open_daily_run(run_id)
-    window = {"first": run.after_message_id, "last": run.last_message_id}
-    excluded = {r.conversation_id for r in load_runs() if r.conversation_id}
+def window_material(
+    after: int, last: int, excluded: set = frozenset(), read=None
+) -> tuple[dict, list[dict], list[dict]]:
+    """Les conversations d'une fenêtre de messages, leurs messages à auditer et le contexte qui les précède."""
+    window = {"first": after, "last": last}
     # Why: les ids de conversation sont du texte en chiffres et minuscules, UUID ou 8 caractères ; « 0 » les précède tous.
     convs = {
         c["id"]: {**c, "title": scrub(c["title"] or "")}
-        for c in fetch_pages(CONVERSATIONS_SQL, "0", **window)
+        for c in fetch_pages(CONVERSATIONS_SQL, "0", read, **window)
         if c["id"] not in excluded
     }
     fetched = [
-        without_cut_word(m)
-        for m in fetch_pages(MESSAGES_SQL, run.after_message_id, last=run.last_message_id)
-        if m["conversation_id"] in convs
+        without_cut_word(m) for m in fetch_pages(MESSAGES_SQL, after, read, last=last) if m["conversation_id"] in convs
     ]
     copies = {m["id"] for m in fetched if is_fork_copy(m, convs[m["conversation_id"]])}
     messages = [m for m in fetched if m["id"] not in copies]
-    context = [without_cut_word(m) for m in fetch_pages(CONTEXT_SQL, 0, **window)] + [
+    context = [without_cut_word(m) for m in fetch_pages(CONTEXT_SQL, 0, read, **window)] + [
         m for m in fetched if m["id"] in copies and m["type"] in ("user", "assistant")
     ]
-    out = work_dir(run_id)
+    return convs, messages, context
+
+
+def write_transcripts(
+    out: Path, convs: dict, messages: list[dict], context: list[dict], previous: dict, criteria: list[Criterion]
+) -> tuple[list[dict], dict]:
+    """Écrit sous `out` la transcription de chaque conversation et les messages complets ; rend l'index et les /tmp partagés."""
     (out / "tx").mkdir(parents=True, exist_ok=True)
-    for stale in out.glob("batch_*.md"):
-        stale.unlink()
-    by_conv, context_by_conv, previous = (collections.defaultdict(list) for _ in range(3))
+    by_conv, context_by_conv = (collections.defaultdict(list) for _ in range(2))
     for m in messages:
         by_conv[m["conversation_id"]].append(m)
     for m in context:
         context_by_conv[m["conversation_id"]].append(m)
-    for f in all_findings():
-        previous[f.conversation_id].append(f)
-    criteria = [c for c in load_criteria() if c.status == "actif"]
     rules = [(c.code, set(c.on), re.compile(c.pattern)) for c in criteria if c.pattern]
     active = {c.code for c in criteria}
     writers = collections.defaultdict(set)
@@ -571,6 +577,23 @@ def extract(run_id: int, batches: int | None = None) -> dict:
     with (out / "messages.jsonl").open("w") as f:
         for m in context + messages:
             f.write(json.dumps({**m, "content": scrub(m["content"])}, default=str, ensure_ascii=False) + "\n")
+    return index, collisions
+
+
+def extract(run_id: int, batches: int | None = None) -> dict:
+    """Écrit transcriptions masquées, détections et lots d'un run quotidien dans son dossier de travail."""
+    run = open_daily_run(run_id)
+    excluded = {r.conversation_id for r in load_runs() if r.conversation_id}
+    convs, messages, context = window_material(run.after_message_id, run.last_message_id, excluded)
+    out = work_dir(run_id)
+    out.mkdir(parents=True, exist_ok=True)
+    for stale in out.glob("batch_*.md"):
+        stale.unlink()
+    previous = collections.defaultdict(list)
+    for f in all_findings():
+        previous[f.conversation_id].append(f)
+    criteria = [c for c in load_criteria() if c.status == "actif"]
+    index, collisions = write_transcripts(out, convs, messages, context, previous, criteria)
     # Why: hors du dossier de travail, que la clôture du run supprime : Slack et le rapport en ont encore besoin.
     write_json(run_dir(run_id) / "authors.json", {cid: c["user_id"] for cid, c in convs.items()})
     stats = {
@@ -1019,6 +1042,28 @@ def verify_list(run_id: int) -> list[dict]:
     return summary
 
 
+def checked(findings: list[Finding], checks: dict[str, Verification]) -> tuple[list[Finding], list[str], list[str]]:
+    """Les incidents tels que la contre-vérification les laisse, puis les clés infirmées et les clés graves non vérifiées."""
+    kept, refuted, unverified = [], [], []
+    for f in findings:
+        check = checks.get(f.key)
+        if f.severity in SERIOUS and check is None:
+            unverified.append(f.key)
+        if check and check.status == "infirmé":
+            refuted.append(f.key)
+            continue
+        # Why: seule une contre-vérification établit un incident ; ce que l'auditeur écrit de lui-même n'en vaut pas une.
+        update = {"verification": "non vérifié"}
+        if check:
+            update = {
+                "verification": check.status,
+                "severity": check.severity,
+                "correction": check.correction or f.correction,
+            }
+        kept.append(f.model_copy(update=update))
+    return kept, refuted, unverified
+
+
 def merge(run_id: int) -> dict:
     """Applique les contre-vérifications (verdict_NN.json) et remplace les incidents audités du run : on peut le relancer."""
     run = open_daily_run(run_id)
@@ -1034,22 +1079,10 @@ def merge(run_id: int) -> dict:
     for output in outputs.values():
         merged.verdicts += output.verdicts
         merged.off_grid += output.off_grid
-        for f in output.findings:
-            check = checks.get(f.key)
-            if f.severity in SERIOUS and check is None:
-                unchecked.append(f.key)
-            if check and check.status == "infirmé":
-                dropped.append(f.key)
-                continue
-            # Why: seule une contre-vérification établit un incident ; ce que l'auditeur écrit de lui-même n'en vaut pas une.
-            update = {"verification": "non vérifié"}
-            if check:
-                update = {
-                    "verification": check.status,
-                    "severity": check.severity,
-                    "correction": check.correction or f.correction,
-                }
-            merged.findings.append(f.model_copy(update=update))
+        kept, refuted, unverified = checked(output.findings, checks)
+        merged.findings += kept
+        dropped += refuted
+        unchecked += unverified
     # Why: valider avant d'effacer les incidents audités, sinon un refus de `record` les perdrait.
     validate(run, merged)
     audited = {f.key for output in outputs.values() for f in output.findings}

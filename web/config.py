@@ -177,6 +177,9 @@ if ENV.seeds_fixtures:
 
 # Claude Code OAuth token (injected by oauth-proxy or set manually)
 CLAUDE_CODE_OAUTH_TOKEN = os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
+# Audit des conversations : le modèle qui lit chaque lot, et celui, différent, qui contre-vérifie les incidents graves.
+AUDIT_AUDITOR_MODEL = os.getenv("AUDIT_AUDITOR_MODEL", "fable")
+AUDIT_VERIFIER_MODEL = os.getenv("AUDIT_VERIFIER_MODEL", "opus")
 
 # Skip CLI auth check (local dev convenience)
 SKIP_CLI_AUTH_CHECK = os.getenv("SKIP_CLI_AUTH_CHECK", "false").lower() == "true"
