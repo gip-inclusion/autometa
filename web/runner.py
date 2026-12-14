@@ -201,18 +201,20 @@ class TaskRunner:
             # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux.
             return False
         await self.notify_done(conv_id, last)
-        if closed and closed.turn_id:
-            await self._take_back(closed.turn_id)
+        if closed:
+            await self._take_back(conv_id, closed.turn_id)
         return True
 
-    async def _take_back(self, turn_id: int) -> None:
+    async def _take_back(self, conv_id: str, turn_id: int | None) -> None:
         """Reprend un tour à la tâche qui le joue : ici aussitôt, dans un autre processus par un signal Redis."""
         running = self._running.get(turn_id)
         if running:
             await self._revoke(running)
             return
+        # Why: un tour sans ligne est joué par l'ancien code, le temps d'un déploiement ; il n'écoute que `cancel:`.
+        channel, signal = (f"{PREFIX}:revoked", turn_id) if turn_id else (f"{PREFIX}:cancel:{conv_id}", "1")
         try:
-            await (await get_redis()).publish(f"{PREFIX}:revoked", turn_id)
+            await (await get_redis()).publish(channel, signal)
         except (RedisError, OSError) as error:
             logger.warning("revocation of turn %s not published, the heartbeat carries it: %s", turn_id, error)
 

@@ -668,6 +668,19 @@ def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops
     playing.backend.cancel.assert_awaited_with("c1")
 
 
+def test_cancel_of_a_conversation_the_old_code_plays_sends_the_stop_it_listens_to(runner, mocker, fake_redis):
+    patch_store(mocker).close_turn.return_value = Closed(None)
+
+    async def _run():
+        pubsub = fake_redis.pubsub()
+        await pubsub.subscribe("autometa:cancel:c1")
+        await pubsub.get_message()
+        await runner.cancel("c1")
+        return await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
+
+    assert asyncio.run(_run())["data"] == "1"
+
+
 def test_cancel_still_closes_the_turn_when_redis_cannot_carry_its_revocation(runner, mocker, caplog):
     patch_store(mocker).close_turn.return_value = Closed(5)
     mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
