@@ -61,8 +61,7 @@ def regroup(finding_id: int, admin: str, code: str = "", title: str = "") -> str
         finding = session.get(AuditFinding, finding_id)
         if finding is None:
             raise HTTPException(status_code=404, detail="incident introuvable")
-        if finding.issue_id is not None:
-            without_ticket(session.get(AuditIssue, finding.issue_id))
+        left = finding.issue_id and without_ticket(session.get(AuditIssue, finding.issue_id))
         issue = None
         if title:
             issue = AuditIssue(
@@ -81,4 +80,7 @@ def regroup(finding_id: int, admin: str, code: str = "", title: str = "") -> str
         # Why: a finding has no status of its own inside an issue, and starts over when it leaves one.
         finding.status = issue.status if issue else "to_triage"
         finding.grouped_by = admin
+        # Why: like a merged one, an issue that no finding is left in goes away.
+        if left and session.scalar(select(AuditFinding.id).where(AuditFinding.issue_id == left.id).limit(1)) is None:
+            session.delete(left)
         return issue.code if issue else None

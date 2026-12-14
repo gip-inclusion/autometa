@@ -190,12 +190,25 @@ def test_a_finding_moved_to_an_issue_takes_its_status(post):
 
 
 def test_a_finding_taken_out_of_its_issue_is_to_triage_again(post):
-    (finding,) = make_issue("S1", status="ignored")
+    finding, other = make_issue("S1", status="ignored", findings=2)
 
     assert post(f"/api/audit/findings/{finding}/issue", {"issue": ""}).json() == {"id": finding, "issue": None}
 
-    assert findings() == {finding: (None, "to_triage", ADMIN)}
+    assert findings() == {finding: (None, "to_triage", ADMIN), other: ("S1", "ignored", None)}
     assert issues() == {"S1": "ignored"}
+
+
+@pytest.mark.parametrize(
+    ("body", "left"), [({"issue": "S2"}, {"S2"}), ({"issue": ""}, {"S2"}), ({"title": "Nouveau"}, {"S2", "S3"})]
+)
+def test_an_issue_whose_last_finding_leaves_goes_away(post, body, left):
+    (finding,) = make_issue("S1", status="watched")
+    make_issue("S2", findings=0)
+
+    post(f"/api/audit/findings/{finding}/issue", body)
+
+    assert set(issues()) == left
+    assert list(findings()) == [finding]
 
 
 def test_a_new_issue_is_made_from_a_finding_under_the_next_code(post):
