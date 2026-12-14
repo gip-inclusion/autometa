@@ -124,9 +124,10 @@ def test_the_thread_details_give_each_shown_message_its_time_its_author_and_thei
     conv_id, _ = store.slack_thread_conversation("C0AUTHORS", f"{uuid.uuid4().int % 10**10}.000100", alice)
     store.start_turn(conv_id, "d'Alice", alice)
     store.add_message(conv_id, "tool_use", "{}")
-    store.add_message(conv_id, "assistant", "réponse")
+    answer = store.add_message(conv_id, "assistant", "répo")
     store.close_turn(conv_id, FAILED)
     store.start_turn(conv_id, "de Bob", bob)
+    store.update_message(answer.id, "réponse")
     shown = [m for m in store.get_conversation(conv_id).messages if m.type != "tool_use"]
 
     details = store.get_thread_details(conv_id)
