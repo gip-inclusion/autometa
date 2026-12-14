@@ -29,13 +29,14 @@ Métriques clés par ticket : délais de traitement, nombre de réouvertures, et
 
 **Volumétrie :** plusieurs lignes par ticket. Le webhook ajoute une ligne à chaque envoi, le plus souvent identique aux précédentes : au 12/12/2026, 97 973 lignes pour 45 748 tickets, et un ticket sur trois seulement n'a qu'une ligne. Un `COUNT(*)`, une moyenne ou une jointure sur la table brute compte donc les tickets plusieurs fois.
 
-Ramener d'abord la table à une ligne par ticket, la plus avancée :
+Ramener d'abord la table à une ligne par ticket, la plus avancée. Faute d'horodatage d'insertion, réouvertures puis assignation départagent deux lignes à égalité :
 
 ```sql
 WITH metrics AS (
     SELECT DISTINCT ON (id_du_ticket) *
     FROM public.support_emplois_tickets_metrics
-    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT COUNT(*) FROM metrics;
 ```
@@ -57,7 +58,8 @@ SELECT COUNT(*) FROM metrics;
 WITH metrics AS (
     SELECT DISTINCT ON (id_du_ticket) *
     FROM public.support_emplois_tickets_metrics
-    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT
     DATE_TRUNC('month', created_at) as mois,
@@ -105,7 +107,8 @@ LIMIT 20;
 WITH metrics AS (
     SELECT DISTINCT ON (id_du_ticket) *
     FROM public.support_emplois_tickets_metrics
-    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT t.*, i.sujet_du_ticket, m.full_resolution_time_minutes
 FROM public.support_emplois_tickets_tags t
@@ -121,7 +124,7 @@ ORDER BY i.ticket_cree_date DESC;
 
 Informations contextuelles sur chaque ticket : identité du demandeur, sujet, canal.
 
-**Volumétrie :** 1 ligne par ticket
+**Volumétrie :** 1 ligne par ticket (au 14/12/2026, 47 682 lignes pour 47 682 tickets distincts)
 
 | Colonne | Type | Description |
 |---------|------|-------------|
@@ -140,7 +143,8 @@ Informations contextuelles sur chaque ticket : identité du demandeur, sujet, ca
 WITH metrics AS (
     SELECT DISTINCT ON (id_du_ticket) *
     FROM public.support_emplois_tickets_metrics
-    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT
     i.id_du_ticket,
@@ -181,7 +185,8 @@ ORDER BY 1;
 WITH metrics AS (
     SELECT DISTINCT ON (id_du_ticket) *
     FROM public.support_emplois_tickets_metrics
-    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT i.id_du_ticket, i.sujet_du_ticket, i.ticket_cree_date,
        m.reopens_number, m.replies_number
@@ -207,7 +212,8 @@ WITH profil AS (
 metrics AS (
     SELECT DISTINCT ON (id_du_ticket) *
     FROM public.support_emplois_tickets_metrics
-    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST
+    ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
+             reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
 SELECT
     COALESCE(p.profil, 'inconnu') as profil,
