@@ -432,6 +432,17 @@ def test_lost_turns_are_the_silent_the_never_submitted_and_the_untracked_ones():
     assert (silent, silent_turn.id) not in store.lost_turns([silent_turn.id], 30, 60, 900)
 
 
+def test_a_conversation_whose_turn_runs_is_not_untracked_however_long_it_has_written_nothing():
+    conv_id, _ = ready()
+    store.take_turn("w")
+    with get_db() as session:
+        session.execute(
+            update(ConvModel).where(ConvModel.id == conv_id).values(updated_at=utcnow() - timedelta(days=1))
+        )
+
+    assert store.lost_turns([], 30, 60, 30) == []
+
+
 def test_deleting_a_conversation_deletes_its_turns():
     conv_id, _ = ready()
 
