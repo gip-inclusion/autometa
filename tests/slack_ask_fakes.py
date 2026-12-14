@@ -17,13 +17,14 @@ CHANNEL = "C0TEST"
 OWNER = "camille.martin@inclusion.gouv.fr"
 PEOPLE = {
     "U1": {"real_name": "Camille Martin", "profile": {"email": "Camille.Martin@inclusion.gouv.fr", "display_name": ""}},
-    "U2": {"real_name": "Louis", "profile": {"email": "louis@ailleurs.example", "display_name": "Louis D."}},
+    "U2": {"real_name": "Louis", "profile": {"email": "louis@inclusion.gouv.fr", "display_name": "Louis D."}},
     "U3": {"real_name": "Invitée", "is_restricted": True, "profile": {"email": "x@inclusion.gouv.fr"}},
     "U4": {"real_name": "Externe", "is_stranger": True, "profile": {}},
     "U5": {"real_name": "Noa", "profile": {"email": "noa@inclusion.gouv.fr", "display_name": "Noa"}},
     "U6": {"real_name": "Admin", "profile": {"email": "admin@inclusion.gouv.fr", "display_name": "Admin"}},
     "U7": {"real_name": "Voisine", "team_id": "T0OTHER", "profile": {"email": "voisine@inclusion.gouv.fr"}},
     "U8": {"real_name": "Partie", "deleted": True, "profile": {"email": "partie@inclusion.gouv.fr"}},
+    "U10": {"real_name": "Partenaire", "profile": {"email": "x@partenaire.example", "display_name": "Partenaire"}},
     BOT: {"real_name": "Autometa", "is_bot": True, "profile": {}},
 }
 
