@@ -9,6 +9,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
@@ -463,6 +464,16 @@ def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user))
     }
 
 
+def add_named(conv_id: str, user_email: str, content: str) -> list[dict]:
+    """Fait membres les personnes que nomme un message déjà pris ; aucune si la base refuse."""
+    try:
+        return sharing.add_mentioned(conv_id, user_email, content)
+    except SQLAlchemyError as error:
+        # Why: le message attend ou son tour est ouvert ; une erreur le rendrait à la saisie, et il partirait deux fois.
+        logger.warning("People named in a message of %s not added: %s", conv_id, error)
+        return []
+
+
 @router.post("/{conv_id}/messages", dependencies=[can("write", "conversation")])
 async def send_message(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Send a message to start agent processing.
@@ -496,7 +507,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
             break
     if queue is not None:
         await runner.notify(conv_id, "queue")
-        return {"status": "queued", "queue": queue, "added": sharing.add_mentioned(conv_id, user_email, content)}
+        return {"status": "queued", "queue": queue, "added": add_named(conv_id, user_email, content)}
     if user_msg is None:
         if full and conv.conv_type != "knowledge":
             return JSONResponse(
@@ -523,7 +534,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     mentions = None
     try:
-        added = sharing.add_mentioned(conv_id, user_email, content)
+        added = add_named(conv_id, user_email, content)
         # Why: le front n'ouvre le flux qu'au retour de ce POST ; un service de jobs lent ne doit pas le retenir.
         mentions = await asyncio.wait_for(run_in_thread(job_mentions.build_context, content), timeout=5)
     except TimeoutError:

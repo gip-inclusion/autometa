@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 
 from tests.identity import signed_in
 from web import access, sharing, users
@@ -538,6 +539,21 @@ def test_a_message_that_waits_adds_whoever_it_names_as_soon_as_it_is_queued(clie
 
     assert (r.json()["status"], r.json()["added"]) == ("queued", [{"email": ZOE, "name": "Zoé Leroy"}])
     assert rows(conv_id) == [(ZOE, OWNER)]
+
+
+@pytest.mark.parametrize("queue", [False, True], ids=["started", "queued"])
+def test_a_message_already_taken_is_not_given_back_when_adding_the_people_it_names_fails(client, mocker, queue):
+    conv_id = conversation()
+    if queue:
+        store.start_turn(conv_id, "q0")
+    mocker.patch.object(sharing, "add_mentioned", side_effect=OperationalError("INSERT", {}, OSError("base perdue")))
+
+    r = send(client, conv_id, OWNER, "et @Zoe ?", queue=queue)
+
+    assert (r.status_code, r.json()["status"], r.json()["added"]) == (200, "queued" if queue else "started", [])
+    conv = store.get_conversation(conv_id)
+    taken = [m.content for m in conv.messages if m.type == "user"] + [e["content"] for e in conv.pending_messages]
+    assert (taken, conv.needs_response) == ([*(["q0"] if queue else []), "et @Zoe ?"], True)
 
 
 @pytest.mark.parametrize("writer, queue", [(GUEST, False), (GUEST, True), (OTHER, False), (ADMIN, True)])
