@@ -770,7 +770,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     except SlackApiError, SlackClientError, OSError:
         # Why: sans son message dans Slack, la demande n'a pas commencé : le tour est rendu, et une conversation
         # neuve ne reste pas ; une conversation déjà là garde son fil.
-        store.close_turn(conv_id, FAILED)
+        store.close_turn(conv_id, FAILED, question_id=question.id)
         if created:
             store.delete_conversation(conv_id)
         else:

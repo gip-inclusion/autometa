@@ -114,6 +114,7 @@ class TaskRunner:
         self._worker_id = uuid.uuid4().hex[:12]
         self._wake = asyncio.Event()
         self._serving: asyncio.Task | None = None
+        self._taking: asyncio.Future | None = None
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -151,6 +152,15 @@ class TaskRunner:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Why: une tâche annulée avant son premier pas ne passe pas par `_finish`, qui retire son tour d'ici en
+        # premier ; un tour resté ici n'a donc jamais commencé. L'arrêt n'interrompt pas non plus une prise déjà
+        # partie dans son thread. Ces tours, que ce processus ne jouera pas, redeviennent prêts pour celui qui suit.
+        unplayed = list(self._running)
+        if self._taking:
+            (taken,) = await asyncio.gather(self._taking, return_exceptions=True)
+            unplayed += [taken.id] if isinstance(taken, Turn) else []
+        for turn_id in unplayed:
+            await asyncio.to_thread(store.hand_back, turn_id)
         logger.info("Task runner stopped")
 
     def wake(self) -> None:
@@ -177,6 +187,15 @@ class TaskRunner:
     async def cancel(self, conv_id: str, question_id: int | None = None) -> bool:
         """Arrête le tour en cours, ou seulement celui de `question_id` ; faux si ce tour-là n'est plus en cours."""
         last = await asyncio.to_thread(store.last_user_message_id, conv_id)
+        # Why: la tâche qui joue ici ce tour cesse d'écrire avant que « Interrompu » soit posé, pas après. Elle ne
+        # peut être que le tour visé, ou un tour déjà clos ailleurs, qui n'a plus rien à écrire non plus.
+        local = [
+            running
+            for running in self._running.values()
+            if running.turn.conversation_id == conv_id and question_id in (None, running.turn.question_id)
+        ]
+        for running in local:
+            running.revoked = True
         # Why: la base libère la conversation, rend la file et écrit « Interrompu » d'un seul geste, avant les
         # jusqu'à 5 s de l'arrêt des moteurs : un renvoi est accepté aussitôt, et le tour arrêté, clos ici, ne
         # pourra plus rien clore ni faire partir à sa fin.
@@ -184,21 +203,24 @@ class TaskRunner:
             store.close_turn, conv_id, STOPPED, note="*Interrompu.*", question_id=question_id
         )
         if closed is None and question_id is not None:
-            # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux.
-            return False
+            # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux. Joué ici, il a
+            # pu se clore lui-même, « Interrompu », avant cette clôture : il est bien arrêté.
+            return bool(local)
         await self.notify_done(conv_id, last)
-        if closed and closed.turn_id:
-            await self._take_back(closed.turn_id)
+        if closed:
+            await self._take_back(conv_id, closed.turn_id)
         return True
 
-    async def _take_back(self, turn_id: int) -> None:
+    async def _take_back(self, conv_id: str, turn_id: int | None) -> None:
         """Reprend un tour à la tâche qui le joue : ici aussitôt, dans un autre processus par un signal Redis."""
         running = self._running.get(turn_id)
         if running:
             await self._revoke(running)
             return
+        # Why: un tour sans ligne est joué par l'ancien code, le temps d'un déploiement ; il n'écoute que `cancel:`.
+        channel, signal = (f"{PREFIX}:revoked", turn_id) if turn_id else (f"{PREFIX}:cancel:{conv_id}", "1")
         try:
-            await (await get_redis()).publish(f"{PREFIX}:revoked", turn_id)
+            await (await get_redis()).publish(channel, signal)
         except (RedisError, OSError) as error:
             logger.warning("revocation of turn %s not published, the heartbeat carries it: %s", turn_id, error)
 
@@ -219,7 +241,11 @@ class TaskRunner:
             except (RedisError, OSError) as error:
                 # Why: sans Redis, un tour clos ailleurs est repris au battement suivant, 2 s au plus.
                 logger.warning("revocation signals unavailable: %s", error)
-                await asyncio.sleep(2)
+            except Exception:
+                # Why: une erreur imprévue ne doit jamais tuer l'écoute en silence dans `gather` (mort silencieuse
+                # du consommateur, 2026-06-12) ; elle se réabonne.
+                logger.exception("revocation listener failed")
+            await asyncio.sleep(2)
 
     async def _revoke(self, running: Running) -> None:
         """Reprend son tour à une tâche de ce processus : elle n'écrit plus, et ses moteurs s'arrêtent."""
@@ -231,8 +257,9 @@ class TaskRunner:
             await get_agent(name).cancel(conv_id)
 
     async def notify(self, conv_id: str, event: str = "update"):
-        # Why: un signal perdu ne perd rien — les pages relisent la base à leur sondage de secours. Redis en
-        # panne ne doit donc ni faire échouer un tour ni refuser un message que la base a déjà pris.
+        # Why: un signal perdu ne perd rien — les pages relisent les messages à leur sondage de secours, et l'état
+        # du tour dans la base quand leur flux se rouvre (5 min au plus). Redis en panne ne doit donc ni faire
+        # échouer un tour ni refuser un message que la base a déjà pris.
         try:
             r = await get_redis()
             await r.publish(f"{PREFIX}:conv:{conv_id}", event)
@@ -272,7 +299,9 @@ class TaskRunner:
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
-                    turn = await asyncio.to_thread(store.take_turn, self._worker_id, busy)
+                    self._taking = asyncio.ensure_future(asyncio.to_thread(store.take_turn, self._worker_id, busy))
+                    turn = await asyncio.shield(self._taking)
+                    self._taking = None
                 if turn is None:
                     # Why: réveillé par un envoi ou un créneau libéré dans ce processus ; le sondage prend les
                     # tours ouverts ailleurs (autre processus, suivi Slack, tour rendu par un processus mort).
@@ -296,13 +325,12 @@ class TaskRunner:
             try:
                 mine = list(self._running)
                 alive = await asyncio.to_thread(store.beat, mine)
-                for turn_id in set(mine) - alive:
-                    running = self._running.get(turn_id)
-                    # Why: le tour a été clos ailleurs (Arrêter dont le signal s'est perdu, balayage) : la
-                    # tâche qui le joue encore ici s'arrête d'écrire. Un tour déjà repris y repasse tant que sa
-                    # tâche vit : Arrêter a pu tomber avant que son moteur démarre, sans rien trouver à arrêter.
-                    if running:
-                        await self._revoke(running)
+                # Why: le tour a été clos ailleurs (Arrêter dont le signal s'est perdu, balayage) : la tâche qui le
+                # joue encore ici s'arrête d'écrire. Un tour déjà repris y repasse tant que sa tâche vit : Arrêter a pu
+                # tomber avant que son moteur démarre, sans rien trouver à arrêter. Les moteurs s'arrêtent ensemble :
+                # un à un, jusqu'à 5 s chacun, ils retarderaient le battement au-delà des 30 s du balayage.
+                taken_back = [self._running[turn_id] for turn_id in set(mine) - alive if turn_id in self._running]
+                await asyncio.gather(*(self._revoke(running) for running in taken_back))
             except Exception:
                 # Why: a DB blip must not kill the heartbeat — the sweep of every worker relies on it.
                 logger.exception("heartbeat loop iteration failed")
@@ -316,20 +344,26 @@ class TaskRunner:
                 # ligne, dès que plus aucun processus de l'ancien code ne le joue. Les tours de ce processus-ci ne
                 # sont jamais perdus pour lui.
                 lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 30)
-                for conv_id, turn_id in lost:
+                for conv_id, turn_id, status in lost:
                     if turn_id is None and await played_by_old_code(conv_id):
                         continue
-                    await self._release(conv_id, turn_id)
+                    await self._release(conv_id, turn_id, status)
             except Exception:
                 # Why: a sweep glitch (DB blip) must never kill the loop it runs in.
                 logger.exception("lost-turn sweep failed")
             await asyncio.sleep(10)
 
-    async def _release(self, conv_id: str, turn_id: int | None) -> None:
+    async def _release(self, conv_id: str, turn_id: int | None, status: str | None) -> None:
         """Rend une conversation dont plus personne ne joue le tour : la file revient, le fil le dit, le flux se ferme."""
         question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
-        note = "*Interrompu (redémarrage serveur).*" if turn_id else "*Interrompu (tâche bloquée).*"
-        if await asyncio.to_thread(store.close_turn, conv_id, LOST, turn_id, note):
+        # Why: un tour ouvert sans sa demande n'a jamais commencé : son processus est mort avant de la donner, ou elle
+        # a tardé plus d'une minute (Slack lent). Rien ne dit qu'un serveur a redémarré.
+        notes = {
+            "running": "*Interrompu (redémarrage serveur).*",
+            "opening": "*Interrompu (la demande n'est pas partie).*",
+        }
+        note = notes.get(status, "*Interrompu (tâche bloquée).*")
+        if await asyncio.to_thread(store.close_turn, conv_id, LOST, turn_id, note, untracked=turn_id is None):
             logger.warning("Released lost turn %s of conversation %s", turn_id, conv_id)
             await self.notify_done(conv_id, question_id)
 
@@ -377,7 +411,7 @@ class TaskRunner:
             # Why: le disque des serveurs est vidé à chaque redémarrage, et l'agent lit les pièces jointes par leur chemin ;
             # ici, dans la tâche de la conversation, un téléchargement lent ne retient pas la boucle qui sert tout le monde.
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
-            engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend())
+            engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend(), turn.question_id)
             may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
             # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
             if running.revoked:
@@ -397,7 +431,7 @@ class TaskRunner:
                         "agent.limit_reset": end.limit_reset,
                     },
                 )
-                engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback)
+                engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback, turn.question_id)
                 # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
                 # streamerait une réponse dans un tour abandonné.
                 if running.revoked:
@@ -418,6 +452,10 @@ class TaskRunner:
     async def _finish(self, running: Running, outcome: str, note: str | None) -> None:
         """Clôt le tour dans la base, qui dit quoi faire ensuite : enchaîner le tour qu'elle a ouvert, ou finir."""
         turn = running.turn
+        # Why: un tour repris se clôt « Interrompu », quelle que soit la façon dont sa tâche en est sortie : sa clôture
+        # peut passer avant celle d'Arrêter, ou rester la seule si celle-ci échoue. La première des deux écrit la note.
+        if running.revoked:
+            outcome, note = STOPPED, "*Interrompu.*"
         # Why: sortir d'abord de ce que joue ce processus — le tour que la clôture peut ouvrir dans la même
         # conversation est alors prenable aussitôt, et un tour que la base n'a pas pu clore cesse de battre.
         self._running.pop(turn.id, None)
@@ -839,7 +877,7 @@ def limit_notice(limit_message: str, reset_iso: str | None) -> str:
     )
 
 
-def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
+def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
     """Session native du moteur et rattrapage des tours qu'il n'a pas vus, jusqu'à la question du tour."""
     state = store.get_engine_state(conv_id, backend)
     session_id = state["session_id"] or str(uuid.uuid4())
@@ -847,12 +885,12 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
         session_sync.download_session(session_id)
     resumable = session_sync.get_session_path(session_id).exists()
     seen = state["seen_through"] if resumable else None
-    messages = store.get_messages_since(conv_id, seen or 0)
-    questions = [m.id for m in messages if m.type == "user"]
+    # Why: une question posée après celle du tour (un renvoi après Arrêter) n'est pas la sienne.
+    messages = [m for m in store.get_messages_since(conv_id, seen or 0) if m.id <= question_id]
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], questions[-1])
+        return EngineTurn(backend, session_id, [], question_id)
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -862,8 +900,9 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
 
     # Why: ce qui suit la dernière question vue (sa réponse, « Interrompu », les alertes) est déjà dans la
     # session ou n'est que du bruit — le rattrapage part de la question suivante, et s'arrête avant celle
-    # du tour, qui arrive comme prompt.
-    history = build_catchup([m for m in messages if questions[0] <= m.id < questions[-1]])
+    # du tour, qui arrive comme prompt. Une session qui a déjà vu cette question (relance) n'a rien à rattraper.
+    start = min((m.id for m in messages if m.type == "user"), default=question_id)
+    history = build_catchup([m for m in messages if start <= m.id < question_id])
     if history and not resumable:
         # Why: amorcer une session envoie le transcript au moteur — donc à un tiers quand c'est le secours.
         # Les plafonds du rattrapage bornent cet égress, et sa taille est tracée.
@@ -875,7 +914,7 @@ def prepare_turn(conv_id: str, backend: str) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, questions[-1])
+    return EngineTurn(backend, session_id, history, question_id)
 
 
 runner = TaskRunner()
