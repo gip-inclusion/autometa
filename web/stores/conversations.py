@@ -1021,6 +1021,7 @@ class ConversationsMixin:
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
                 .where(kind.in_(("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)))
+                .order_by(MsgModel.timestamp, MsgModel.id)
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
 
