@@ -365,7 +365,7 @@ def thread(
             following = next((later for later, _ in grouped[index + 1 :] if later not in ("user", *MEMBER_LINES)), None)
             shown["slack"] = following == "slack_context"
         # Why: a block is read whole, so one that `after` cuts is given again from its first message.
-        if parts[-1][0] > after and parts[0][1] == FROM_CHANNEL:
+        if parts[-1][0] > after and kind == "member_joined" and parts[0][1] == FROM_CHANNEL:
             line = "Les membres du canal Slack ont rejoint la conversation."
             found.append(shown | {"html": Markup("<span>{}</span>").format(line), "references": []})
         elif parts[-1][0] > after and kind in MEMBER_LINES:
