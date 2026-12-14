@@ -27,10 +27,10 @@ from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditObservatio
 
 logger = logging.getLogger(__name__)
 
-# The first message of the oldest turn still being answered, 0 when no turn is in flight.
+# The first message of the oldest turn still being answered since the watermark, 0 when no turn is in flight.
 IN_FLIGHT_SQL = (
     "select coalesce(min(turn), 0) as id from (select max(m.id) as turn from messages m "
-    "join conversations c on c.id = m.conversation_id where c.needs_response = 1 "
+    "join conversations c on c.id = m.conversation_id where c.needs_response = 1 and m.id > {{after}} "
     "and c.updated_at > {{since}}::timestamptz and m.type = 'user' group by m.conversation_id) turns"
 )
 # The first message of the first conversation beyond the night's cap, conversations taken oldest first.
@@ -101,7 +101,7 @@ def upper_bound(read, policy: Policy, after: int) -> int:
     """Where tonight's window stops: settled messages only, below any turn in flight, within the night's cap."""
     now = utcnow()
     last = read(audit.BOUND_SQL, at=(now - timedelta(minutes=policy.settle_minutes)).isoformat())[0]["id"]
-    turn = read(IN_FLIGHT_SQL, since=(now - timedelta(hours=policy.stuck_turn_hours)).isoformat())[0]["id"]
+    turn = read(IN_FLIGHT_SQL, after=after, since=(now - timedelta(hours=policy.stuck_turn_hours)).isoformat())[0]["id"]
     if turn:
         last = min(last, turn - 1)
     skip = policy.conversations_per_batch * policy.batches_per_night

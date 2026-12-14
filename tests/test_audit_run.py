@@ -308,6 +308,15 @@ def test_a_turn_stuck_for_hours_does_not_hold_the_audit_back(mocker):
     assert audit_run.nightly(POLICY).last_message_id == last
 
 
+def test_a_turn_stuck_below_the_watermark_in_a_conversation_touched_since_does_not_hold_the_audit_back(mocker):
+    (stuck,) = make_conversation("stuck", texts=("Question sans réponse",), in_flight=True)
+    start_after(stuck)
+    _, last = make_conversation("after")
+    Models(mocker)
+
+    assert audit_run.nightly(POLICY).last_message_id == last
+
+
 def test_a_backlog_is_spread_over_several_nights_oldest_first(mocker):
     start_after()
     ends = [make_conversation(name)[1] for name in ("aaa", "bbb", "ccc")]
