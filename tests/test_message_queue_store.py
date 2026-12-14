@@ -3,6 +3,7 @@
 import json
 import threading
 import uuid
+from datetime import datetime
 
 import pytest
 from sqlalchemy import select
@@ -39,16 +40,21 @@ def test_queue_message_adds_to_a_running_conversation_in_order():
     assert contents(conv.id, "waiting") == ["q1", "q2"]
 
 
-def test_a_message_sent_from_the_queue_keeps_when_it_was_written():
+@pytest.mark.parametrize("from_slack", [False, True], ids=["fin du tour", "tour suivant"])
+def test_a_message_sent_from_the_queue_keeps_when_it_was_written_a_direct_one_has_none(from_slack):
     conv = make_conversation()
-    queued_at = store.queue_message(conv.id, "q1")[0]["created_at"]
+    mention = {"slack": thread("a"), "author": BOB, "slack_user": "U2"} if from_slack else {}
+    store.queue_message(conv.id, "q1", **mention)
+    queued_at = store.pending_messages(conv.id)[0]["created_at"]
     store.end_turn(conv.id, flush=True)
+    if from_slack:
+        store.next_turn(conv.id)
 
     with get_db() as session:
-        kept = session.scalars(
-            select(Message.raw_events).where(Message.conversation_id == conv.id).order_by(Message.id)
-        )
-        assert [json.loads(k) if k else None for k in kept] == [None, {"queued_at": queued_at}]
+        kept = session.execute(
+            select(Message.content, Message.queued_at).where(Message.conversation_id == conv.id).order_by(Message.id)
+        ).all()
+    assert [(c, at) for c, at in kept if c in ("q0", "q1")] == [("q0", None), ("q1", datetime.fromisoformat(queued_at))]
 
 
 def test_queue_message_on_an_idle_conversation_stores_nothing():

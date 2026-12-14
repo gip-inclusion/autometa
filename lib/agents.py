@@ -174,7 +174,7 @@ def confirm(session: Session, proposal: AgentProposal) -> str:
     if first is None:
         raise PermissionError("aucune confirmation : attendre un message ultérieur de l'utilisateur")
     # Why: a message that waited in the queue while the proposing turn ran was written before its end was read.
-    if session.scalar(select(Message.raw_events).where(Message.id == first)) is not None:
+    if session.scalar(select(Message.queued_at).where(Message.id == first)) is not None:
         raise PermissionError(
             "le message qui suit la proposition a été écrit pendant le tour qui la montrait, il n'y répond pas : "
             "y répondre, puis la proposer à nouveau"
