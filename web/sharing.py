@@ -146,8 +146,11 @@ def add_mentioned(conv_id: str, actor: str | None, text: str) -> list[dict]:
     with get_db() as session:
         named = [p for p in directory(session) if p["handle"] and key(p["handle"]) in tokens]
     # Why: un mot peut nommer un job et une personne ; il désigne alors le job. Le service n'est appelé, hors du verrou,
-    # que si le message nomme quelqu'un.
-    jobs = {key(name) for name in job_names()} if named else set()
+    # que si le message nomme quelqu'un ; sans sa réponse, personne n'est ajouté, puisqu'être membre donne d'écrire.
+    known = job_names() if named else set()
+    if known is None:
+        return []
+    jobs = {key(name) for name in known}
     named = [p for p in named if key(p["handle"]) not in jobs]
     if not named:
         return []

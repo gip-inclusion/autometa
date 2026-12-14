@@ -646,7 +646,7 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
     "known, added",
     [
         pytest.param(lambda: [{"id": PIPELINE_ID, "name": "zoe"}], [], id="a job bears the word"),
-        pytest.param(httpx.ConnectError("injoignable"), [{"email": ZOE, "name": "Zoé Leroy"}], id="jobs unreachable"),
+        pytest.param(httpx.ConnectError("injoignable"), [], id="jobs unreachable"),
     ],
 )
 def test_a_word_that_names_a_job_names_the_job_and_adds_nobody(client, mocker, known, added):
