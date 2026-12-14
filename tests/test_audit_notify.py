@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -280,7 +282,9 @@ def test_nothing_leaves_when_the_findings_or_the_destination_changed_since_the_a
     assert sends() == []
 
 
-@pytest.mark.parametrize("refusal", [None, httpx.ConnectError("no route")])
+@pytest.mark.parametrize(
+    "refusal", [None, httpx.ConnectError("no route"), json.JSONDecodeError("Expecting value", "<html>502</html>", 0)]
+)
 def test_when_slack_refuses_nothing_is_marked_and_the_admin_can_try_again(page, in_production, refusal):
     _, post = in_production
     post.side_effect = [refusal] if isinstance(refusal, Exception) else None

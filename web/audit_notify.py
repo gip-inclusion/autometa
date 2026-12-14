@@ -119,7 +119,8 @@ def send(conversation_id: str, seen: str, text: str, corrections: dict[int, str]
     if kind != "stamp":
         try:
             ts = slack.post_message(config.SLACK_BOT_TOKEN, channel, audit.slack_escape(text), thread_ts=thread)
-        except httpx.HTTPError:
+        # Why: a gateway in front of Slack may answer an HTML page, which does not parse as JSON.
+        except httpx.HTTPError, ValueError:
             ts = None
     failed = kind != "stamp" and not ts
     with get_db() as session:
