@@ -152,6 +152,13 @@ class Store:
         waiting = [e for e in pending if e["status"] == "waiting" and not self.shut_out(conv_id, e.get("author"))]
         return list(takewhile(lambda e: self.author_of(conv_id, e) == self.author_of(conv_id, waiting[0]), waiting))
 
+    def next_turn(self, conv_id):
+        group = self.head_run(conv_id)
+        if not group or self.convs[conv_id].needs_response:
+            return None
+        self.update_conversation(conv_id, needs_response=True, turn_user=group[0].get("author"))
+        return self.depart(conv_id, group)
+
     def leave(self, conv_id, group):
         kept = [e for e in self.convs[conv_id].pending_messages if e not in group]
         self.update_conversation(conv_id, pending_messages=kept)

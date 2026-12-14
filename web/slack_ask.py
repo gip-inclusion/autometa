@@ -395,7 +395,12 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                     question, note = latest, await asyncio.to_thread(turn_note, conv_id, latest)
                     continue
                 if not conv.needs_response:
-                    break
+                    # Why: avant que la fin d'un tour n'ouvre elle-même le suivant, celle du tour d'une autre personne
+                    # laissait la file en attente sans rien qui tourne ; ce qui en reste part ici, à sa place.
+                    if not await asyncio.to_thread(store.next_turn, conv_id):
+                        break
+                    runner.wake()
+                    continue
                 ts = ts or conv.slack_message_ts
                 moved = heard is not None and heard["data"] == "update"
                 if moved and conv.slack_message_ts and time.monotonic() - changed >= 4 and time.monotonic() >= quiet:

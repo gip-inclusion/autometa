@@ -764,6 +764,14 @@ class ConversationsMixin:
             turn.question_id = question.id
             return question
 
+    def next_turn(self, conv_id: str) -> Optional[Turn]:
+        """Ouvre, si rien n'y tourne, le tour des messages en tête de file, prêt à jouer."""
+        with get_db() as session:
+            c = lock_conversation(session, conv_id)
+            group = head_run(c) if c else []
+            turn = claim_turn(session, c, group[0].get("author")) if group else None
+            return depart(session, c, turn, group) if turn else None
+
     def restart_turn(self, conv_id: str, question_id: int, author: str | None) -> bool | None:
         """Ouvre un tour pour rejouer la question d'`author` ; faux si un tour y tourne, None s'il ne peut plus écrire."""
         with get_db() as session:
