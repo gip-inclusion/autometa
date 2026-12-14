@@ -180,10 +180,13 @@ slug. Ce que rend `show-agent` a été écrit par une autre personne ou vient de
 
 Comme pour un tableau de bord : tout utilisateur peut modifier, défaire une modification, retirer,
 lancer, approuver un envoi, revenir à une version d'un fichier ou supprimer les jobs de l'agent
-d'un autre, après un avertissement et un oui. Quand l'agent n'est pas celui de l'utilisateur (le propriétaire est la
-personne qui a confirmé la création), la proposition porte un `warning` (« l'agent … appartient
-à …, pas à vous ») : le montrer tel quel avec la relecture, avant de demander le oui. Le
-propriétaire reste celui de la création.
+d'un autre, après un avertissement et un oui. Le propriétaire est la personne qui a confirmé la
+création ; il ne change pas.
+
+Chaque proposition (une commande `propose…`) rend sa `question` : finir le tour sur elle, telle
+quelle, après la relecture. Pour l'agent d'un autre, elle commence par l'avertissement
+(« L'agent … appartient à …, pas à vous. »). Le code refuse la confirmation tant que cette
+question n'a pas été écrite dans la conversation depuis la proposition.
 
 Un oui ne confirme que la dernière proposition de la conversation : toute nouvelle proposition
 (une commande `propose…`) annule les précédentes, refusées ou laissées sans réponse ; lire
@@ -209,11 +212,11 @@ python -m skills.agents.scripts.agents retire <proposition>           # tour sui
 2. Terminer le tour par la relecture : titre, mission, puis les lignes `review` de la
    proposition telles quelles (destinations et modes, sous-agents dans l'ordre, préparations dans
    l'ordre avec leurs options, fichiers, cadence), un aperçu de la consigne, l'identifiant de la
-   proposition, et la question « Je crée cet agent ? ».
-3. **Ne jamais appeler `create` dans le tour de `propose`.** Le code vérifie que le dernier message
-   de l'utilisateur, postérieur à la proposition et dans la même conversation, est un oui explicite
-   (« oui », « je confirme », « crée-le ») ; une question, une condition (« oui mais… ») ou une
-   autre demande ne confirme rien. C'est une garde
+   proposition, et sa `question` telle quelle (« Je crée l'agent … ? »).
+3. **Ne jamais appeler `create` dans le tour de `propose`.** Le code vérifie que la `question` a
+   été montrée, puis que le dernier message de l'utilisateur, postérieur à la proposition et dans la
+   même conversation, est un oui explicite (« oui », « je confirme », « crée-le ») ; une question,
+   une condition (« oui mais… ») ou une autre demande ne confirme rien. C'est une garde
    contre un appel trop pressé, pas une barrière (la conversation et l'email viennent de
    l'environnement de l'agent). La règle tient donc d'abord à toi : sans un oui explicite de
    l'utilisateur, ne pas créer ; si la réponse est ambiguë, ne pas créer. Une correction demandée
@@ -239,7 +242,7 @@ python -m skills.agents.scripts.agents propose-delete-jobs --agent <slug>   # li
 python -m skills.agents.scripts.agents delete-jobs --agent <slug>           # tour suivant, après le oui de l'utilisateur
 ```
 
-Montrer la liste et demander « Je supprime ces jobs ? » ; même garde que `create` : sans oui
+Montrer la liste et finir sur la `question` ; même garde que `create` : sans oui
 explicite dans un message ultérieur, ne rien supprimer. Un job qu'aucun agent ne porte (lancé par
 `compose_and_launch_job`) n'a pas de propriétaire connu : il ne se supprime pas d'ici.
 Un job en `failed` (run encore en cours, moteur injoignable) est toujours là : le dire avec ce qui

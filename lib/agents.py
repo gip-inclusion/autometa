@@ -122,11 +122,38 @@ def last_user_message(conversation_id: str) -> tuple[int, str]:
     return tuple(found) if found else (0, "")
 
 
-def propose(session: Session, slug: str, action: str, payload: dict) -> AgentProposal:
-    """Record what is shown to the user, where and after which message; only a later message may confirm it."""
+def assistant_text(conversation_id: str, after: int, before: int) -> str:
+    """What the agent wrote in the conversation between these two messages."""
+    with get_db() as session:
+        return "\n".join(
+            session.scalars(
+                select(Message.content)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    func.coalesce(Message.type, Message.role) == "assistant",
+                    Message.id > after,
+                    Message.id < before,
+                )
+                .order_by(Message.id)
+            )
+        )
+
+
+def words(text: str) -> str:
+    """The words of a text, lowercased and spaced: a question is found in what was shown whatever its markdown."""
+    return f" {' '.join(re.findall(r'\w+', text.lower()))} "
+
+
+def propose(
+    session: Session, slug: str, action: str, payload: dict, question: str, owner: Optional[str] = None
+) -> AgentProposal:
+    """Record what is shown to the user, where, after which message and the question it ends on."""
     conversation_id = config.agent_conversation_id()
     if not conversation_id:
         raise ValueError("une proposition se présente et se confirme dans une conversation")
+    # Why: as for a dashboard, anyone may change another's agent once warned; the warning opens the question,
+    # which a confirmation requires to have been shown.
+    warned = owner and agent_delivery.warning(slug, owner, config.agent_user_email())
     # Why: a yes answers the latest question; an earlier proposal, declined or left unanswered, is never confirmed later.
     session.execute(
         update(AgentProposal)
@@ -138,7 +165,9 @@ def propose(session: Session, slug: str, action: str, payload: dict) -> AgentPro
         agent_slug=slug,
         action=action,
         # Why: dans une conversation à plusieurs, seule la personne à qui la proposition a été faite la confirme.
-        payload=payload | {"proposed_to": config.agent_user_email()},
+        payload=payload
+        | {"proposed_to": config.agent_user_email(), "question": f"{warned} {question}" if warned else question}
+        | ({"owner": owner} if owner else {}),
         status="planned",
         conversation_id=conversation_id,
         after_message_id=last_user_message(conversation_id)[0],
@@ -149,7 +178,7 @@ def propose(session: Session, slug: str, action: str, payload: dict) -> AgentPro
 
 
 def confirm(session: Session, proposal: AgentProposal) -> str:
-    """The confirming user's email, once the user's latest message, later than the proposal, says yes; the proposal is spent."""
+    """The confirming user's email, once the question was shown and the user's later message says yes; the proposal is spent."""
     # Why: a guard against a chat agent in a hurry, not a barrier: the conversation id and the email
     # come from the chat agent's own environment, which it could change.
     conversation_id = config.agent_conversation_id()
@@ -161,6 +190,13 @@ def confirm(session: Session, proposal: AgentProposal) -> str:
     asked = proposal.payload.get("proposed_to")
     if asked and asked.lower() != (config.agent_user_email() or "").lower():
         raise PermissionError("seule la personne à qui la proposition a été faite peut la confirmer")
+    question = proposal.payload.get("question", "")
+    if not question or words(question) not in words(
+        assistant_text(conversation_id, proposal.after_message_id, message_id)
+    ):
+        raise PermissionError(
+            f"question jamais montrée : finir la relecture sur « {question} », telle quelle, puis attendre le oui"
+        )
     if not YES.match(text.replace("’", "'")):
         raise PermissionError(
             "aucune confirmation : le dernier message de l'utilisateur n'est pas un oui explicite (« oui », « je confirme »)"
@@ -209,12 +245,9 @@ def active_agent(session: Session, slug: str) -> Agent:
     return agent
 
 
-def ownership(agent: Agent) -> dict:
-    """The agent's owner and, for anyone else, the warning to show before asking for the yes, as for a dashboard."""
-    owner = agent.owner_email
-    if owner.lower() == (config.agent_user_email() or "").lower():
-        return {"owner": owner}
-    return {"owner": owner, "warning": f"l'agent {agent.slug} appartient à {owner}, pas à vous"}
+def ask(proposal: AgentProposal) -> dict:
+    """The question the proposal's turn ends on, word for word, and the owner of the agent it changes."""
+    return {key: proposal.payload[key] for key in ("question", "owner") if key in proposal.payload}
 
 
 def as_manifest(proposal: AgentProposal) -> dict:
@@ -272,9 +305,9 @@ def plan(config_yaml: str, instructions: str, initial_files: Optional[dict[str, 
             "initial_files": initial_files,
             **({"previous_changeset": current.changeset_id} if current else {}),
         }
-        owner = ownership(current) if current else {}
-        proposal = propose(session, doc["slug"], "update" if current else "create", payload)
-        return {**as_manifest(proposal), **owner}
+        action, verb = ("update", "modifie") if current else ("create", "crée")
+        owner = current.owner_email if current else None
+        return as_manifest(propose(session, doc["slug"], action, payload, f"Je {verb} l'agent {doc['slug']} ?", owner))
 
 
 def load(session: Session, changeset_id: str, status: str) -> AgentProposal:
@@ -342,10 +375,15 @@ def present_retire(changeset_id: str) -> dict:
     """What retiring an applied proposal would undo, marked as shown so that only a later message may do it."""
     with get_db() as session:
         proposal = load(session, changeset_id, "applied")
-        owner = ownership(active_agent(session, proposal.agent_slug))
+        slug, owner = proposal.agent_slug, active_agent(session, proposal.agent_slug).owner_email
         undo = "retire l'agent" if proposal.action == "create" else "rend la configuration et la consigne d'avant"
-        propose(session, proposal.agent_slug, "retire", {"changeset": changeset_id})
-        return {"agent": proposal.agent_slug, "changeset": changeset_id, "effect": undo, **owner}
+        question = (
+            f"Je retire l'agent {slug} ?"
+            if proposal.action == "create"
+            else f"Je défais la dernière modification de l'agent {slug} ?"
+        )
+        shown = propose(session, slug, "retire", {"changeset": changeset_id}, question, owner)
+        return {"agent": slug, "changeset": changeset_id, "effect": undo, **ask(shown)}
 
 
 def revert(changeset_id: str) -> dict:
@@ -373,13 +411,14 @@ def present_retire_agent(slug: str) -> dict:
     """What retiring the agent would stop, marked as shown so that only a later message may retire it."""
     with get_db() as session:
         agent = active_agent(session, slug)
-        owner = ownership(agent)
-        propose(session, slug, "retire_agent", {})
+        shown = propose(
+            session, slug, "retire_agent", {}, f"Je retire l'agent {slug}, sans retour ?", agent.owner_email
+        )
         effect = (
             "arrête ses runs planifiés et ses livraisons, sans retour : l'agent ne se réactive pas et son "
             "identifiant ne peut pas être repris ; ses jobs restent sur /jobs jusqu'à leur suppression"
         )
-        return {"agent": slug, "title": agent.config.get("title"), "effect": effect, **owner}
+        return {"agent": slug, "title": agent.config.get("title"), "effect": effect, **ask(shown)}
 
 
 def retire_agent(slug: str) -> dict:
@@ -478,12 +517,13 @@ def present_delete_jobs(slug: str) -> dict:
     engine = jobs.list_pipelines()
     with get_db() as session:
         agent = retired_agent(session, slug)
-        propose(session, slug, "delete-jobs", {})
+        question = f"Je supprime ces jobs de l'agent {slug}, sans retour ?"
+        shown = propose(session, slug, "delete-jobs", {}, question, agent.owner_email)
         return {
             "agent": slug,
             "pipelines": pipelines_of(session, agent, engine),
             "effect": "supprime ces jobs et leurs runs du moteur de jobs, sans retour",
-            **ownership(agent),
+            **ask(shown),
         }
 
 
@@ -543,9 +583,9 @@ def present_launch(slug: str) -> dict:
     """What a run launched now would do, marked as shown so that only a later message may launch it."""
     with get_db() as session:
         agent = active_agent(session, slug)
-        propose(session, slug, "launch", {})
+        shown = propose(session, slug, "launch", {}, f"Je lance l'agent {slug} maintenant ?", agent.owner_email)
         preparations = agent.config.get("preparations", [])
-        return {"agent": slug, "preparations": preparations, "version": agent.version, **ownership(agent)}
+        return {"agent": slug, "preparations": preparations, "version": agent.version, **ask(shown)}
 
 
 def launch(slug: str) -> dict:
@@ -743,8 +783,9 @@ def present_delivery(slug: str, delivery_id: str) -> dict:
     with get_db() as session:
         agent = active_agent(session, slug)
         row = agent_delivery.show(session, agent.id, delivery_id)
-        propose(session, slug, "approve_delivery", {"delivery": row.id})
-        return {"notice": UNTRUSTED, **agent_delivery.as_dict(row), **ownership(agent)}
+        question = f"J'envoie l'envoi {row.id} de l'agent {slug} ?"
+        shown = propose(session, slug, "approve_delivery", {"delivery": row.id}, question, agent.owner_email)
+        return {"notice": UNTRUSTED, **agent_delivery.as_dict(row), **ask(shown)}
 
 
 def approve_delivery(slug: str, delivery_id: str) -> dict:
@@ -786,10 +827,10 @@ def present_file_revert(slug: str, name: str, version: int) -> dict:
     """What a return to an earlier version would change, marked as shown so that only a later message may apply it."""
     with get_db() as session:
         agent = agent_file(session, slug, name)
-        owner = ownership(agent)
         current = agent_files.latest_version(session, agent.id, name)
         diff = agent_files.compare(session, agent.id, name, current, version)
-        propose(session, slug, "revert_file", {"name": name, "version": version})
+        question = f"Je ramène {name} de l'agent {slug} à sa version {version} ?"
+        shown = propose(session, slug, "revert_file", {"name": name, "version": version}, question, agent.owner_email)
         return {
             "notice": UNTRUSTED,
             "agent": slug,
@@ -797,7 +838,7 @@ def present_file_revert(slug: str, name: str, version: int) -> dict:
             "old": current,
             "new": version,
             "diff": diff,
-            **owner,
+            **ask(shown),
         }
 
 

@@ -14,7 +14,7 @@ from tests.test_agent_delivery import FakeNotion, Rows
 from web.database import store as conversations
 from web.db import get_db
 from web.db import test_transaction as _test_tx
-from web.models import Agent, AgentFileVersion, AgentRun, JobTag, Tag
+from web.models import Agent, AgentFileVersion, AgentProposal, AgentRun, JobTag, Tag
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -34,17 +34,32 @@ destinations:
 """
 
 
+def latest_question(conversation_id: str) -> str:
+    """The question of the proposal awaiting an answer in the conversation, as the agent ends its turn on it."""
+    with get_db() as session:
+        return (
+            session.scalar(
+                select(AgentProposal.payload["question"].astext).where(
+                    AgentProposal.conversation_id == conversation_id, AgentProposal.status == "planned"
+                )
+            )
+            or ""
+        )
+
+
 class Conversation:
-    """The conversation the agent CLI runs in: its id and the latest user message."""
+    """The conversation the agent CLI runs in: its id, the latest user message and what the agent wrote before it."""
 
     def __init__(self, mocker):
-        self.id, self.last_message, self.text = "conv-1", 7, "Crée l'agent"
+        self.id, self.last_message, self.text, self.shown = "conv-1", 7, "Crée l'agent", ""
         mocker.patch("lib.agents.config.agent_conversation_id", lambda: self.id)
         mocker.patch("lib.agents.config.agent_user_email", return_value="lj@example.org")
         mocker.patch("lib.agents.last_user_message", lambda conversation_id: (self.last_message, self.text))
+        mocker.patch("lib.agents.assistant_text", lambda conversation_id, after, before: self.shown)
 
-    def user_replies(self, text="oui", email="lj@example.org"):
-        """A later user message, written by this person: the turn that follows runs as them."""
+    def user_replies(self, text="oui", email="lj@example.org", shown=None):
+        """The agent ends its turn on its proposal's question, or on `shown`; then this person writes as the next turn."""
+        self.shown = latest_question(self.id) if shown is None else shown
         self.last_message, self.text = self.last_message + 2, text
         agents.config.agent_user_email.return_value = email
 
@@ -968,6 +983,7 @@ def test_dod_14_guide_me_to_an_agent_with_a_classifier_a_summary_and_two_crons(
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "alexis@example.org")
 
     def user_says(text):
+        conversations.add_message(conv.id, "assistant", latest_question(conv.id) or "Que voulez-vous faire ?")
         conversations.add_message(conv.id, "user", text)
 
     user_says("Guide-moi pour créer un agent équipé d'un sous-agent classificateur et de 2 crons")
@@ -1116,6 +1132,7 @@ def test_dod_19_alexis_example_tickets_from_notion_and_github_labelled_by_clef_i
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "alexis@example.org")
 
     def user_says(text):
+        conversations.add_message(conv.id, "assistant", latest_question(conv.id) or "Que voulez-vous faire ?")
         conversations.add_message(conv.id, "user", text)
 
     user_says("Je veux un agent qui identifie des tickets pour le backlog commun, deux fois par semaine")
@@ -1269,6 +1286,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     consigne.write_text("Tu lis le blog et rends un envoi par billet utile.")
 
     def user_says(text):
+        conversations.add_message(conv.id, "assistant", latest_question(conv.id) or "Que voulez-vous faire ?")
         conversations.add_message(conv.id, "user", text)
 
     def run_cli(*argv):
@@ -1508,7 +1526,8 @@ def test_an_agent_is_retired_by_its_name_whatever_its_last_change(store, convers
     conversation.user_replies("retire-le", email="LJ@example.org")
     assert cli.main(["propose-retire", "--agent", SLUG]) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert (shown["owner"], "warning" in shown, "sans retour" in shown["effect"]) == ("lj@example.org", False, True)
+    assert (shown["owner"], shown["question"]) == ("lj@example.org", f"Je retire l'agent {SLUG}, sans retour ?")
+    assert "sans retour" in shown["effect"]
     assert cli.main(["retire", "--agent", SLUG]) == 1
     assert "aucune confirmation" in capsys.readouterr().err
     conversation.user_replies()
@@ -1530,12 +1549,43 @@ def test_anyone_changes_anothers_agent_once_warned_and_after_a_later_yes(
 
     conversation.user_replies(email="autre@example.org")
     shown = present(created)
-    assert shown["warning"] == f"l'agent {SLUG} appartient à lj@example.org, pas à vous"
+    assert shown["owner"] == "lj@example.org"
+    assert shown["question"].startswith(f"L'agent {SLUG} appartient à lj@example.org, pas à vous. J")
     with pytest.raises(PermissionError, match="message ultérieur"):
         apply(shown)
     conversation.user_replies(email="autre@example.org")
     apply(shown)
     assert agents.describe(SLUG)["owner"] == "lj@example.org"
+
+
+@pytest.mark.parametrize(("retired", "present", "apply"), CHANGES, ids=CHANGE_IDS)
+def test_anothers_agent_is_not_changed_when_the_warning_was_never_shown(
+    store, conversation, engine, mocker, post, retired, present, apply
+):
+    removed = mocker.patch("lib.agents.jobs.delete_pipeline", return_value=True)
+    launched = mocker.patch("lib.agents.jobs.trigger_run", return_value={"id": RUN_ID})
+    created = created_agent(conversation)
+    if retired:
+        retire(conversation, created["id"])
+
+    conversation.user_replies(email="autre@example.org")
+    shown = present(created)
+    conversation.user_replies(email="autre@example.org", shown="Voici ce que je propose. Je confirme ?")
+    with pytest.raises(PermissionError, match="question jamais montrée"):
+        apply(shown)
+    removed.assert_not_called()
+    launched.assert_not_called()
+    post.assert_not_called()
+
+
+def test_a_proposal_is_confirmed_only_once_its_question_was_shown_whatever_the_markdown(store, conversation, engine):
+    proposal = agents.plan(CONFIG, "Tu es analyste produit.")
+    assert proposal["question"] == f"Je crée l'agent {SLUG} ?"
+    conversation.user_replies(shown="Je crée cet agent ?")
+    with pytest.raises(PermissionError, match=f"finir la relecture sur « Je crée l'agent {SLUG} \\? »"):
+        agents.apply(proposal["id"])
+    conversation.user_replies(shown=f"Relecture…\n\n**Je crée l’agent `{SLUG}`** ?")
+    assert agents.apply(proposal["id"])["status"] == "applied"
 
 
 def test_a_file_of_anothers_agent_is_reverted_once_warned_and_after_a_later_yes(store, conversation, engine, mocker):
@@ -1544,7 +1594,9 @@ def test_a_file_of_anothers_agent_is_reverted_once_warned_and_after_a_later_yes(
         write_file(SLUG_V2, "notes.md", text)
 
     conversation.user_replies(email="autre@example.org")
-    assert agents.present_file_revert(SLUG_V2, "notes.md", 1)["warning"].endswith("pas à vous")
+    assert agents.present_file_revert(SLUG_V2, "notes.md", 1)["question"] == (
+        f"L'agent {SLUG_V2} appartient à lj@example.org, pas à vous. Je ramène notes.md de l'agent {SLUG_V2} à sa version 1 ?"
+    )
     conversation.user_replies(email="autre@example.org")
     assert agents.revert_file(SLUG_V2, "notes.md")["version"] == 3
 
