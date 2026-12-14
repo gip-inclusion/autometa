@@ -114,8 +114,15 @@ def test_dod_1_proposal_shows_the_agent_and_creates_no_job(store, conversation, 
     ]
     assert proposal["system_prompt"].startswith("Tu es analyste produit.")
     assert proposal["shown"] == {"conversation_id": conversation.id, "after_message_id": conversation.last_message}
+    assert proposal["options"].splitlines() == [
+        "```options",
+        "Annuler | Non, n'en fais rien.",
+        "Changer quelque chose | Je voudrais changer :",
+        "Confirmer | Oui, je confirme.",
+        "```",
+    ]
     engine.create_pipeline.assert_not_called()
-    assert agents.show(proposal["id"]) == proposal
+    assert agents.show(proposal["id"]) | {"options": proposal["options"]} == proposal
 
 
 @pytest.mark.parametrize(
@@ -1377,7 +1384,7 @@ def test_what_a_proposal_shows_does_not_carry_who_it_was_made_to(store, conversa
     shown = agents.plan(CONFIG, "Consignes.")
 
     assert "proposed_to" not in json.dumps(shown)
-    assert agents.show(shown["id"]) == shown
+    assert agents.show(shown["id"]) | {"options": shown["options"]} == shown
 
 
 def test_a_proposal_recorded_without_its_person_is_confirmed_by_whoever_the_next_turn_runs_for(
@@ -1708,6 +1715,7 @@ def test_anyone_changes_anothers_agent_once_warned_and_after_a_later_yes(
     shown = present(created)
     assert shown["owner"] == "lj@example.org"
     assert shown["question"].startswith(f"L'agent {SLUG} appartient à lj@example.org, pas à vous. J")
+    assert shown["options"].startswith("```options\nAnnuler")
     with pytest.raises(PermissionError, match="message ultérieur"):
         apply(shown)
     conversation.user_replies(email="autre@example.org")

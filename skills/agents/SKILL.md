@@ -183,10 +183,13 @@ lancer, approuver un envoi, revenir à une version d'un fichier ou supprimer les
 d'un autre, après un avertissement et un oui. Le propriétaire est la personne qui a confirmé la
 création ; il ne change pas.
 
-Chaque proposition (une commande `propose…`) rend sa `question` : finir le tour sur elle, telle
-quelle, après la relecture. Pour l'agent d'un autre, elle commence par l'avertissement
-(« L'agent … appartient à …, pas à vous. »). Le code refuse la confirmation tant que cette
-question n'a pas été écrite dans la conversation depuis la proposition.
+Chaque proposition (une commande `propose…`) rend sa `question` et ses `options` : finir le tour
+sur la `question`, telle quelle, après la relecture, puis sur le bloc `options` tel quel. Sur le
+site, ce bloc devient des boutons (annuler, changer quelque chose, confirmer) qui préremplissent
+la réponse ; dans une conversation venue de Slack, il s'afficherait en code : ne pas l'écrire, la
+`question` suffit. Pour l'agent d'un autre, la question commence par l'avertissement (« L'agent …
+appartient à …, pas à vous. »). Le code refuse la confirmation tant que cette question n'a pas été
+écrite dans la conversation depuis la proposition.
 
 Un oui ne confirme que la dernière proposition de la conversation : toute nouvelle proposition
 (une commande `propose…`) annule les précédentes, refusées ou laissées sans réponse ; lire
@@ -212,9 +215,11 @@ python -m skills.agents.scripts.agents retire <proposition>           # tour sui
 2. Terminer le tour par la relecture : titre, mission, puis les lignes `review` de la
    proposition telles quelles (destinations et modes, sous-agents dans l'ordre, préparations dans
    l'ordre avec leurs options, fichiers, cadence), un aperçu de la consigne, l'identifiant de la
-   proposition, et sa `question` telle quelle (« Je crée l'agent … ? »).
+   proposition, sa `question` telle quelle (« Je crée l'agent … ? ») puis son bloc `options`.
 3. **Ne jamais appeler `create` dans le tour de `propose`.** Au tour suivant, lire la réponse de
-   la personne : c'est toi qui juges si elle accepte, le code ne lit pas ses mots.
+   la personne : c'est toi qui juges si elle accepte, le code ne lit pas ses mots. Un bouton cliqué
+   n'est qu'une réponse préremplie, que la personne a pu modifier avant de l'envoyer : la lire
+   comme une réponse tapée.
    - Elle accepte ce qui lui a été montré, quels que soient ses mots (« oui », « parfait », « ça
      marche ») : appeler `create`.
    - Elle pose une question ou hésite : répondre, ne rien créer, et proposer à nouveau dans ce même
