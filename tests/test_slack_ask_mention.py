@@ -45,10 +45,10 @@ def test_a_mention_claims_the_turn_then_posts_a_living_message_in_the_thread(moc
 
 @pytest.mark.parametrize(
     ("user", "admitted"),
-    [("U1", True), ("U2", True), ("U3", False), (BOT, False), ("U8", False), ("U7", False), ("U9", False)],
+    [("U1", True), ("U10", False), ("U3", False), (BOT, False), ("U8", False), ("U7", False), ("U9", False)],
     ids=["our domain", "another domain", "guest", "bot", "deactivated", "another workspace", "unknown to Slack"],
 )
-def test_a_full_member_of_the_workspace_may_ask_whatever_their_domain_and_nobody_else(mocker, world, user, admitted):
+def test_only_a_full_member_of_the_workspace_with_an_inclusion_address_may_ask(mocker, world, user, admitted):
     web = slack(mocker)
 
     begun = slack_ask.begin(web, EVENT | {"user": user})
@@ -58,12 +58,24 @@ def test_a_full_member_of_the_workspace_may_ask_whatever_their_domain_and_nobody
     if not admitted:
         refusal = web.chat_postEphemeral.call_args.kwargs
         assert (refusal["channel"], refusal["user"]) == (CHANNEL, user)
-        assert "membres de cet espace Slack" in refusal["text"]
+        assert "adresse est en inclusion.gouv.fr" in refusal["text"]
         web.chat_postMessage.assert_not_called()
 
 
-def test_a_member_whose_address_slack_does_not_give_is_not_admitted():
-    assert slack_ask.admitted({"email": "", "member": True}) is False
+@pytest.mark.parametrize(
+    ("email", "member", "admitted"),
+    [
+        ("x@inclusion.gouv.fr", True, True),
+        ("x@partenaire.example", True, False),
+        ("x@equipe.inclusion.gouv.fr", True, False),
+        ("x@inclusion.gouv.fr.evil.com", True, False),
+        ("x@inclusion.gouv.fr", False, False),
+        ("", True, False),
+    ],
+    ids=["our domain", "another domain", "subdomain", "lookalike domain", "guest", "no address"],
+)
+def test_admission_asks_for_a_full_member_whose_address_is_exactly_at_inclusion_gouv_fr(email, member, admitted):
+    assert slack_ask.admitted({"email": email, "member": member}) is admitted
 
 
 def test_the_thread_since_the_previous_request_is_context_written_by_people_of_the_workspace(mocker, world):
@@ -259,10 +271,10 @@ def test_a_follow_up_by_someone_else_enters_under_their_certified_identity_and_p
 
     begun = slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000500.000100"})
 
-    asked = "Louis D. (louis@ailleurs.example) : combien de candidatures ?"
-    assert begun == (conv_id, asked, "louis@ailleurs.example")
+    asked = "Louis D. (louis@inclusion.gouv.fr) : combien de candidatures ?"
+    assert begun == (conv_id, asked, "louis@inclusion.gouv.fr")
     conv = world.store.get_conversation(conv_id)
-    assert (conv.user_id, conv.turn_user) == (OWNER, "louis@ailleurs.example")
+    assert (conv.user_id, conv.turn_user) == (OWNER, "louis@inclusion.gouv.fr")
     assert len(world.store.convs) == 1
     slack_ask.generate_conversation_title.assert_called_once()
 
@@ -276,7 +288,7 @@ def test_each_turn_is_submitted_under_the_identity_of_who_asked(mocker, world):
 
     asyncio.run(slack_ask.asked(web, EVENT | {"user": "U2", "ts": "1700000500.000100"}))
 
-    assert [turn.user for turn in world.store.turns] == [OWNER, "louis@ailleurs.example"]
+    assert [turn.user for turn in world.store.turns] == [OWNER, "louis@inclusion.gouv.fr"]
 
 
 def test_a_mention_arriving_while_nothing_runs_starts_its_turn_even_behind_one_still_to_turn_away(mocker, world):
@@ -290,7 +302,7 @@ def test_a_mention_arriving_while_nothing_runs_starts_its_turn_even_behind_one_s
 
     assert (begun[0], begun[2]) == (conv_id, OWNER) and begun[1] is not None
     assert world.store.get_conversation(conv_id).needs_response is True
-    assert [e["author"] for e in world.store.pending_messages(conv_id)] == ["louis@ailleurs.example"]
+    assert [e["author"] for e in world.store.pending_messages(conv_id)] == ["louis@inclusion.gouv.fr"]
 
 
 @pytest.mark.parametrize(("user", "runs"), [("U1", True), ("U5", False)], ids=["the owner", "someone else"])
