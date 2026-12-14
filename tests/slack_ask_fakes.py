@@ -152,9 +152,9 @@ class Store:
         self.add_message(conv_id, "slack_context", slack_context.merged(threads))
         return sent, slack_context.prompt(slack_context.merged(threads), group[-1]["content"]), True
 
-    def close_turn(self, conv_id, outcome, turn_id=None, note=None):
+    def close_turn(self, conv_id, outcome, turn_id=None, note=None, question_id=None):
         conv = self.convs[conv_id]
-        if not conv.needs_response:
+        if not conv.needs_response or question_id not in (None, self.last_user_message_id(conv_id)):
             return None
         self.opening.pop(conv_id, None)
         group = self.first_group(conv_id) if outcome == CLEAN else []

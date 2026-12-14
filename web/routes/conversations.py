@@ -490,7 +490,8 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     finally:
         if mentions is None:
             # Why: le tour est déjà réservé ; une erreur imprévue laisserait la conversation bloquée en needs_response.
-            store.close_turn(conv_id, FAILED)
+            # Seul le tour de cette question se clôt : Arrêter puis un renvoi ont pu en ouvrir un autre entre-temps.
+            store.close_turn(conv_id, FAILED, question_id=user_msg.id)
     prompt = mentions + content
 
     # Inject knowledge editing context for knowledge conversations
