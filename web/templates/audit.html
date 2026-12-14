@@ -287,7 +287,7 @@
                 {% endfor %}
                 <option value="+">+ nouveau thème…</option>
               </select>
-              {% if i.status != "accepted" %}
+              {% if i.notion_page_id is none %}
               <select class="form-select form-select-sm" aria-label="Fusionner dans un autre problème" onchange="auditMerge(this)">
                 <option value="">Fusionner dans…</option>
                 {% for code, title in problems if code != i.code %}

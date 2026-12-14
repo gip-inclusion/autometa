@@ -16,6 +16,13 @@ def issue_named(session, code: str) -> AuditIssue:
     return issue
 
 
+def without_ticket(issue: AuditIssue) -> AuditIssue:
+    """The issue, if it has no ticket: whatever its status, an issue with one keeps the findings the ticket describes."""
+    if issue.notion_page_id is not None:
+        raise HTTPException(status_code=409, detail="ce problème a un ticket : ses incidents y restent")
+    return issue
+
+
 def decide(code: str, status: str, admin: str) -> None:
     """The issue decides for its findings: they all take its status."""
     with get_db() as session:
@@ -39,9 +46,7 @@ def merge(code: str, into: str, admin: str) -> None:
     if code == into:
         raise HTTPException(status_code=409, detail="un problème ne fusionne pas avec lui-même")
     with get_db() as session:
-        source, target = issue_named(session, code), issue_named(session, into)
-        if source.status == "accepted":
-            raise HTTPException(status_code=409, detail="ce problème a un ticket : il ne se fusionne pas")
+        source, target = without_ticket(issue_named(session, code)), issue_named(session, into)
         session.execute(
             update(AuditFinding)
             .where(AuditFinding.issue_id == source.id)
@@ -56,6 +61,7 @@ def regroup(finding_id: int, admin: str, code: str = "", title: str = "") -> str
         finding = session.get(AuditFinding, finding_id)
         if finding is None:
             raise HTTPException(status_code=404, detail="incident introuvable")
+        left = finding.issue_id and without_ticket(session.get(AuditIssue, finding.issue_id))
         issue = None
         if title:
             issue = AuditIssue(
@@ -74,4 +80,7 @@ def regroup(finding_id: int, admin: str, code: str = "", title: str = "") -> str
         # Why: a finding has no status of its own inside an issue, and starts over when it leaves one.
         finding.status = issue.status if issue else "to_triage"
         finding.grouped_by = admin
+        # Why: like a merged one, an issue that no finding is left in goes away.
+        if left and session.scalar(select(AuditFinding.id).where(AuditFinding.issue_id == left.id).limit(1)) is None:
+            session.delete(left)
         return issue.code if issue else None

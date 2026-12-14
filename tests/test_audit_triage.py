@@ -20,10 +20,12 @@ def post(client, mocker):
     return send
 
 
-def make_issue(code: str, status="to_triage", findings=1) -> list[int]:
+def make_issue(code: str, status="to_triage", findings=1, ticket=None) -> list[int]:
     """An issue and its findings, in the issue's status; returns the findings' ids."""
     with get_db() as session:
-        issue = AuditIssue(code=code, title=f"Problème {code}", action="Plan.", signature="s", status=status)
+        issue = AuditIssue(
+            code=code, title=f"Problème {code}", action="Plan.", signature="s", status=status, notion_page_id=ticket
+        )
         session.add(issue)
         session.flush()
         issue_id = issue.id
@@ -121,19 +123,38 @@ def test_an_issue_decides_for_all_its_findings(post, status):
         ("/api/audit/issues/S9/theme", {"theme": "Chiffres"}, 404),
         ("/api/audit/issues/S1/merge", {"into": "S1"}, 409),
         ("/api/audit/issues/S1/merge", {"into": "S9"}, 404),
-        ("/api/audit/issues/S3/merge", {"into": "S1"}, 409),
         ("/api/audit/findings/999999/issue", {"issue": "S1"}, 404),
         ("/api/audit/findings/{finding}/issue", {"issue": "S9"}, 404),
     ],
 )
 def test_what_cannot_be_done_is_refused_and_changes_nothing(post, url, body, code):
     (finding,) = make_issue("S1")
-    make_issue("S3", status="accepted", findings=0)
 
     assert post(url.format(finding=finding), body).status_code == code
 
-    assert issues() == {"S1": "to_triage", "S3": "accepted"}
+    assert issues() == {"S1": "to_triage"}
     assert findings() == {finding: ("S1", "to_triage", None)}
+
+
+@pytest.mark.parametrize("status", ["accepted", "to_triage"])
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/audit/issues/S1/merge", {"into": "S2"}),
+        ("/api/audit/findings/{finding}/issue", {"issue": "S2"}),
+        ("/api/audit/findings/{finding}/issue", {"issue": ""}),
+        ("/api/audit/findings/{finding}/issue", {"title": "Nouveau problème"}),
+    ],
+)
+def test_the_findings_of_an_issue_with_a_ticket_stay_in_it_whatever_its_status(post, status, url, body):
+    (finding,) = make_issue("S1", status=status, ticket="page-s1")
+    make_issue("S2", findings=0)
+
+    answer = post(url.format(finding=finding), body)
+
+    assert (answer.status_code, answer.json()["detail"]) == (409, "ce problème a un ticket : ses incidents y restent")
+    assert issues() == {"S1": status, "S2": "to_triage"}
+    assert findings() == {finding: ("S1", status, None)}
 
 
 def test_an_issue_is_renamed(post):
@@ -169,12 +190,25 @@ def test_a_finding_moved_to_an_issue_takes_its_status(post):
 
 
 def test_a_finding_taken_out_of_its_issue_is_to_triage_again(post):
-    (finding,) = make_issue("S1", status="ignored")
+    finding, other = make_issue("S1", status="ignored", findings=2)
 
     assert post(f"/api/audit/findings/{finding}/issue", {"issue": ""}).json() == {"id": finding, "issue": None}
 
-    assert findings() == {finding: (None, "to_triage", ADMIN)}
+    assert findings() == {finding: (None, "to_triage", ADMIN), other: ("S1", "ignored", None)}
     assert issues() == {"S1": "ignored"}
+
+
+@pytest.mark.parametrize(
+    ("body", "left"), [({"issue": "S2"}, {"S2"}), ({"issue": ""}, {"S2"}), ({"title": "Nouveau"}, {"S2", "S3"})]
+)
+def test_an_issue_whose_last_finding_leaves_goes_away(post, body, left):
+    (finding,) = make_issue("S1", status="watched")
+    make_issue("S2", findings=0)
+
+    post(f"/api/audit/findings/{finding}/issue", body)
+
+    assert set(issues()) == left
+    assert list(findings()) == [finding]
 
 
 def test_a_new_issue_is_made_from_a_finding_under_the_next_code(post):
