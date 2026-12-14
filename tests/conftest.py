@@ -110,7 +110,8 @@ def truncate_all_tables():
                 reports, conversations, tags,
                 matomo_baselines, matomo_dimensions, matomo_segments,
                 matomo_events, metabase_cards, metabase_dashboards,
-                source_inventory_items, source_inventory_runs
+                source_inventory_items, source_inventory_runs,
+                audit_runs, audit_issues, audit_criteria
                 CASCADE;
         """)
         )
