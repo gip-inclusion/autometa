@@ -141,7 +141,8 @@ conversation de groupe, elle naît privée pour la seule personne qui demande. L
 lu. Si la propriétaire rend privée une conversation née dans un canal public, ses réponses suivantes ne vont plus
 dans le fil : le message y renvoie à Autometa.
 
-La réponse d'une conversation née dans un canal privé ou un message à plusieurs y est postée : ceux qui voient ce
+La réponse d'une conversation privée n'est postée dans son fil que si Slack dit à cet instant que le canal est privé
+ou un message direct ; sinon, Slack injoignable compris, le message y renvoie à Autometa. Postée, ceux qui voient ce
 fil la lisent dans Slack sans être membres de la conversation, qu'ils aient rejoint le canal ensuite, que la
 propriétaire les ait retirés, ou qu'ils soient les autres personnes d'une conversation de groupe. Les membres sont
 fixés à la création ; Slack n'est pas suivi.

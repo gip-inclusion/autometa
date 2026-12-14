@@ -311,16 +311,17 @@ async def finish(web: WebClient, conv_id: str, question_id: int, ts: str | None,
     if not conv or not ts:
         return
     said, blocks = await asyncio.to_thread(answer, conv_id, question_id)
-    # Why: une conversation privée que sa propriétaire a reprise à son fil peut y être lue par d'autres que ses
-    # membres : sa réponse n'y va que si Slack dit le canal privé. Née privée et jamais reprise, elle répond là où
-    # elle a été demandée, sans rien demander à Slack.
-    if (
-        conv.access == access.RESTRICTED
-        and conv.slack_locked
-        and await asyncio.to_thread(place, web, conv.slack_channel, None) not in ("private", "direct")
-    ):
-        said = "La réponse est dans Autometa, réservée aux membres de la conversation."
-        blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
+    if conv.access == access.RESTRICTED:
+        try:
+            where = await asyncio.to_thread(place, web, conv.slack_channel, None)
+        except (SlackClientError, OSError) as error:
+            logger.warning("Canal de la conversation privée %s non décrit, Slack injoignable : %s", conv_id, error)
+            where = "unknown"
+        # Why: le fil d'une conversation privée peut être lu par d'autres que ses membres, reprise à son fil par sa
+        # propriétaire ou née là où Slack n'a pas dit le canal : sa réponse n'y va que si Slack le dit privé ou direct.
+        if where not in ("private", "direct"):
+            said = "La réponse est dans Autometa, réservée aux membres de la conversation."
+            blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
     charts = [block["source"] for block in blocks if block["type"] == "chart"]
     fresh = [await asyncio.to_thread(slack_charts.deposit, web, source) for source in charts]
     # Why: Slack refuse quelques secondes l'image d'un fichier qu'il vient de recevoir.
