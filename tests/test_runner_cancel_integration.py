@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from tests.conftest import truncate_all_tables
 from web.agents.base import AgentMessage
+from web.agents.cli import CLIBackend
 from web.agents.fake import FakeBackend
 from web.database import store
 from web.db import get_db
@@ -97,18 +98,24 @@ def test_a_resend_after_such_a_stop_is_played_only_once_the_stopped_engine_has_l
 
 
 class LingeringBackend(FakeBackend):
-    """Un moteur qui rend encore une ligne après l'arrêt, puis met du temps à se ranger, comme un CLI qui dépose sa session."""
+    """Un moteur de la forme du CLI : son `send_message` relaie une tentative qui rend encore une ligne après l'arrêt,
+    puis met du temps à se ranger, comme un CLI qui dépose sa session."""
+
+    send_message = CLIBackend.send_message
 
     def __init__(self):
         super().__init__()
         self.seen: list[tuple[str, str]] = []
 
-    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None):
+    async def _run_attempt(self, conversation_id, message, history, session_id, user_email, outcome):
         self.seen.append(("start", message))
         try:
-            async for event in super().send_message(conversation_id, message, history, session_id, user_email):
+            async for event in FakeBackend.send_message(
+                self, conversation_id, message, history, session_id, user_email
+            ):
                 yield event
             yield AgentMessage(type="assistant", content="ligne restée dans le tampon")
+            outcome["exit_code"] = 0
         finally:
             await asyncio.sleep(0.5)
             self.seen.append(("put away", message))

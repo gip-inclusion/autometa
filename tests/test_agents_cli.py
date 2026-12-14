@@ -321,6 +321,21 @@ def test_cancel_terminates_tracked_process(mocker):
     assert "c1" not in backend._processes
 
 
+def test_cancel_leaves_the_process_a_new_turn_started_while_the_old_one_was_exiting(mocker):
+    backend = make_backend()
+    stopped, following = mocker.MagicMock(), mocker.MagicMock()
+
+    async def exits():
+        backend._processes["c1"] = following
+
+    stopped.wait = exits
+    backend._processes["c1"] = stopped
+
+    asyncio.run(backend.cancel("c1"))
+
+    assert backend._processes["c1"] is following
+
+
 def test_is_running_reflects_returncode(mocker):
     backend = make_backend()
     process = mocker.MagicMock()
