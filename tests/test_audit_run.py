@@ -469,14 +469,41 @@ def test_a_night_after_a_run_that_finished_says_nothing_at_the_start(mocker):
     assert models.posted.call_count == 2
 
 
-def test_a_run_another_process_is_working_on_is_left_alone(mocker):
+@pytest.mark.parametrize("silent_minutes", [0, POLICY.auditor_minutes + POLICY.verifier_minutes + 10])
+def test_a_run_another_process_is_working_on_is_left_alone(mocker, silent_minutes):
     start_after()
     make_conversation("aaa")
     Models(mocker)
     with get_db() as session:
         session.add(
-            AuditRun(kind="daily", status="running", after_message_id=0, last_message_id=2, heartbeat_at=utcnow())
+            AuditRun(
+                kind="daily",
+                status="running",
+                after_message_id=0,
+                last_message_id=2,
+                heartbeat_at=utcnow() - timedelta(minutes=silent_minutes),
+            )
         )
+
+    with pytest.raises(RuntimeError, match="still running"):
+        audit_run.nightly(POLICY)
+
+
+def test_a_run_taken_up_again_is_left_alone_by_a_process_started_meanwhile(mocker):
+    start_after()
+    make_conversation("aaa")
+    Models(mocker)
+    with get_db() as session:
+        session.add(
+            AuditRun(
+                kind="daily",
+                status="running",
+                after_message_id=0,
+                last_message_id=2,
+                heartbeat_at=utcnow() - timedelta(days=1),
+            )
+        )
+    mocker.patch("web.audit_run.write_material", side_effect=lambda *args: audit_run.unfinished_run(POLICY))
 
     with pytest.raises(RuntimeError, match="still running"):
         audit_run.nightly(POLICY)

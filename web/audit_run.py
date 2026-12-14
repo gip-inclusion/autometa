@@ -62,8 +62,9 @@ class Policy:
     settle_minutes: int = 10
     # Why: a conversation stuck on a turn must not hold the audit back forever.
     stuck_turn_hours: int = 2
-    # Why: a run that says nothing for this long has died; the next one picks its batches up.
-    silent_run_minutes: int = 60
+    # Why: a run says nothing during an attempt, up to auditor_minutes + verifier_minutes; silent for twice as long,
+    # it has died and the next one picks its batches up.
+    silent_run_minutes: int = 120
     source: str = "database"
 
 
@@ -404,7 +405,7 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
     with get_db() as session:
         stored = session.get(AuditRun, run.id, with_for_update=True)
         # Why: if this night is killed in turn, the next one must find the run still running.
-        stored.status = "running"
+        stored.status, stored.heartbeat_at = "running", utcnow()
         stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
         if stored.stats["resumes"] < policy.nights_per_run:
             session.flush()
