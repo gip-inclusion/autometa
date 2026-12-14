@@ -125,6 +125,34 @@ def test_fork_creates_copy_owned_by_forker(client):
     assert [m.content for m in forked.messages] == ["question"]
 
 
+@pytest.mark.parametrize("body", ['{"question": "soon"}', "[1]", "not json"])
+def test_a_stop_whose_question_cannot_be_read_is_refused_and_stops_nothing(client, body):
+    conv = store.create_conversation(user_id=ALICE)
+    store.start_turn(conv.id, "q0")
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), content=body)
+
+    assert r.status_code == 400
+    assert store.get_conversation(conv.id).needs_response
+
+
+def test_a_stop_naming_the_question_of_a_turn_that_ended_leaves_the_running_one(client):
+    conv = store.create_conversation(user_id=ALICE)
+    ended = store.start_turn(conv.id, "q0")
+    store.close_turn(conv.id, "failed")
+    running = store.start_turn(conv.id, "q1")
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), json={"question": ended.id})
+
+    assert r.json() == {"status": "not_running"}
+    assert store.get_conversation(conv.id).needs_response
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), json={"question": str(running.id)})
+
+    assert r.json()["status"] == "cancelled"
+    assert not store.get_conversation(conv.id).needs_response
+
+
 def test_cancel_idle_conversation_is_noop(client):
     conv = store.create_conversation(user_id=ALICE)
 
