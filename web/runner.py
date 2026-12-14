@@ -452,14 +452,15 @@ class TaskRunner:
             sentry_sdk.set_tag("agent_backend", turn.backend)
             conv_token = set_conversation_id(conversation_id)
 
+            stream = backend.send_message(
+                conversation_id=conversation_id,
+                message=prompt,
+                history=turn.history,
+                session_id=turn.session_id,
+                user_email=user_email,
+            )
             try:
-                async for event in backend.send_message(
-                    conversation_id=conversation_id,
-                    message=prompt,
-                    history=turn.history,
-                    session_id=turn.session_id,
-                    user_email=user_email,
-                ):
+                async for event in stream:
                     # Why: le tour a été repris à cette tâche (Arrêter, tour clos ailleurs) : plus rien ne s'écrit.
                     if running.revoked:
                         break
@@ -611,6 +612,10 @@ class TaskRunner:
                         "agent.status": agent_status,
                     },
                 )
+                # Why: sortir du flux par `break` ou par une exception ne ferme pas le moteur ; c'est sa fermeture
+                # qui arrête son processus et dépose sa session. Elle se fait ici, avant que le tour se dise fini,
+                # pour que le tour suivant de la conversation ne démarre jamais sous ce rangement.
+                await stream.aclose()
 
         return StreamEnd(completed, agent_status, limit_reset, limit_message)
 
