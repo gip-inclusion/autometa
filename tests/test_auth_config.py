@@ -5,6 +5,9 @@ import sys
 
 import pytest
 
+# Why: web.config charge le .env du dépôt ; sans PYTHON_DOTENV_DISABLED, celui du poste comblerait ce qu'un test
+# retire de l'environnement, ou y ajouterait.
+BARE = {"PATH": "/usr/bin:/bin", "PYTHON_DOTENV_DISABLED": "1"}
 APP_SETTINGS = {
     "AUTH_MODE": "app",
     "OAUTH2_PROXY_OIDC_ISSUER_URL": "https://idp.example.org/application/o/autometa/",
@@ -21,7 +24,7 @@ def read_config(expression: str, setup: str = "from web import config", **env: s
         [sys.executable, "-c", f"{setup}; print(({expression}))"],
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin", "DEFAULT_USER": "admin@localhost", "ADMIN_USERS": "a@example.org", **env},
+        env={**BARE, "DEFAULT_USER": "admin@localhost", "ADMIN_USERS": "a@example.org", **env},
         check=False,
     )
 
@@ -82,7 +85,7 @@ def test_the_domains_setting_of_the_proxy_neither_stops_the_start_nor_closes_a_s
 )
 def test_the_default_identity_is_admin_only_on_a_local_machine_without_a_list(env, admin):
     unset = {} if "ADMIN_USERS" in env else {"ADMIN_USERS": None}
-    environment = {"PATH": "/usr/bin:/bin", **env}
+    environment = {**BARE, **env}
     result = subprocess.run(
         [sys.executable, "-c", "from web import config; print('admin@localhost' in config.ADMIN_USERS)"],
         capture_output=True,
@@ -109,7 +112,7 @@ def test_on_a_server_the_session_cookie_is_bound_to_the_host_and_to_https(env, c
         ],
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin", "DATABASE_URL": "", **env},
+        env={**BARE, **env},
         check=False,
     )
 
@@ -148,7 +151,7 @@ def test_a_local_origin_writes_on_the_query_route_by_default_only_on_a_local_mac
         [sys.executable, "-c", QUERY_FROM.format(origin=origin)],
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin", "DEFAULT_USER": "admin@localhost", **env},
+        env={**BARE, "DEFAULT_USER": "admin@localhost", **env},
         check=False,
     )
 
