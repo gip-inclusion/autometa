@@ -39,7 +39,10 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
             )
             .where(
                 AuditFinding.message_id.in_(wanted),
-                AuditFinding.criterion.in_(select(AuditCriterion.code).where(AuditCriterion.about_content)),
+                # Why: a finding on personal data is told on the audit page only, never repeated elsewhere.
+                AuditFinding.criterion.in_(
+                    select(AuditCriterion.code).where(AuditCriterion.about_content, ~AuditCriterion.personal_data)
+                ),
                 AuditFinding.status != "ignored",
             )
             .order_by(AuditFinding.id)

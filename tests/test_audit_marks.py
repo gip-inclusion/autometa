@@ -15,13 +15,19 @@ def make_run(after: int, last: int, audited=True, status="closed", kind="daily")
 
 
 def make_grid() -> None:
-    """Criteria as the grid flags them: A2, G31 and a new Z9 say an answer is wrong, G35 and B6 do not."""
+    """Criteria flagged as the grid does: A2, G31, Z9 and P1 (personal data) say an answer is wrong, G35 and B6 not."""
     with get_db() as session:
         session.add_all(
             AuditCriterion(
-                code=code, family=code[0], definition=code, detection="lecture", status="active", about_content=about
+                code=code,
+                family=code[0],
+                definition=code,
+                detection="lecture",
+                status="active",
+                about_content=about,
+                personal_data=code == "P1",
             )
-            for code, about in {"A2": True, "G31": True, "Z9": True, "G35": False, "B6": False}.items()
+            for code, about in {"A2": True, "G31": True, "Z9": True, "G35": False, "B6": False, "P1": True}.items()
         )
 
 
@@ -102,6 +108,7 @@ def test_a_message_of_a_conversation_its_run_gave_up_is_not_audited():
         ({"criterion": "B6"}, Mark(True)),
         ({"criterion": "G31", "correction": ""}, Mark(True, "invalidated")),
         ({"criterion": "Z9"}, Mark(True, "invalidated", ("98 et non 96.",))),
+        ({"criterion": "P1"}, Mark(True)),
     ],
 )
 def test_a_message_is_invalidated_by_a_checked_finding_on_its_content_and_flagged_by_an_unchecked_one(
