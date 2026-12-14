@@ -249,8 +249,9 @@ class TaskRunner:
             await get_agent(name).cancel(conv_id)
 
     async def notify(self, conv_id: str, event: str = "update"):
-        # Why: un signal perdu ne perd rien — les pages relisent la base à leur sondage de secours. Redis en
-        # panne ne doit donc ni faire échouer un tour ni refuser un message que la base a déjà pris.
+        # Why: un signal perdu ne perd rien — les pages relisent les messages à leur sondage de secours, et l'état
+        # du tour dans la base quand leur flux se rouvre (5 min au plus). Redis en panne ne doit donc ni faire
+        # échouer un tour ni refuser un message que la base a déjà pris.
         try:
             r = await get_redis()
             await r.publish(f"{PREFIX}:conv:{conv_id}", event)
