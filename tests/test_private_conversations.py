@@ -2,9 +2,11 @@
 
 import math
 import re
+import threading
+import time
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from lib import failure_detection, tag_suggestions
 from skills import conversation_history as history
@@ -466,6 +468,57 @@ def test_making_a_conversation_private_forgets_what_tracking_tables_kept_of_it(l
     assert (suggestions(conv_id) == []) is forgotten
     assert failure(other) == (TITLE, "désolé pour les pangolins", OWNER)
     assert len(suggestions(other)) == 1
+
+
+def tag_all_conversations(conv_id: str) -> None:
+    tag_suggestions.run("conversation", apply=False)
+
+
+def done_or_held(thread: threading.Thread) -> None:
+    """Attend que ce fil ait fini, ou qu'il attende un verrou de la base."""
+    held = text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+    while thread.is_alive():
+        with get_engine().connect() as conn:
+            if conn.scalar(held):
+                return
+        time.sleep(0.01)
+
+
+@pytest.mark.usefixtures("tracking")
+@pytest.mark.parametrize(
+    ("module", "insert", "write", "kept"),
+    [
+        (failure_detection, "insert", record_failure, failure),
+        (tag_suggestions, "pg_insert", tag_all_conversations, suggestions),
+    ],
+    ids=["failure", "tag suggestion"],
+)
+def test_a_trace_being_written_while_its_conversation_turns_private_is_forgotten_too(
+    mocker, module, insert, write, kept
+):
+    conv_id = tagged(conversation(access.SHARED), "zibeline")
+    mocker.patch.object(tag_suggestions, "suggest_for", return_value=["zibeline"])
+    read, go, built = threading.Event(), threading.Event(), getattr(module, insert)
+
+    def after_reading_the_level(*args):
+        read.set()
+        go.wait(10)
+        return built(*args)
+
+    mocker.patch.object(module, insert, side_effect=after_reading_the_level)
+    writer = threading.Thread(target=write, args=(conv_id,))
+    turning = threading.Thread(target=sharing.set_access, args=(conv_id, OWNER, access.RESTRICTED))
+    writer.start()
+    read.wait(10)
+    turning.start()
+    # Why: rien ne le retenant, le passage en privé finirait ici, effaçant avant que l'écriture ne soit faite.
+    done_or_held(turning)
+    go.set()
+    writer.join(10)
+    turning.join(10)
+
+    assert store.get_conversation(conv_id).access == access.RESTRICTED
+    assert not kept(conv_id)
 
 
 def test_a_conversation_is_made_private_where_the_tracking_tables_do_not_exist():

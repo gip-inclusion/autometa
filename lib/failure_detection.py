@@ -62,8 +62,10 @@ def record_failure(
 ) -> None:
     with get_engine().begin() as conn:
         # Why: toute personne connectée lit cette table par /api/query ; d'une conversation privée, elle ne garde rien,
-        # pas même qu'une réponse y a échoué.
-        if conn.scalar(select(Conversation.access).where(Conversation.id == conversation_id)) == access.RESTRICTED:
+        # pas même qu'une réponse y a échoué. Le niveau est lu sous verrou partagé jusqu'à l'écriture : un passage en
+        # privé attend qu'elle soit faite, puis l'efface (web.sharing.forget_elsewhere).
+        level = select(Conversation.access).where(Conversation.id == conversation_id).with_for_update(read=True)
+        if conn.scalar(level) == access.RESTRICTED:
             return
         conn.execute(
             insert(conversation_failures).values(
