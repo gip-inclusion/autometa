@@ -188,11 +188,14 @@ class TaskRunner:
         """Arrête le tour en cours, ou seulement celui de `question_id` ; faux si ce tour-là n'est plus en cours."""
         last = await asyncio.to_thread(store.last_user_message_id, conv_id)
         # Why: la tâche qui joue ici ce tour cesse d'écrire avant que « Interrompu » soit posé, pas après. Elle ne
-        # peut être que le tour visé, ou un tour déjà clos ailleurs, qui n'a plus rien à écrire non plus.
+        # peut être que le tour visé, ou un tour déjà clos ailleurs, qui n'a plus rien à écrire non plus. Une tâche
+        # déjà reprise ne compte pas : cet Arrêter-ci n'arrête rien.
         local = [
             running
             for running in self._running.values()
-            if running.turn.conversation_id == conv_id and question_id in (None, running.turn.question_id)
+            if running.turn.conversation_id == conv_id
+            and question_id in (None, running.turn.question_id)
+            and not running.revoked
         ]
         for running in local:
             running.revoked = True

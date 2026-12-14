@@ -342,3 +342,37 @@ def test_a_turn_stopped_while_it_prepares_ends_interrupted_whoever_closes_it(moc
     asyncio.run(scenario())
 
     assert ends(conv_id) == (["stopped"], "*Interrompu.*")
+
+
+def test_a_stale_stop_naming_a_turn_already_stopped_is_told_nothing_runs(mocker):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.session_sync")
+    backend = FakeBackend()
+    mocker.patch("web.runner.get_agent", return_value=backend)
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "[hang] q0")
+    playing, other = TaskRunner(), TaskRunner()
+
+    async def scenario():
+        await playing.submit(conv_id, question.id, question.content)
+        consumer = asyncio.create_task(playing._consumer_loop())
+        async with asyncio.timeout(10):
+            while not backend.is_running(conv_id):
+                await asyncio.sleep(0.02)
+        mocker.patch.object(backend, "cancel", side_effect=lambda conv: asyncio.sleep(0))
+        await other.cancel(conv_id, question.id)
+        for running in playing._running.values():
+            running.revoked = True
+        resent = store.start_turn(conv_id, "q1")
+        await other.submit(conv_id, resent.id, resent.content)
+        stale = await playing.cancel(conv_id, question.id)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+        return stale
+
+    assert asyncio.run(scenario()) is False
+    with get_db() as session:
+        statuses = session.scalars(select(Turn.status).where(Turn.conversation_id == conv_id).order_by(Turn.id)).all()
+    assert statuses == ["done", "pending"]
