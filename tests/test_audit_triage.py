@@ -96,8 +96,8 @@ def test_only_an_admin_on_the_page_itself_decides(post, url, body):
 
 
 @pytest.mark.parametrize("status", ["watched", "resolved", "ignored", "to_triage"])
-def test_an_issue_decides_for_all_its_findings(post, status):
-    first, second = make_issue("S1", status="watched", findings=2)
+def test_an_issue_decides_for_all_its_findings_even_with_a_ticket(post, status):
+    first, second = make_issue("S1", status="watched", findings=2, ticket="page-s1")
     (other,) = make_issue("S2", status="watched")
 
     assert post("/api/audit/issues/S1/status", {"status": status}).json() == {"code": "S1", "status": status}
