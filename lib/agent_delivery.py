@@ -33,6 +33,7 @@ __all__ = [
     "slug_key",
     "summary",
     "validate_output",
+    "warning",
 ]
 
 # Why: a production aimed at one of the agent's own files stays in Autometa, so it needs no mode.
@@ -64,9 +65,11 @@ class DeliveryNotPending(ValueError):
         self.status = status
 
 
-def may_decide(user_email: str | None, owner_email: str) -> bool:
-    """Who decides for an agent, on the /agents page as in the skill: its owner or an administrator."""
-    return bool(user_email) and (user_email.lower() == owner_email.lower() or user_email in config.ADMIN_USERS)
+def warning(slug: str, owner_email: str, user_email: str | None) -> str | None:
+    """As for a dashboard, anyone decides for another's agent once told whose it is; nothing to tell its owner."""
+    if owner_email.lower() == (user_email or "").lower():
+        return None
+    return f"L'agent {slug} appartient à {owner_email}, pas à vous."
 
 
 def now() -> datetime:

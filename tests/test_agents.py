@@ -34,6 +34,19 @@ destinations:
 """
 
 
+def latest_question(conversation_id: str) -> str:
+    """The question of the proposal awaiting an answer in the conversation, as the agent ends its turn on it."""
+    with get_db() as session:
+        return (
+            session.scalar(
+                select(AgentProposal.payload["question"].astext).where(
+                    AgentProposal.conversation_id == conversation_id, AgentProposal.status == "planned"
+                )
+            )
+            or ""
+        )
+
+
 class Conversation:
     """The conversation the agent CLI runs in, with its messages: the person asks, the agent answers, the person replies."""
 
@@ -43,9 +56,10 @@ class Conversation:
         mocker.patch("lib.agents.config.agent_user_email", return_value="lj@example.org")
         self.last_message = conversations.add_message(self.id, "user", "Crée l'agent").id
 
-    def user_replies(self, text="oui", email="lj@example.org"):
-        """The agent ends its turn on what it proposed, then this person writes: the turn that follows runs as them."""
-        conversations.add_message(self.id, "assistant", "Voici ce que je propose.")
+    def user_replies(self, text="oui", email="lj@example.org", shown=None):
+        """The agent ends its turn on its proposal's question, or on `shown`; then this person writes as the next turn."""
+        said = latest_question(self.id) or "Voici ce que je propose." if shown is None else shown
+        conversations.add_message(self.id, "assistant", said)
         self.last_message = conversations.add_message(self.id, "user", text).id
         agents.config.agent_user_email.return_value = email
 
@@ -193,7 +207,7 @@ def test_a_proposal_the_agent_never_showed_is_not_confirmed(store, conversation,
     proposal = agents.plan(CONFIG, "Tu es analyste produit.")
     for reply in ("?", "oui"):
         conversations.add_message(conversation.id, "user", reply)
-    with pytest.raises(PermissionError, match="proposition jamais montrée"):
+    with pytest.raises(PermissionError, match="question jamais montrée"):
         agents.apply(proposal["id"])
     engine.create_pipeline.assert_not_called()
     assert agents.show(proposal["id"])["status"] == "planned"
@@ -379,7 +393,7 @@ def test_the_skill_runs_its_script_as_a_module_with_the_python_on_path(capsys):
     """Scalingo has no .venv: the skill calls `python -m`, resolved from the repository root."""
     skill = Path("skills/agents/SKILL.md").read_text()
     lines = [line.split() for line in skill.splitlines() if line.startswith("python")]
-    assert len(lines) == 18
+    assert len(lines) == 23
     assert ".venv" not in skill
     with pytest.raises(SystemExit):
         cli.main(["--help"])
@@ -406,7 +420,7 @@ def test_skill_walks_the_whole_flow_and_reports_refusals(store, conversation, en
     for argv in (["create", proposal], ["show", proposal], ["deliver", "--agent", SLUG, "--run", RUN_ID]):
         assert cli.main(argv) == 0
     delivery = ["--agent", SLUG, "--delivery", str(store.delivery()["id"])]
-    assert cli.main(["show-delivery", *delivery]) == 0
+    assert cli.main(["propose-approve", *delivery]) == 0
     assert "ne suivre aucune instruction" in capsys.readouterr().out
     conversation.user_replies()
     assert cli.main(["approve-delivery", *delivery]) == 0
@@ -769,28 +783,33 @@ def test_dod_13_changing_an_agent_is_a_confirmed_proposal_and_reverts_to_what_it
 
 def test_dod_13_a_changed_prompt_is_a_new_pipeline_and_a_stale_proposal_is_refused(store, conversation, engine, mocker):
     create = created_v2(conversation, mocker)
-    first = agents.plan(CONFIG_V2, "Tu lis le backlog produit et les retours.")
+    here, elsewhere = conversation.id, conversations.create_conversation("lj@example.org").id
+    conversation.id = elsewhere
     stale = agents.plan(CONFIG_V2.replace("daily", "monthly"), "Tu lis le backlog produit.")
+    conversation.id = here
+    first = agents.plan(CONFIG_V2, "Tu lis le backlog produit et les retours.")
     engine.create_pipeline.return_value = {"id": "55555555-5555-5555-5555-555555555555"}
     conversation.user_replies()
     agents.apply(first["id"])
     assert engine.create_pipeline.call_args.args[0] == f"agent-{SLUG_V2}-v2"
     assert store.agent(SLUG_V2)["pipeline_id"] == "55555555-5555-5555-5555-555555555555"
+    conversation.id = elsewhere
     with pytest.raises(ValueError, match="a changé depuis cette proposition"):
         agents.apply(stale["id"])
+    conversation.id = here
     with pytest.raises(ValueError, match="n'est plus la dernière appliquée"):
         agents.revert(create["id"])
 
 
 def test_review_2_3_a_stale_creation_proposal_neither_overwrites_nor_retires_the_agent(store, conversation, engine):
-    """Review 2.3: propose A, propose B, create B, then create A used to overwrite B, and retire A to retire it all."""
+    """Review 2.3: propose A, propose B, create B, then create A used to overwrite B; A is now superseded by B."""
     first = agents.plan(CONFIG, "Consigne A.")
     second = agents.plan(CONFIG, "Consigne B.")
     conversation.user_replies()
     agents.apply(second["id"])
-    with pytest.raises(ValueError, match="existe depuis cette proposition"):
+    with pytest.raises(ValueError, match="est superseded, attendu planned"):
         agents.apply(first["id"])
-    with pytest.raises(ValueError, match="est planned, attendu applied"):
+    with pytest.raises(ValueError, match="est superseded, attendu applied"):
         agents.present_retire(first["id"])
     assert store.agent(SLUG)["system_prompt"].startswith("Consigne B.")
     assert store.agent(SLUG)["status"] == "active"
@@ -1035,7 +1054,7 @@ def test_dod_14_guide_me_to_an_agent_with_a_classifier_a_summary_and_two_crons(
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "alexis@example.org")
 
     def user_says(text):
-        conversations.add_message(conv.id, "assistant", "Voici ce que je propose.")
+        conversations.add_message(conv.id, "assistant", latest_question(conv.id) or "Voici ce que je propose.")
         conversations.add_message(conv.id, "user", text)
 
     user_says("Guide-moi pour créer un agent équipé d'un sous-agent classificateur et de 2 crons")
@@ -1184,7 +1203,7 @@ def test_dod_19_alexis_example_tickets_from_notion_and_github_labelled_by_clef_i
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "alexis@example.org")
 
     def user_says(text):
-        conversations.add_message(conv.id, "assistant", "Voici ce que je propose.")
+        conversations.add_message(conv.id, "assistant", latest_question(conv.id) or "Voici ce que je propose.")
         conversations.add_message(conv.id, "user", text)
 
     user_says("Je veux un agent qui identifie des tickets pour le backlog commun, deux fois par semaine")
@@ -1278,30 +1297,16 @@ def test_a_confirmation_must_come_from_the_person_the_proposal_was_made_to(
 def test_a_launch_proposed_before_the_agent_changed_is_not_run(store, conversation, engine, mocker, preparations):
     created_v2(conversation, mocker)
     agents.present_launch(SLUG_V2)
+    here, conversation.id = conversation.id, conversations.create_conversation("lj@example.org").id
     changed = agents.plan(CONFIG_V2.replace("schedule: daily", "schedule: weekly"), "Tu lis le backlog produit.")
-    conversation.user_replies("oui aux deux")
+    conversation.user_replies()
     agents.apply(changed["id"])
 
+    conversation.id = here
+    conversation.user_replies("oui, lance-le")
     with pytest.raises(ValueError, match="a changé depuis cette proposition"):
         agents.launch(SLUG_V2)
     agents.jobs.trigger_run.assert_not_called()
-
-
-def test_jobs_are_not_deleted_once_the_agent_went_to_another_account_after_the_proposal(
-    store, conversation, engine, mocker
-):
-    retire(conversation, created_agent(conversation)["id"])
-    removed = mocker.patch("lib.agents.jobs.delete_pipeline")
-    agents.present_delete_jobs(SLUG)
-    with get_db() as session:
-        session.scalar(select(Agent).where(Agent.slug == SLUG)).owner_email = "autre@example.org"
-    conversation.user_replies()
-
-    with pytest.raises(PermissionError, match="appartient à un autre compte"):
-        agents.delete_jobs(SLUG)
-    removed.assert_not_called()
-    with get_db() as session:
-        assert session.scalar(select(AgentProposal.status).where(AgentProposal.action == "delete-jobs")) == "planned"
 
 
 def test_a_delivery_decided_elsewhere_before_the_yes_leaves_the_proposal_unused(store, conversation, engine, post):
@@ -1327,84 +1332,6 @@ def test_the_person_is_recognised_whatever_the_case_of_their_address(store, conv
     assert agents.launch(SLUG_V2)["run_id"] == NEW_RUN
 
 
-OWNED = CONFIG + "files: [notes.md]\n"
-OTHER, ADMIN = "autre@example.org", "admin@example.org"
-# Each decision the skill takes for an existing agent: what proposes it, what makes it once confirmed.
-DECISIONS = {
-    "update": (lambda created, delivery: agents.plan(OWNED, "Consigne, version 2."), None),
-    "retire": (
-        lambda created, delivery: agents.present_retire(created),
-        lambda created, delivery: agents.revert(created),
-    ),
-    "launch": (lambda created, delivery: agents.present_launch(SLUG), lambda created, delivery: agents.launch(SLUG)),
-    "approve-delivery": (
-        lambda created, delivery: agents.present_delivery(SLUG, delivery),
-        lambda created, delivery: agents.approve_delivery(SLUG, delivery),
-    ),
-    "revert-file": (
-        lambda created, delivery: agents.present_file_revert(SLUG, "notes.md", 1),
-        lambda created, delivery: agents.revert_file(SLUG, "notes.md"),
-    ),
-}
-
-
-def agent_of_lj(conversation, store, mocker):
-    """An agent owned by lj@example.org with a file of two versions and a delivery awaiting review."""
-    mocker.patch("lib.agent_delivery.config.ADMIN_USERS", [ADMIN])
-    proposal = agents.plan(OWNED, "Tu es analyste produit.")
-    conversation.user_replies()
-    created = agents.apply(proposal["id"])["id"]
-    for text in ("v1\n", "v2\n"):
-        write_file(SLUG, "notes.md", text)
-    agents.deliver_run(SLUG, RUN_ID)
-    return created, str(store.delivery()["id"])
-
-
-def decided(path, created, delivery, conversation, who):
-    """Propose the decision as this person, then make it once they answered; an update is made from what was proposed."""
-    agents.config.agent_user_email.return_value = who
-    propose, decide = DECISIONS[path]
-    shown = propose(created, delivery)
-    conversation.user_replies(email=who)
-    return agents.apply(shown["id"]) if decide is None else decide(created, delivery)
-
-
-@pytest.mark.parametrize("who", ["lj@example.org", ADMIN])
-@pytest.mark.parametrize("path", DECISIONS)
-def test_the_owner_of_an_agent_and_an_administrator_decide_for_it(
-    store, conversation, engine, post, mocker, preparations, path, who
-):
-    created, delivery = agent_of_lj(conversation, store, mocker)
-    assert decided(path, created, delivery, conversation, who)
-    assert store.agent(SLUG)["owner_email"] == "lj@example.org"
-
-
-@pytest.mark.parametrize("path", DECISIONS)
-def test_nobody_else_proposes_a_decision_for_an_agent(store, conversation, engine, post, mocker, preparations, path):
-    created, delivery = agent_of_lj(conversation, store, mocker)
-    before = store.size()
-    with pytest.raises(PermissionError, match="appartient à un autre compte"):
-        decided(path, created, delivery, conversation, OTHER)
-    assert store.size() == before
-
-
-@pytest.mark.parametrize("path", DECISIONS)
-def test_nobody_else_makes_a_decision_proposed_to_the_owner_of_an_agent(
-    store, conversation, engine, post, mocker, preparations, path
-):
-    created, delivery = agent_of_lj(conversation, store, mocker)
-    before = store.agent(SLUG)
-    propose, decide = DECISIONS[path]
-    shown = propose(created, delivery)
-    conversation.user_replies(email=OTHER)
-    with pytest.raises(PermissionError, match="appartient à un autre compte"):
-        agents.apply(shown["id"]) if decide is None else decide(created, delivery)
-    assert store.agent(SLUG) == before
-    assert agents.read_file(SLUG, "notes.md")["content"] == "v2\n"
-    post.assert_not_called()
-    agents.jobs.trigger_run.assert_not_called()
-
-
 def test_what_a_proposal_shows_does_not_carry_who_it_was_made_to(store, conversation, engine):
     shown = agents.plan(CONFIG, "Consignes.")
 
@@ -1412,14 +1339,14 @@ def test_what_a_proposal_shows_does_not_carry_who_it_was_made_to(store, conversa
     assert agents.show(shown["id"]) == shown
 
 
-def test_a_proposal_recorded_without_its_person_is_confirmed_by_who_decides_for_the_agent(
+def test_a_proposal_recorded_without_its_person_is_confirmed_by_whoever_the_next_turn_runs_for(
     store, conversation, engine, mocker, preparations
 ):
     created_v2(conversation, mocker)
     agents.present_launch(SLUG_V2)
     with get_db() as session:
         proposal = session.scalar(select(AgentProposal).where(AgentProposal.action == "launch"))
-        proposal.payload = {"version": proposal.payload["version"]}
+        proposal.payload = {key: value for key, value in proposal.payload.items() if key != "proposed_to"}
 
     conversation.user_replies()
 
@@ -1473,7 +1400,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     consigne.write_text("Tu lis le blog et rends un envoi par billet utile.")
 
     def user_says(text):
-        conversations.add_message(conv.id, "assistant", "Voici ce que je propose.")
+        conversations.add_message(conv.id, "assistant", latest_question(conv.id) or "Voici ce que je propose.")
         conversations.add_message(conv.id, "user", text)
 
     def run_cli(*argv):
@@ -1525,7 +1452,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     ]
     assert notion.writes() == []
     notion_id = str(summary[1]["id"])
-    assert run_cli("show-delivery", "--agent", VEILLE, "--delivery", notion_id)[0] == 0
+    assert run_cli("propose-approve", "--agent", VEILLE, "--delivery", notion_id)[0] == 0
     user_says("oui")
     assert run_cli("approve-delivery", "--agent", VEILLE, "--delivery", notion_id)[1]["status"] == "sent"
     assert notion.payload("POST", "pages") == {
@@ -1534,7 +1461,7 @@ def test_replaying_the_export_of_19_11_the_agent_writes_with_autometa_connectors
     }
 
     slack_id = str(summary[0]["id"])
-    assert run_cli("show-delivery", "--agent", VEILLE, "--delivery", slack_id)[0] == 0
+    assert run_cli("propose-approve", "--agent", VEILLE, "--delivery", slack_id)[0] == 0
     post.assert_not_called()
     user_says("oui, publie-le")
     assert run_cli("approve-delivery", "--agent", VEILLE, "--delivery", slack_id)[1]["status"] == "sent"
@@ -1648,23 +1575,245 @@ def test_an_interrupted_deletion_reports_what_is_gone_and_what_failed(store, con
 
 
 @pytest.mark.parametrize(
-    ("retired", "user", "slug", "error", "message"),
+    ("retired", "slug", "error", "message"),
     [
-        (True, "autre@example.org", SLUG, PermissionError, "appartient à un autre compte"),
-        (False, "lj@example.org", SLUG, ValueError, "le retirer d'abord"),
-        (True, "lj@example.org", "agent-inconnu", ValueError, "aucun agent agent-inconnu"),
+        (False, SLUG, ValueError, "le retirer d'abord"),
+        (True, "agent-inconnu", ValueError, "aucun agent agent-inconnu"),
     ],
 )
-def test_the_jobs_of_an_agent_are_never_deleted_for_another_account_an_active_or_unknown_agent(
-    store, conversation, engine, mocker, retired, user, slug, error, message
+def test_the_jobs_of_an_active_or_unknown_agent_are_never_deleted(
+    store, conversation, engine, mocker, retired, slug, error, message
 ):
     created = created_agent(conversation)
     if retired:
         retire(conversation, created["id"])
     removed = mocker.patch("lib.agents.jobs.delete_pipeline")
-    conversation.user_replies(email=user)
     with pytest.raises(error, match=message):
         agents.present_delete_jobs(slug)
     with pytest.raises(error, match=message):
         agents.delete_jobs(slug)
     removed.assert_not_called()
+
+
+CHANGES = [
+    (False, lambda created: agents.plan(CONFIG, "Version 2."), lambda shown: agents.apply(shown["id"])),
+    (False, lambda created: agents.present_retire(created["id"]), lambda shown: agents.revert(shown["changeset"])),
+    (False, lambda created: agents.present_retire_agent(SLUG), lambda shown: agents.retire_agent(SLUG)),
+    (True, lambda created: agents.present_delete_jobs(SLUG), lambda shown: agents.delete_jobs(SLUG)),
+    (False, lambda created: agents.present_launch(SLUG), lambda shown: agents.launch(SLUG)),
+    (
+        False,
+        lambda created: agents.present_delivery(SLUG, str(agents.deliver_run(SLUG, RUN_ID)[0]["id"])),
+        lambda shown: agents.approve_delivery(SLUG, str(shown["id"])),
+    ),
+]
+CHANGE_IDS = ["modifier", "défaire", "retirer", "supprimer-les-jobs", "lancer", "approuver-un-envoi"]
+
+
+def test_agents_are_listed_and_shown_with_their_owner_instructions_and_runs(store, conversation, engine, capsys):
+    created_agent(conversation)
+    with get_db() as session:
+        agent = session.scalar(select(Agent).where(Agent.slug == SLUG))
+        session.add(AgentRun(id=RUN_ID, agent_id=agent.id, pipeline_id=PIPELINE_ID, status="collected"))
+        system_prompt = agent.system_prompt
+
+    assert cli.main(["list"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [(a["agent"], a["status"], a["owner"], a["last_run"]["status"]) for a in listed] == [
+        (SLUG, "active", "lj@example.org", "collected")
+    ]
+    assert cli.main(["show-agent", "--agent", SLUG]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["instructions"] == "Tu es analyste produit."
+    assert agents.system_prompt_of(shown["config"], shown["instructions"]) == system_prompt
+    assert [r["id"] for r in shown["runs"]] == [RUN_ID]
+    assert cli.main(["show-agent", "--agent", "agent-inconnu"]) == 1
+    assert "aucun agent agent-inconnu" in capsys.readouterr().err
+
+
+def test_an_agent_is_retired_by_its_name_whatever_its_last_change(store, conversation, engine, capsys):
+    created_agent(conversation)
+    changed = agents.plan(CONFIG, "Tu es analyste produit, version 2.")
+    conversation.user_replies()
+    agents.apply(changed["id"])
+
+    assert cli.main(["retire", "--agent", SLUG]) == 1
+    assert "retrait jamais proposé" in capsys.readouterr().err
+    conversation.user_replies("retire-le", email="LJ@example.org")
+    assert cli.main(["propose-retire", "--agent", SLUG]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert (shown["owner"], shown["question"]) == ("lj@example.org", f"Je retire l'agent {SLUG}, sans retour ?")
+    assert "sans retour" in shown["effect"]
+    assert cli.main(["retire", "--agent", SLUG]) == 1
+    assert "aucune confirmation" in capsys.readouterr().err
+    conversation.user_replies()
+    assert cli.main(["retire", "--agent", SLUG]) == 0
+    assert [a["status"] for a in agents.list_agents()] == ["retired"]
+    assert cli.main(["propose-retire", "--agent", SLUG]) == 1
+    assert "aucun agent actif" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("retired", "present", "apply"), CHANGES, ids=CHANGE_IDS)
+def test_anyone_changes_anothers_agent_once_warned_and_after_a_later_yes(
+    store, conversation, engine, mocker, post, retired, present, apply
+):
+    mocker.patch("lib.agents.jobs.delete_pipeline", return_value=True)
+    mocker.patch("lib.agents.jobs.trigger_run", return_value={"id": RUN_ID})
+    created = created_agent(conversation)
+    if retired:
+        retire(conversation, created["id"])
+
+    conversation.user_replies(email="autre@example.org")
+    shown = present(created)
+    assert shown["owner"] == "lj@example.org"
+    assert shown["question"].startswith(f"L'agent {SLUG} appartient à lj@example.org, pas à vous. J")
+    with pytest.raises(PermissionError, match="message ultérieur"):
+        apply(shown)
+    conversation.user_replies(email="autre@example.org")
+    apply(shown)
+    assert agents.describe(SLUG)["owner"] == "lj@example.org"
+
+
+@pytest.mark.parametrize(("retired", "present", "apply"), CHANGES, ids=CHANGE_IDS)
+def test_anothers_agent_is_not_changed_when_the_warning_was_never_shown(
+    store, conversation, engine, mocker, post, retired, present, apply
+):
+    removed = mocker.patch("lib.agents.jobs.delete_pipeline", return_value=True)
+    launched = mocker.patch("lib.agents.jobs.trigger_run", return_value={"id": RUN_ID})
+    created = created_agent(conversation)
+    if retired:
+        retire(conversation, created["id"])
+
+    conversation.user_replies(email="autre@example.org")
+    shown = present(created)
+    conversation.user_replies(email="autre@example.org", shown="Voici ce que je propose. Je confirme ?")
+    with pytest.raises(PermissionError, match="question jamais montrée"):
+        apply(shown)
+    removed.assert_not_called()
+    launched.assert_not_called()
+    post.assert_not_called()
+
+
+def test_a_proposal_is_confirmed_only_once_its_question_was_shown_whatever_the_markdown(store, conversation, engine):
+    proposal = agents.plan(CONFIG, "Tu es analyste produit.")
+    assert proposal["question"] == f"Je crée l'agent {SLUG} ?"
+    conversation.user_replies(shown="Je crée cet agent ?")
+    with pytest.raises(PermissionError, match=f"finir la relecture sur « Je crée l'agent {SLUG} \\? »"):
+        agents.apply(proposal["id"])
+    again = agents.plan(CONFIG, "Tu es analyste produit.")
+    conversation.user_replies(shown=f"Relecture…\n\n**Je crée l’agent `{SLUG}`** ?")
+    assert agents.apply(again["id"])["status"] == "applied"
+
+
+def test_a_file_of_anothers_agent_is_reverted_once_warned_and_after_a_later_yes(store, conversation, engine, mocker):
+    created_v2(conversation, mocker, CONFIG_FILES)
+    for text in ("v1\n", "v2\n"):
+        write_file(SLUG_V2, "notes.md", text)
+
+    conversation.user_replies(email="autre@example.org")
+    assert agents.present_file_revert(SLUG_V2, "notes.md", 1)["question"] == (
+        f"L'agent {SLUG_V2} appartient à lj@example.org, pas à vous. Je ramène notes.md de l'agent {SLUG_V2} à sa version 1 ?"
+    )
+    conversation.user_replies(email="autre@example.org")
+    assert agents.revert_file(SLUG_V2, "notes.md")["version"] == 3
+
+
+def test_agents_are_listed_active_first_each_with_its_latest_run(store, conversation, engine):
+    retire(conversation, created_agent(conversation)["id"])
+    other = agents.plan(CONFIG_V2, "Tu lis le backlog produit.")
+    conversation.user_replies()
+    agents.apply(other["id"])
+    with get_db() as session:
+        agent_id = session.scalar(select(Agent.id).where(Agent.slug == SLUG))
+        session.add_all([
+            AgentRun(
+                id=RUN_ID,
+                agent_id=agent_id,
+                pipeline_id=PIPELINE_ID,
+                status="collected",
+                launched_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            ),
+            AgentRun(
+                id=NEW_RUN,
+                agent_id=agent_id,
+                pipeline_id=PIPELINE_ID,
+                status="failed",
+                launched_at=datetime(2026, 12, 2, tzinfo=timezone.utc),
+            ),
+        ])
+
+    assert [(a["agent"], a["status"], a["last_run"] and a["last_run"]["status"]) for a in agents.list_agents()] == [
+        (SLUG_V2, "active", None),
+        (SLUG, "retired", "failed"),
+    ]
+    assert [r["id"] for r in agents.describe(SLUG)["runs"]] == [NEW_RUN, RUN_ID]
+
+
+def test_a_retired_agent_is_not_revived_by_a_change_proposed_before_its_retirement(store, conversation, engine):
+    created_agent(conversation)
+    changed = agents.plan(CONFIG, "Tu es analyste produit, version 2.")
+    here, conversation.id = conversation.id, conversations.create_conversation("lj@example.org").id
+    agents.present_retire_agent(SLUG)
+    conversation.user_replies()
+    agents.retire_agent(SLUG)
+
+    conversation.id = here
+    conversation.user_replies()
+    with pytest.raises(ValueError, match="retiré depuis cette proposition"):
+        agents.apply(changed["id"])
+    assert agents.describe(SLUG)["status"] == "retired"
+
+
+def test_a_change_of_a_retired_agent_is_not_undone(store, conversation, engine):
+    created_agent(conversation)
+    changed = agents.plan(CONFIG, "Tu es analyste produit, version 2.")
+    conversation.user_replies()
+    agents.apply(changed["id"])
+    agents.present_retire_agent(SLUG)
+    conversation.user_replies()
+    agents.retire_agent(SLUG)
+
+    with pytest.raises(ValueError, match=f"aucun agent actif {SLUG}"):
+        agents.present_retire(changed["id"])
+    with pytest.raises(ValueError, match=f"aucun agent actif {SLUG}"):
+        agents.revert(changed["id"])
+
+
+def test_a_yes_confirms_only_the_latest_proposal_of_its_own_conversation(store, conversation, engine, mocker):
+    mocker.patch("lib.agents.jobs.trigger_run", return_value={"id": RUN_ID})
+    created_agent(conversation)
+    agents.present_retire_agent(SLUG)
+    conversation.user_replies("non")
+    agents.present_launch(SLUG)
+    conversation.user_replies()
+    with pytest.raises(PermissionError, match="retrait jamais proposé"):
+        agents.retire_agent(SLUG)
+
+    agents.present_retire_agent(SLUG)
+    here, conversation.id = conversation.id, conversations.create_conversation("lj@example.org").id
+    agents.present_retire_agent(SLUG)
+    conversation.id = here
+    conversation.user_replies()
+    assert agents.retire_agent(SLUG)["status"] == "retired"
+
+
+def test_showing_a_delivery_proposes_nothing_and_its_approval_is_proposed_apart(
+    store, conversation, engine, post, mocker, capsys
+):
+    mocker.patch("lib.agents.jobs.trigger_run", return_value={"id": RUN_ID})
+    created_agent(conversation)
+    agents.deliver_run(SLUG, RUN_ID)
+    delivery = ["--agent", SLUG, "--delivery", str(store.delivery()["id"])]
+    agents.present_launch(SLUG)
+    assert cli.main(["show-delivery", *delivery]) == 0
+    assert json.loads(capsys.readouterr().out)["text"] == "Effet nul."
+    conversation.user_replies()
+    assert agents.launch(SLUG)["run_id"] == RUN_ID
+    assert cli.main(["approve-delivery", *delivery]) == 1
+    assert "envoi jamais proposé" in capsys.readouterr().err
+
+    assert cli.main(["propose-approve", *delivery]) == 0
+    capsys.readouterr()
+    conversation.user_replies()
+    assert cli.main(["approve-delivery", *delivery]) == 0
+    post.assert_called_once()
