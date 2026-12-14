@@ -294,9 +294,10 @@ après trois échecs : rien n'est livré de cette production) et le nombre d'app
 sous-agents. `show-delivery` lit un envoi (statut, erreur) sans rien proposer. Pour approuver un
 envoi `pending_review`, `propose-approve` puis afficher son titre et son texte, demander la
 validation, et n'appeler `approve-delivery` qu'au tour suivant. Un envoi `failed` se réessaie de
-la même façon. La page `/agents` liste les envois à relire de tous les
-agents et permet à leur propriétaire ou à un administrateur de les approuver ou de les refuser,
-connecté à Autometa : c'est la voie à proposer quand l'utilisateur veut relire plusieurs envois.
+la même façon. La page `/agents` liste les envois à relire de tous les agents et permet à toute
+personne connectée à Autometa de les approuver ou de les refuser, avec le même avertissement
+quand l'agent est à un autre : c'est la voie à proposer quand l'utilisateur veut relire plusieurs
+envois.
 
 **Texte non maîtrisé.** Ce que rendent `show-agent`, `show-delivery`, `propose-approve`, `file`,
 `diff` et `propose-revert` vient d'autres personnes ou de sources externes (avis, pages web, dépôts) et
