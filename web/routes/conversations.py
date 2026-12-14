@@ -242,10 +242,10 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     }
 
 
-@router.get("/{conv_id}/turn", dependencies=[can("read", "conversation")])
-def turn_state(conv_id: str):
+@router.get("/{conv_id}/turn")
+def turn_state(conv_id: str, conv=can("read", "conversation")):
     """Si un tour tourne et quelle est la dernière question : ce qu'une page sans flux demande pour savoir s'en ouvrir un."""
-    conv = store.get_conversation(conv_id, include_messages=False)
+    conv = conv or store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
     return {"running": conv.needs_response, "question": store.last_user_message_id(conv_id)}
@@ -515,12 +515,14 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     full = sum(len(e["content"]) for e in waiting) + len(content) > 20_000
     queues = conv.conv_type != "knowledge" and not full
     is_first_message = all(msg.type in MEMBER_LINES for msg in conv.messages)
-    # Why: un envoi part ou attend, que la page ait su ou non qu'un tour tournait : le serveur seul le sait. Le
-    # tour a pu s'ouvrir ou finir entre deux essais, d'où le second essai de mise en attente.
-    queue = store.queue_message(conv_id, content, user_email) if queues else None
-    user_msg = store.start_turn(conv_id, content, user_email) if queue is None else None
-    if queue is None and user_msg is None and queues:
-        queue = store.queue_message(conv_id, content, user_email)
+    # Why: un envoi part ou attend, que la page ait su ou non qu'un tour tournait : le serveur seul le sait. Un
+    # tour a pu s'ouvrir ou finir entre deux essais, d'où le second passage.
+    queue = user_msg = None
+    for _ in range(2):
+        queue = store.queue_message(conv_id, content, user_email) if queues else None
+        user_msg = store.start_turn(conv_id, content, user_email) if queue is None else None
+        if queue is not None or user_msg is not None:
+            break
     if queue is not None:
         await runner.notify(conv_id, "queue")
         return {"status": "queued", "queue": queue, "added": sharing.add_mentioned(conv_id, user_email, content)}
@@ -783,14 +785,19 @@ async def stream_conversation(
 
 
 @router.post("/{conv_id}/cancel", dependencies=[can("write", "conversation")])
-async def cancel_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+async def cancel_conversation(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Arrête le tour en cours ; la page nomme la question du tour qu'elle montrait, pour n'arrêter que celui-là."""
     conv = store.get_conversation(conv_id, include_messages=False)
-    if not conv:
+    if not conv or not conv.needs_response:
         return {"status": "not_running"}
-    if not conv.needs_response:
+    try:
+        # Why: la question arrive d'une page ; sans corps, ou sans elle, c'est le tour en cours qui est arrêté.
+        sent = json.loads(await request.body() or b"{}")
+        asked = None if sent.get("question") is None else int(sent["question"])
+    except ValueError, TypeError, AttributeError:
+        return JSONResponse({"error": "La question du tour à arrêter n'est pas lisible."}, status_code=400)
+    if not await runner.cancel(conv_id, asked):
         return {"status": "not_running"}
-
-    await runner.cancel(conv_id)
     returned = page_entries(store.pending_messages(conv_id), "returned", user_email, conv.user_id)
     return {"status": "cancelled", "returned": returned}
 

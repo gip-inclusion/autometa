@@ -530,7 +530,18 @@ def test_cancel_closes_the_turn_as_stopped_with_its_note(runner, mocker):
 
     assert asyncio.run(runner.cancel("c1")) is True
 
-    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*")
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=None)
+
+
+def test_cancel_naming_a_turn_that_is_no_longer_open_stops_nothing_and_signals_no_end(runner, fake_redis, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.return_value = None
+
+    async def _run():
+        return await runner.cancel("c1", 5), await fake_redis.get("autometa:done:c1")
+
+    assert asyncio.run(_run()) == (False, None)
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=5)
 
 
 def test_cancel_closes_the_turn_before_the_engines_have_stopped(runner, mocker):
@@ -587,7 +598,9 @@ def test_cancel_closes_the_question_that_was_running(runner, fake_redis, mocker)
     mock_store = patch_store(mocker)
     latest = {"question": 5}
     mock_store.last_user_message_id.side_effect = lambda conv_id: latest["question"]
-    mock_store.close_turn.side_effect = lambda conv_id, outcome, note: latest.update(question=9) or Closed(4)
+    mock_store.close_turn.side_effect = lambda conv_id, outcome, note, question_id: (
+        latest.update(question=9) or Closed(4)
+    )
 
     async def _run():
         await runner.cancel("c1")

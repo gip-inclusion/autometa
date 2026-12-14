@@ -417,6 +417,33 @@ def test_a_restart_without_slack_still_follows_what_it_can(mocker, world, caplog
     assert "Espace Slack non lu" in caplog.text
 
 
+def test_a_follower_started_after_the_queue_opened_someone_else_s_turn_answers_each_turn_in_its_own_message(
+    mocker, world
+):
+    web, conv_id, _ = started(mocker, world)
+    slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
+    answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True)
+    end = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
+
+    followed(world, web, conv_id, end)
+
+    assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
+        (LIVE, "Réponse à Camille."),
+        ("1700000902.0", "Réponse à Louis."),
+    ]
+
+
+def test_a_follower_started_after_a_page_message_left_the_queue_keeps_its_answer_out_of_the_thread(mocker, world):
+    web, conv_id, _ = started(mocker, world)
+    world.store.queue_message(conv_id, "de la page")
+    answered(world, conv_id, ("assistant", "Réponse à Slack."), flush=True)
+    end = lambda: answered(world, conv_id, ("assistant", "Réponse à la page.")) or "done:9"  # noqa: E731
+
+    followed(world, web, conv_id, end)
+
+    assert texts(web) == ["Réponse à Slack."]
+
+
 def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity_and_its_own_message(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})

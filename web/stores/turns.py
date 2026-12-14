@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from sqlalchemy import and_, or_, select, update
 
+from web import access
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
@@ -18,6 +19,8 @@ LIMIT = "limit"
 BUDGET = "budget"
 SHUTDOWN = "shutdown"
 LOST = "lost"
+# Why: l'auteur du tour a perdu le droit d'écrire avant qu'il ne se joue ; la file continue comme après une fin propre.
+REFUSED = "refused"
 
 
 @dataclass
@@ -31,6 +34,7 @@ class Turn:
     user: str | None
     from_slack: bool = False
     trace_headers: dict | None = None
+    refused: bool = False
 
 
 @dataclass
@@ -82,6 +86,9 @@ class TurnsMixin:
                 return None
             turn.status, turn.worker = "running", worker
             turn.started_at = turn.heartbeat_at = utcnow()
+            # Why: le tour a pu attendre un créneau longtemps, et son auteur perdre entre-temps le droit d'écrire :
+            # il est pris, pour être clos par qui le prend, mais ne se joue pas.
+            conv = session.get(ConvModel, turn.conversation_id)
             return Turn(
                 turn.id,
                 turn.conversation_id,
@@ -89,6 +96,7 @@ class TurnsMixin:
                 turn.prompt,
                 turn.user_email,
                 trace_headers=turn.trace_headers,
+                refused=not access.can_write(conv, turn.user_email),
             )
 
     def beat(self, turn_ids: list[int]) -> set[int]:

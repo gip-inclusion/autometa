@@ -105,13 +105,16 @@ Une conversation venue d'un canal public de Slack naît ouverte : toute personne
 en devient membre. Dès que sa propriétaire y écrit depuis le site, elle passe à « Visible » ; elle peut la rouvrir.
 
 Un message écrit pendant un tour, le sien ou celui d'une autre personne, attend sa fin, que la page ait su ou non
-qu'un tour tournait ; une page au repos apprend en quelques secondes qu'un tour a commencé. Quand le tour finit
+qu'un tour tournait ; une page au repos apprend en quelques secondes qu'un tour a commencé. Arrêter vise le tour
+que la page montre : s'il vient de finir, celui de la personne suivante continue. Quand le tour finit
 proprement, les messages en attente partent d'eux-mêmes dans l'ordre où ils ont été envoyés, un tour par personne,
 joué en son nom ; les autres lecteurs voient qui attend et combien de messages, jamais leur texte. Mettre un message
 en attente, c'est écrire : son auteur devient membre aussitôt, et refermer la conversation pendant qu'il attend ne
 l'empêche pas de partir. Un arrêt, une erreur, une limite ou un redémarrage rendent chaque message à la barre de
 saisie de son auteur, comme l'est, sans partir, celui d'une personne qui ne peut plus écrire : la propriétaire l'a
-retirée des membres, ou elle s'est retirée elle-même, et la conversation n'est pas ouverte.
+retirée des membres, ou elle s'est retirée elle-même, et la conversation n'est pas ouverte. Si elle perd ce droit alors que son
+message est déjà parti et que son tour attend encore de se jouer, ce tour ne se joue pas et la file passe à la
+personne suivante.
 
 ## Conversations privées
 

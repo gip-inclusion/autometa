@@ -83,6 +83,8 @@ class Conversation(Base):
     slack_channel: Mapped[str | None] = mapped_column(Text)
     slack_thread_ts: Mapped[str | None] = mapped_column(Text)
     slack_message_ts: Mapped[str | None] = mapped_column(Text)
+    # Why: le message qui vit dans le fil appartient au tour d'une question ; un suivi relancé repart de celle-là.
+    slack_question_id: Mapped[int | None] = mapped_column(Integer)
     # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus que ses demandes.
     slack_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Why: qui lit et qui écrit, jugé par web.access : restricted, shared (tout le monde lit) ou open (tout le monde écrit).

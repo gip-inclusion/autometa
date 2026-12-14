@@ -15,6 +15,7 @@ from web.db import get_db, get_engine
 from web.helpers import list_knowledge_files, new_conv_id, utcnow
 from web.models import Conversation, ConversationMessageEmbedding, Tag
 from web.stores.conversations import join
+from web.stores.turns import CLEAN
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("app")]
 
@@ -713,6 +714,18 @@ def test_whether_a_turn_runs_in_a_private_conversation_is_told_to_who_reads_it_o
     assert (state.status_code, "running" in state.json(), "question" in state.json()) == (
         (200, True, True) if told else (403, False, False)
     )
+
+
+def test_the_waiting_turn_of_a_member_removed_from_a_private_conversation_is_not_played():
+    conv_id = conversation()
+    store.start_turn(conv_id, "Question", OWNER)
+    store.queue_message(conv_id, "Question du membre", MEMBER)
+    following = store.close_turn(conv_id, CLEAN).next
+    sharing.remove_member(conv_id, OWNER, MEMBER)
+
+    taken = store.take_turn("worker")
+
+    assert (taken.id, taken.user, taken.refused) == (following.id, MEMBER, True)
 
 
 def test_a_member_removed_from_a_private_conversation_no_longer_learns_whether_a_turn_runs(client):
