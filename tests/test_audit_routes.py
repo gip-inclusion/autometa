@@ -55,10 +55,16 @@ def make_finding(description: str, severity="GRAVE", days_ago=1, issue_id=None, 
         )
 
 
-def make_issue(code="S1", status="watched", theme="") -> int:
+def make_issue(code="S1", status="watched", theme="", ticket=None) -> int:
     with get_db() as session:
         issue = AuditIssue(
-            code=code, title="Totaux recopiés à la main", action="Plan.", signature="s", status=status, theme=theme
+            code=code,
+            title="Totaux recopiés à la main",
+            action="Plan.",
+            signature="s",
+            status=status,
+            theme=theme,
+            notion_page_id=ticket,
         )
         session.add(issue)
         session.flush()
@@ -281,6 +287,20 @@ def test_an_issue_offers_the_decisions_it_has_not_taken_yet(get):
     ]
     assert '<option value="S2">S2 — Totaux recopiés à la main</option>' in actions
     assert '<option value="S1">' not in actions
+
+
+@pytest.mark.parametrize(
+    ("status", "ticket", "offered"),
+    [("to_triage", None, True), ("to_triage", "page-s1", False), ("accepted", "page-s1", False)],
+)
+def test_only_an_issue_without_a_ticket_offers_to_merge(get, status, ticket, offered):
+    make_issue("S1", status, ticket=ticket)
+    make_issue("S2")
+
+    html = get("/audit").text
+    actions = html[html.index('data-issue="S1"') : html.index('data-issue="S2"')]
+
+    assert ("Fusionner dans…" in actions) is offered
 
 
 def test_a_finding_offers_every_issue_and_a_new_one(get):

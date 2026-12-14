@@ -20,10 +20,12 @@ def post(client, mocker):
     return send
 
 
-def make_issue(code: str, status="to_triage", findings=1) -> list[int]:
+def make_issue(code: str, status="to_triage", findings=1, ticket=None) -> list[int]:
     """An issue and its findings, in the issue's status; returns the findings' ids."""
     with get_db() as session:
-        issue = AuditIssue(code=code, title=f"Problème {code}", action="Plan.", signature="s", status=status)
+        issue = AuditIssue(
+            code=code, title=f"Problème {code}", action="Plan.", signature="s", status=status, notion_page_id=ticket
+        )
         session.add(issue)
         session.flush()
         issue_id = issue.id
@@ -121,19 +123,29 @@ def test_an_issue_decides_for_all_its_findings(post, status):
         ("/api/audit/issues/S9/theme", {"theme": "Chiffres"}, 404),
         ("/api/audit/issues/S1/merge", {"into": "S1"}, 409),
         ("/api/audit/issues/S1/merge", {"into": "S9"}, 404),
-        ("/api/audit/issues/S3/merge", {"into": "S1"}, 409),
         ("/api/audit/findings/999999/issue", {"issue": "S1"}, 404),
         ("/api/audit/findings/{finding}/issue", {"issue": "S9"}, 404),
     ],
 )
 def test_what_cannot_be_done_is_refused_and_changes_nothing(post, url, body, code):
     (finding,) = make_issue("S1")
-    make_issue("S3", status="accepted", findings=0)
 
     assert post(url.format(finding=finding), body).status_code == code
 
-    assert issues() == {"S1": "to_triage", "S3": "accepted"}
+    assert issues() == {"S1": "to_triage"}
     assert findings() == {finding: ("S1", "to_triage", None)}
+
+
+@pytest.mark.parametrize("status", ["accepted", "to_triage"])
+def test_an_issue_with_a_ticket_is_not_merged_whatever_its_status(post, status):
+    (finding,) = make_issue("S1", status=status, ticket="page-s1")
+    make_issue("S2", findings=0)
+
+    answer = post("/api/audit/issues/S1/merge", {"into": "S2"})
+
+    assert (answer.status_code, answer.json()["detail"]) == (409, "ce problème a un ticket : ses incidents y restent")
+    assert issues() == {"S1": status, "S2": "to_triage"}
+    assert findings() == {finding: ("S1", status, None)}
 
 
 def test_an_issue_is_renamed(post):

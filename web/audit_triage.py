@@ -16,6 +16,13 @@ def issue_named(session, code: str) -> AuditIssue:
     return issue
 
 
+def without_ticket(issue: AuditIssue) -> AuditIssue:
+    """The issue, if it has no ticket: whatever its status, an issue with one keeps the findings the ticket describes."""
+    if issue.notion_page_id is not None:
+        raise HTTPException(status_code=409, detail="ce problème a un ticket : ses incidents y restent")
+    return issue
+
+
 def decide(code: str, status: str, admin: str) -> None:
     """The issue decides for its findings: they all take its status."""
     with get_db() as session:
@@ -39,9 +46,7 @@ def merge(code: str, into: str, admin: str) -> None:
     if code == into:
         raise HTTPException(status_code=409, detail="un problème ne fusionne pas avec lui-même")
     with get_db() as session:
-        source, target = issue_named(session, code), issue_named(session, into)
-        if source.status == "accepted":
-            raise HTTPException(status_code=409, detail="ce problème a un ticket : il ne se fusionne pas")
+        source, target = without_ticket(issue_named(session, code)), issue_named(session, into)
         session.execute(
             update(AuditFinding)
             .where(AuditFinding.issue_id == source.id)
