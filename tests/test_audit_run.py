@@ -557,6 +557,26 @@ def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(
         assert session.scalars(select(AuditFinding.status)).all() == ["to_triage", "to_triage"]
 
 
+@pytest.mark.parametrize(("severity", "status"), [("GRAVE", "to_triage"), ("MOYEN", "ignored")])
+def test_a_finding_silenced_by_an_ignored_issue_comes_back_to_an_admin_once_raised_to_serious(mocker, severity, status):
+    start_after()
+    _, answer = make_conversation("aaa")
+    with get_db() as session:
+        session.add(AuditIssue(code="S3", title="Totaux", action="Plan.", signature="s", status="ignored"))
+    Models(mocker, found=[finding("aaa", answer, severity="MINEUR", correction="", issue="S3")])
+    audit_run.nightly(POLICY)
+    with get_db() as session:
+        later = AuditRun(kind="weekly", status="running", after_message_id=0, last_message_id=answer)
+        session.add(later)
+        session.flush()
+        session.expunge(later)
+    again = audit_run.audit.Finding(**finding("aaa", answer, severity=severity, verification="confirmé"))
+
+    audit_run.record(later, [again], {}, {}, origin="second_look")
+
+    assert findings() == [("aaa", severity, "confirmed", status)]
+
+
 @pytest.mark.parametrize(
     ("second", "expected", "fate"),
     [
