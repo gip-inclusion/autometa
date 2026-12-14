@@ -590,32 +590,34 @@ class TaskRunner:
                 sentry_sdk.capture_exception()
                 agent_status = "error"
             finally:
-                _close_tool_log()
-                tool_spans.close_all()
-                reset_conversation_id(conv_token)
-                # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
-                # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
-                # question pour que le prochain rattrapage reparte d'elle.
-                store.set_engine_state(
-                    conversation_id,
-                    turn.backend,
-                    session_id=turn.session_id,
-                    seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
-                )
-                duration_ms = round((time.perf_counter() - agent_start) * 1000, 2)
-                logger.info(
-                    "agent.run.completed",
-                    extra={
-                        "session.id": conversation_id,
-                        "agent.duration": duration_ms,
-                        "agent.tool_calls": tool_call_count,
-                        "agent.status": agent_status,
-                    },
-                )
-                # Why: sortir du flux par `break` ou par une exception ne ferme pas le moteur ; c'est sa fermeture
-                # qui arrête son processus et dépose sa session. Elle se fait ici, avant que le tour se dise fini,
-                # pour que le tour suivant de la conversation ne démarre jamais sous ce rangement.
-                await stream.aclose()
+                try:
+                    _close_tool_log()
+                    tool_spans.close_all()
+                    reset_conversation_id(conv_token)
+                    # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
+                    # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
+                    # question pour que le prochain rattrapage reparte d'elle.
+                    store.set_engine_state(
+                        conversation_id,
+                        turn.backend,
+                        session_id=turn.session_id,
+                        seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
+                    )
+                    duration_ms = round((time.perf_counter() - agent_start) * 1000, 2)
+                    logger.info(
+                        "agent.run.completed",
+                        extra={
+                            "session.id": conversation_id,
+                            "agent.duration": duration_ms,
+                            "agent.tool_calls": tool_call_count,
+                            "agent.status": agent_status,
+                        },
+                    )
+                finally:
+                    # Why: sortir du flux par `break` ou par une exception ne ferme pas le moteur ; c'est sa fermeture
+                    # qui arrête son processus et dépose sa session. Elle se fait ici, avant que le tour se dise fini,
+                    # pour que le tour suivant de la conversation ne démarre jamais sous ce rangement.
+                    await stream.aclose()
 
         return StreamEnd(completed, agent_status, limit_reset, limit_message)
 
