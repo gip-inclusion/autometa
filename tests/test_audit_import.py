@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from web.audit_import import import_folder, main
 from web.db import get_db
@@ -118,6 +118,22 @@ def test_an_issue_keeps_its_local_status_and_one_with_a_ticket_comes_in_accepted
 
     with get_db() as session:
         assert session.scalar(select(AuditIssue.status)) == expected
+
+
+def test_a_finding_imported_into_an_issue_already_decided_takes_its_status(tmp_path):
+    import_folder(write_folder(tmp_path, {1: (run(1), [])}, issues=[issue()]))
+    with get_db() as session:
+        session.execute(update(AuditIssue).values(status="ignored"))
+
+    import_folder(
+        write_folder(tmp_path, {2: (run(2), [finding(issue="S1"), finding(message_id=230)])}, issues=[issue()])
+    )
+
+    with get_db() as session:
+        assert dict(session.execute(select(AuditFinding.message_id, AuditFinding.status)).all()) == {
+            120: "ignored",
+            230: "to_triage",
+        }
 
 
 def test_two_findings_with_the_same_key_are_both_kept(tmp_path):

@@ -69,7 +69,10 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
     with get_db() as session:
         counts = {"criteria": import_criteria(session, folder), "issues": import_issues(session, folder)}
         session.flush()
-        issue_ids = dict(session.execute(select(AuditIssue.code, AuditIssue.id)).all())
+        issues = {
+            code: (issue_id, status)
+            for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
+        }
         known = set(session.scalars(select(AuditRun.id)))
         runs = [Run.model_validate_json(path.read_text()) for path in folder.glob("runs/*/run.json")]
         runs = [run for run in runs if run.id not in known and run.status != "abandonné"]
@@ -95,6 +98,7 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
             authors = read_json(run_folder / "authors.json", {})
             for finding in map(Finding.model_validate, read_json(run_folder / "findings.json", [])):
                 findings += 1
+                issue_id, status = issues.get(finding.issue, (None, "to_triage"))
                 session.add(
                     AuditFinding(
                         run_id=run.id,
@@ -111,8 +115,8 @@ def import_folder(folder: Path, unaudited: set[int] = frozenset()) -> dict[str, 
                         action=finding.action,
                         correction=finding.correction,
                         origin=finding.origin,
-                        status="to_triage",
-                        issue_id=issue_ids.get(finding.issue),
+                        status=status,
+                        issue_id=issue_id,
                     )
                 )
         session.flush()
