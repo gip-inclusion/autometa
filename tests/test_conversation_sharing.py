@@ -18,8 +18,17 @@ from web.stores.turns import CLEAN
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
-OWNER, GUEST, OTHER, ADMIN = "alice@example.com", "bob@example.com", "chloe@example.com", "boss@example.com"
-ZOE, CAMILLE_M, CAMILLE_R = "zoe.leroy@example.com", "camille.martin@example.com", "camille.roux@example.com"
+OWNER, GUEST, OTHER, ADMIN = (
+    "alice@inclusion.gouv.fr",
+    "bob@inclusion.gouv.fr",
+    "chloe@inclusion.gouv.fr",
+    "boss@inclusion.gouv.fr",
+)
+ZOE, CAMILLE_M, CAMILLE_R = (
+    "zoe.leroy@inclusion.gouv.fr",
+    "camille.martin@inclusion.gouv.fr",
+    "camille.roux@inclusion.gouv.fr",
+)
 NAMES = {
     OWNER: "Alice Martin",
     GUEST: "Bob Durand",
@@ -34,12 +43,13 @@ LINK = f"https://pdi.slack.com/archives/{CHANNEL}/p1700000000000100"
 # Chaque compte Slack du fil : ce que Slack en dit, et l'adresse qu'il porte.
 SLACK = {
     "UOWNER": {"real_name": "Alice Martin", "profile": {"email": OWNER}},
-    "UBOB": {"real_name": "Bob Durand", "profile": {"email": "bob.durand@slack.example.com"}},
+    "UBOB": {"real_name": "Bob Durand", "profile": {"email": "bob.durand@inclusion.gouv.fr"}},
     "UZOE": {"real_name": "Zoé Leroy", "profile": {"email": ZOE}},
-    "UNEW": {"real_name": "Noa Bernard", "profile": {"email": "Noa.Bernard@example.com"}},
+    "UNEW": {"real_name": "Noa Bernard", "profile": {"email": "Noa.Bernard@inclusion.gouv.fr"}},
     "UGUEST": {"real_name": "Invité Externe", "profile": {"email": "ext@example.org"}, "is_restricted": True},
-    "UBOT": {"real_name": "Robot", "profile": {"email": "robot@example.com"}, "is_bot": True},
+    "UBOT": {"real_name": "Robot", "profile": {"email": "robot@inclusion.gouv.fr"}, "is_bot": True},
     "UNOMAIL": {"real_name": "Sans Adresse", "profile": {}},
+    "UPART": {"real_name": "Partenaire", "profile": {"email": "x@partenaire.example"}},
 }
 
 
@@ -73,7 +83,7 @@ def slack(mocker):
     """Slack tel que le bot le voit : un canal public de l'espace, et un fil où ont écrit `web.wrote`."""
     mocker.patch("web.config.SLACK_BOT_TOKEN", "xoxb-test")
     web = mocker.patch("lib.conversation_sharing.WebClient").return_value
-    web.wrote = ["UOWNER", "UBOB", "UZOE", "UNEW", "UGUEST", "UBOT", "UNOMAIL", "UZOE"]
+    web.wrote = ["UOWNER", "UBOB", "UZOE", "UNEW", "UGUEST", "UBOT", "UNOMAIL", "UPART", "UZOE"]
     web.auth_test.return_value = {"team_id": "T1"}
     web.conversations_info.return_value = {"channel": {"is_channel": True, "is_private": False}}
     web.conversations_replies.side_effect = lambda **asked: {
@@ -511,7 +521,7 @@ def test_a_member_is_removed_after_a_yes_and_the_thread_says_so(mocker):
     "action, asked, said",
     [
         ("add", "camille", "plusieurs personnes"),
-        ("add", "inconnue@example.com", "n'est pas une personne connue"),
+        ("add", "inconnue@inclusion.gouv.fr", "n'est pas une personne connue"),
         ("add", "Personne Inconnue", "n'est pas une personne connue"),
         ("add", GUEST, "est déjà membre"),
         ("remove", ZOE, "n'est pas membre"),
@@ -555,18 +565,18 @@ def test_those_who_wrote_in_a_slack_thread_are_shown_first_then_added_after_a_ye
     shown = proposed(conversation_sharing.add_thread, thread=LINK)
 
     assert shown["people"] == [{"name": "Noa Bernard", "new": True}, {"name": "Zoé Leroy", "email": ZOE}]
-    assert (shown["already_members"], shown["left_out"]) == (2, 3)
+    assert (shown["already_members"], shown["left_out"]) == (2, 4)
     assert state(conv_id) == (access.SHARED, {GUEST})
     with get_db() as session:
-        assert session.get(User, "noa.bernard@example.com") is None
+        assert session.get(User, "noa.bernard@inclusion.gouv.fr") is None
     slack.conversations_replies.assert_called_once_with(channel=CHANNEL, ts=ROOT, limit=200, cursor=None)
 
     turn.says("oui")
     done = conversation_sharing.confirm(shown["proposal"])
 
-    assert [m["email"] for m in done["members"]] == [OWNER, GUEST, "noa.bernard@example.com", ZOE]
+    assert [m["email"] for m in done["members"]] == [OWNER, GUEST, "noa.bernard@inclusion.gouv.fr", ZOE]
     with get_db() as session:
-        newcomer = session.get(User, "noa.bernard@example.com")
+        newcomer = session.get(User, "noa.bernard@inclusion.gouv.fr")
         assert (newcomer.name, newcomer.slack_id) == ("Noa Bernard", "UNEW")
         assert (newcomer.first_seen_at, newcomer.last_seen_at) == (None, None)
     slack.conversations_replies.assert_called_once()
@@ -605,7 +615,7 @@ def test_a_newcomer_recorded_for_a_change_that_is_then_refused_is_not_kept(mocke
     assert refused(conversation_sharing.confirm, shown["proposal"]) == conversation_sharing.NOT_OWNER
     assert (state(conv_id), proposals()) == ((access.SHARED, {GUEST}), 1)
     with get_db() as session:
-        assert session.get(User, "noa.bernard@example.com") is None
+        assert session.get(User, "noa.bernard@inclusion.gouv.fr") is None
 
 
 def test_a_newcomer_who_came_under_another_address_before_the_yes_is_added_under_the_one_autometa_knows(mocker, slack):
@@ -620,7 +630,7 @@ def test_a_newcomer_who_came_under_another_address_before_the_yes_is_added_under
 
     assert [m["email"] for m in done["members"]] == [OWNER, GUEST, ZOE, "noa@elsewhere.example.com"]
     with get_db() as session:
-        assert session.get(User, "noa.bernard@example.com") is None
+        assert session.get(User, "noa.bernard@inclusion.gouv.fr") is None
 
 
 def test_when_a_newcomer_cannot_be_recorded_nobody_of_the_thread_is_added(mocker, slack):
@@ -628,7 +638,8 @@ def test_when_a_newcomer_cannot_be_recorded_nobody_of_the_thread_is_added(mocker
     turn = Turn(mocker, conv_id)
     turn.says(f"ajoute les membres de {LINK}")
     slack.users_info.side_effect = lambda user: {
-        "user": {"team_id": "T1", **SLACK[user]} | ({"profile": {"email": "noa@localhost"}} if user == "UNEW" else {})
+        "user": {"team_id": "T1", **SLACK[user]}
+        | ({"profile": {"email": "noa@x@inclusion.gouv.fr"}} if user == "UNEW" else {})
     }
     shown = proposed(conversation_sharing.add_thread, thread=LINK)
     turn.says("oui")
