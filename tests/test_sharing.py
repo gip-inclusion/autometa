@@ -39,6 +39,7 @@ NAMES = {
 API = "/api/conversations/{}"
 MIGRATION = Path(__file__).parent.parent / "alembic/versions/c5e9a2d74f18_conversation_members.py"
 PIPELINE_ID = "22222222-2222-2222-2222-222222222222"
+JOBS_URL = "https://jobs.example.org"
 
 MAY = {"invite": OWNER, "uninvite": OWNER, "leave": GUEST, "share": OWNER}
 WAYS = ["site", "site, queued", "slack", "slack, queued"]
@@ -669,13 +670,20 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
 
 
 @pytest.mark.parametrize(
-    "known, added",
+    "url, known, added",
     [
-        pytest.param(lambda: [{"id": PIPELINE_ID, "name": "zoe"}], [], id="a job bears the word"),
-        pytest.param(httpx.ConnectError("injoignable"), [], id="jobs unreachable"),
+        pytest.param(JOBS_URL, lambda: [{"id": PIPELINE_ID, "name": "zoe"}], [], id="a job bears the word"),
+        pytest.param(JOBS_URL, httpx.ConnectError("injoignable"), [], id="jobs unreachable"),
+        pytest.param(
+            "",
+            AssertionError("no call without a jobs service"),
+            [{"email": ZOE, "name": "Zoé Leroy"}],
+            id="no jobs service",
+        ),
     ],
 )
-def test_a_word_that_names_a_job_names_the_job_and_adds_nobody(client, mocker, known, added):
+def test_a_word_that_names_a_job_names_the_job_and_adds_nobody(client, mocker, url, known, added):
+    mocker.patch("web.config.AUTOMETA_JOBS_URL", url)
     mocker.patch("lib.job_mentions.jobs").list_pipelines.side_effect = known
     conv_id = conversation()
     store.start_turn(conv_id, "q0")
