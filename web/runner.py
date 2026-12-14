@@ -279,9 +279,12 @@ class TaskRunner:
             try:
                 # Why: un tour muet depuis 30 s (15 battements manqués) n'a plus de processus ; un tour ouvert
                 # depuis 60 s sans demande non plus (elle arrive en 5 s au plus) ; un tour d'avant la table, sans
-                # ligne, attend 15 min comme avant. Les tours de ce processus-ci ne sont jamais perdus pour lui.
-                lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 900)
+                # ligne, dès que plus aucun processus de l'ancien code ne le joue. Les tours de ce processus-ci ne
+                # sont jamais perdus pour lui.
+                lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 30)
                 for conv_id, turn_id in lost:
+                    if turn_id is None and await played_by_old_code(conv_id):
+                        continue
                     await self._release(conv_id, turn_id)
             except Exception:
                 # Why: a sweep glitch (DB blip) must never kill the loop it runs in.
@@ -759,6 +762,19 @@ async def is_limited(backend: str) -> bool:
     except (RedisError, OSError) as error:
         # Why: Redis en panne ne doit pas arrêter les tours ; sans sa clé, le moteur est tenu pour disponible.
         logger.warning("limit key of %s unreadable, engine assumed available: %s", backend, error)
+        return False
+
+
+async def played_by_old_code(conv_id: str) -> bool:
+    """Vrai si un processus d'avant la table `turns`, toujours en vie, joue cette conversation."""
+    # Why: au déploiement, l'ancien code sert encore le temps que le nouveau démarre. Ses tours n'ont pas de ligne ;
+    # il les disait par ces clés, `running:` posée par la conversation qu'il joue, `worker:` tant qu'il bat (30 s).
+    try:
+        r = await get_redis()
+        worker = await r.get(f"{PREFIX}:running:{conv_id}")
+        return bool(worker) and bool(await r.exists(f"{PREFIX}:worker:{worker}"))
+    except (RedisError, OSError) as error:
+        logger.warning("old-code keys unreadable, conversation released: %s", error)
         return False
 
 

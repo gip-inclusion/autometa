@@ -784,6 +784,25 @@ def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mock
     assert [call.args for call in notify_done.await_args_list] == [("dead-worker", 9), ("before-the-table", 3)]
 
 
+def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_lives(runner, mocker, fake_redis):
+    mock_store = patch_store(mocker)
+    mock_store.lost_turns.return_value = [("played-by-old-code", None), ("old-worker-gone", None)]
+    mock_store.last_user_message_id.return_value = 3
+    _, notify_done = patch_signals(mocker, runner)
+
+    async def _run():
+        await fake_redis.set("autometa:running:played-by-old-code", "old-alive")
+        await fake_redis.set("autometa:worker:old-alive", "1")
+        await fake_redis.set("autometa:running:old-worker-gone", "old-dead")
+        sweep = asyncio.create_task(runner._sweep_loop())
+        await until(lambda: notify_done.await_count == 1)
+        await stop(sweep)
+
+    asyncio.run(_run())
+
+    assert [call.args[0] for call in mock_store.close_turn.call_args_list] == ["old-worker-gone"]
+
+
 def test_sweep_signals_nothing_for_a_turn_someone_else_already_closed(runner, mocker):
     mock_store = patch_store(mocker)
     mock_store.lost_turns.return_value = [("c1", 4)]
