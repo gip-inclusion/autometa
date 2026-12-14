@@ -124,13 +124,16 @@ class TurnsMixin:
         if not turn_ids:
             return set()
         with get_db() as session:
-            alive = session.execute(
+            # Why: un tour arrêté dont le moteur vit encore bat aussi — il retient le tour suivant de sa
+            # conversation tant que ce processus le joue, pas pendant un délai fixe.
+            held = and_(TurnModel.status == "done", TurnModel.ended_at.is_(None))
+            beaten = session.execute(
                 update(TurnModel)
-                .where(TurnModel.id.in_(turn_ids), TurnModel.status == "running")
+                .where(TurnModel.id.in_(turn_ids), or_(TurnModel.status == "running", held))
                 .values(heartbeat_at=utcnow())
-                .returning(TurnModel.id)
+                .returning(TurnModel.id, TurnModel.status)
             )
-            return set(alive.scalars())
+            return {turn_id for turn_id, status in beaten if status == "running"}
 
     def lost_turns(self, mine: list[int], silent: int, unsubmitted: int, legacy: int) -> list[tuple[str, int | None]]:
         """Les tours que plus personne ne joue (conversation, tour) : muets, jamais soumis, ou d'avant la table."""
