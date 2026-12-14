@@ -22,8 +22,8 @@ def _limit():
 SESSIONS = {"cli": "s1", "cli-ollama": "s2"}
 
 
-def _prepared(conv_id, backend):
-    return EngineTurn(backend, SESSIONS[backend], [], 3)
+def _prepared(conv_id, backend, question_id):
+    return EngineTurn(backend, SESSIONS[backend], [], question_id)
 
 
 def _stream(*msgs):
@@ -111,7 +111,7 @@ def test_the_replay_runs_the_turn_prepared_for_the_fallback(mocker):
     catchup = [{"role": "user", "content": "rattrapage"}]
     mocker.patch(
         "web.runner.prepare_turn",
-        side_effect=lambda conv_id, backend: EngineTurn(
+        side_effect=lambda conv_id, backend, question_id: EngineTurn(
             backend, SESSIONS[backend], catchup if backend == "cli-ollama" else [], 3
         ),
     )
@@ -120,7 +120,7 @@ def test_the_replay_runs_the_turn_prepared_for_the_fallback(mocker):
 
     _play(TaskRunner())
 
-    assert [c.args for c in runner.prepare_turn.call_args_list] == [("c1", "cli"), ("c1", "cli-ollama")]
+    assert [c.args for c in runner.prepare_turn.call_args_list] == [("c1", "cli", 3), ("c1", "cli-ollama", 3)]
     assert sent["session_id"] == "s2"
     assert sent["history"] == catchup
 
@@ -321,7 +321,7 @@ def test_a_failed_replay_setup_still_releases_the_conversation(mocker):
     marked = mocker.patch("web.runner.mark_backend_limited", new=mocker.AsyncMock())
     done = mocker.patch.object(TaskRunner, "notify_done", new=mocker.AsyncMock())
     mocker.patch("web.runner.get_agent", return_value=_backend(mocker, _limit()))
-    mocker.patch("web.runner.prepare_turn", side_effect=[_prepared("c1", "cli"), RuntimeError("boum")])
+    mocker.patch("web.runner.prepare_turn", side_effect=[_prepared("c1", "cli", 3), RuntimeError("boum")])
     r = TaskRunner()
 
     _play(r)
@@ -337,7 +337,7 @@ def test_a_turn_the_database_cannot_close_is_left_to_the_sweep(mocker):
     mocker.patch("web.runner.mark_backend_limited", new=mocker.AsyncMock())
     done = mocker.patch.object(TaskRunner, "notify_done", new=mocker.AsyncMock())
     mocker.patch("web.runner.get_agent", return_value=_backend(mocker, _limit()))
-    mocker.patch("web.runner.prepare_turn", side_effect=[_prepared("c1", "cli"), RuntimeError("postgres down")])
+    mocker.patch("web.runner.prepare_turn", side_effect=[_prepared("c1", "cli", 3), RuntimeError("postgres down")])
     mocker.patch.object(runner.store, "close_turn", side_effect=OperationalError("close", {}, Exception("down")))
     r = TaskRunner()
 
@@ -355,9 +355,9 @@ def test_the_replay_is_abandoned_when_the_turn_was_closed_elsewhere(mocker):
     r = TaskRunner()
     running = _taken(r)
 
-    def closed_meanwhile(conv_id, backend):
+    def closed_meanwhile(conv_id, backend, question_id):
         running.revoked = backend == "cli-ollama"
-        return _prepared(conv_id, backend)
+        return _prepared(conv_id, backend, question_id)
 
     mocker.patch("web.runner.prepare_turn", side_effect=closed_meanwhile)
 

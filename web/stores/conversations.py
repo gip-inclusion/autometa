@@ -33,7 +33,7 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
-from web.stores.turns import CLEAN, REFUSED, Closed, Turn, open_turn
+from web.stores.turns import CLEAN, LOST, REFUSED, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
@@ -120,9 +120,12 @@ def member_line(session, conv: ConvModel, type: str, email: str) -> None:
 
 def claim_turn(session, c: ConvModel, author: str | None = None) -> TurnModel | None:
     """Ouvre un tour dans la conversation, au nom de `author` ou de sa propriétaire, si aucun n'y tourne ; None sinon."""
+    # Why: le temps d'un déploiement, l'ancien code peut libérer une conversation sans clore la ligne de son tour ;
+    # tant qu'elle est ouverte, la conversation est prise.
+    open_row = select(TurnModel.id).where(TurnModel.conversation_id == c.id, TurnModel.status != "done").exists()
     claimed = session.execute(
         update(ConvModel)
-        .where(ConvModel.id == c.id, ConvModel.needs_response == 0)
+        .where(ConvModel.id == c.id, ConvModel.needs_response == 0, ~open_row)
         .values(needs_response=1, turn_user=author, updated_at=utcnow())
         .returning(ConvModel.id)
     )
@@ -869,8 +872,9 @@ class ConversationsMixin:
         turn_id: int | None = None,
         note: str | None = None,
         question_id: int | None = None,
+        untracked: bool = False,
     ) -> Optional[Closed]:
-        """Clôt le tour en cours, s'il est bien `turn_id` ou celui de `question_id` ; None si rien n'a été clos."""
+        """Clôt le tour en cours, s'il est bien `turn_id`, celui de `question_id`, ou sans ligne avec `untracked`."""
         # Why: une fin propre ouvre le tour des messages en tête de file, au nom de leur auteur, comme le fait un
         # tour refusé à qui ne peut plus écrire ; toute autre rend chaque message à son auteur. `note` s'écrit dans
         # le fil dans la même transaction.
@@ -884,11 +888,16 @@ class ConversationsMixin:
             # Why: Arrêter vise le tour que la page montrait ; s'il vient de finir, celui qui l'a suivi n'est pas à arrêter.
             if turn and question_id is not None and turn.question_id != question_id:
                 return None
+            # Why: le balayage libère une conversation de l'ancien code, sans ligne de tour, qu'il a vue un instant
+            # plus tôt ; un tour ouvert depuis n'est pas le sien.
+            if turn and untracked:
+                return None
             if turn:
-                # Why: clos par un autre que le processus qui le joue (Arrêter), un tour en cours garde son moteur
-                # quelques secondes. Sans date de fin, il retient le tour suivant de la conversation (`take_turn`)
-                # jusqu'à ce que ce processus l'ait lâché (`release_turn`) ou se soit tu.
-                held = turn.status == "running" and turn_id is None
+                # Why: clos par un autre que le processus qui le joue (Arrêter, le balayage), un tour en cours garde
+                # son moteur quelques secondes. Sans date de fin, il retient le tour suivant de la conversation
+                # (`take_turn`) jusqu'à ce que ce processus l'ait lâché (`release_turn`) ou se soit tu : un processus
+                # mort ne bat plus et ne retient rien, un processus seulement muet se remet à battre.
+                held = turn.status == "running" and (turn_id is None or outcome == LOST)
                 turn.status, turn.outcome, turn.prompt = "done", outcome, None
                 turn.ended_at = None if held else utcnow()
                 session.flush()

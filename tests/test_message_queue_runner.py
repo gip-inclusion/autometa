@@ -113,7 +113,7 @@ def test_stop_sweep_and_shutdown_hand_the_waiting_messages_back(sends, redis, en
     runner = TaskRunner()
     endings = {
         "arrêt": lambda: runner.cancel(conv_id),
-        "balayage": lambda: runner._release(conv_id, next(iter(runner._running))),
+        "balayage": lambda: runner._release(conv_id, next(iter(runner._running)), "running"),
         "extinction": runner.shutdown,
     }
 
