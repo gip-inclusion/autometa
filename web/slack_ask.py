@@ -10,6 +10,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 
 from redis.exceptions import RedisError
 from slack_sdk import WebClient
@@ -34,7 +35,6 @@ from web.otel import inject_trace_headers
 from web.redis_conn import get_redis
 from web.routes.conversations import generate_conversation_tags, generate_conversation_title
 from web.runner import runner
-from web.stores.conversations import MEMBER_LINES
 from web.stores.records import Conversation
 from web.stores.turns import FAILED
 
@@ -148,16 +148,16 @@ def by_time(message: dict) -> float:
     return float(message["ts"])
 
 
-def channel_info(web: WebClient, channel: str) -> dict:
-    """Ce que Slack dit d'un canal, redemandé une fois, après l'attente demandée, quand il limite le débit."""
+def patiently(ask, longest: int = 5):
+    """Un appel à Slack, refait une fois après l'attente demandée (au plus `longest` s) quand il limite le débit."""
     try:
-        return web.conversations_info(channel=channel)["channel"]
+        return ask()
     except SlackApiError as error:
         wait = retry_after(error)
         if not wait:
             raise
-        time.sleep(min(wait, 5))
-        return web.conversations_info(channel=channel)["channel"]
+        time.sleep(min(wait, longest))
+        return ask()
 
 
 def place(web: WebClient, channel: str, hint: str | None) -> str:
@@ -168,7 +168,7 @@ def place(web: WebClient, channel: str, hint: str | None) -> str:
     if hint == "group":
         return "private"
     try:
-        info = channel_info(web, channel)
+        info = patiently(partial(web.conversations_info, channel=channel))["channel"]
     except SlackApiError as error:
         # Why: Slack refuse ce que le bot n'a pas le droit de lire. Dans ce doute, le fil n'est pas repris, la
         # conversation naît à la seule personne qui demande, et la réponse d'une conversation privée n'y est pas postée.
@@ -197,7 +197,9 @@ def channel_people(web: WebClient, channel: str) -> list[tuple[str, dict]]:
     found, unread = [], 0
     for user_id in seen:
         try:
-            who = slack_people.person(web, user_id)
+            # Why: un grand canal dépasse vite la limite de débit de users.info ; chacun attend le temps que Slack
+            # demande plutôt que d'être laissé de côté.
+            who = patiently(partial(slack_people.person, web, user_id), longest=60)
         except (SlackApiError, SlackClientError, OSError) as error:
             # Why: une personne que Slack ne dit pas à cet instant n'empêche pas d'inviter les autres.
             logger.info("Membre %s du canal %s non lu dans Slack : %s", user_id, channel, error)
@@ -264,10 +266,8 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     """La réponse finale du tour ouvert par cette question, en blocs que Slack ne lit pas ; ou qu'il n'a pas abouti."""
     turn = store.get_thread_messages(conv_id, question_id)
     later = [message_id for message_id, kind, _ in turn if kind == "user" and message_id > question_id]
-    # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent ; la ligne
-    # de qui devient membre pendant qu'elle s'écrit non plus, et elle la couperait en deux.
+    # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent.
     said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2] != complexity.ALERT_MESSAGE]
-    said = [m for m in said if m[1] not in MEMBER_LINES]
     last = next((m for m in reversed(said) if m[1] in ("assistant", "limit") and m[2].strip()), None)
     # Why: le serveur clôt un tour arrêté, en erreur ou hors budget par une note en italique, message à part ; une
     # limite d'usage par un avis. Le dernier message du tour dit donc s'il a abouti, quoi que l'agent ait écrit avant.
@@ -311,16 +311,17 @@ async def finish(web: WebClient, conv_id: str, question_id: int, ts: str | None,
     if not conv or not ts:
         return
     said, blocks = await asyncio.to_thread(answer, conv_id, question_id)
-    # Why: une conversation privée que sa propriétaire a reprise à son fil peut y être lue par d'autres que ses
-    # membres : sa réponse n'y va que si Slack dit le canal privé. Née privée et jamais reprise, elle répond là où
-    # elle a été demandée, sans rien demander à Slack.
-    if (
-        conv.access == access.RESTRICTED
-        and conv.slack_locked
-        and await asyncio.to_thread(place, web, conv.slack_channel, None) not in ("private", "direct")
-    ):
-        said = "La réponse est dans Autometa, réservée aux membres de la conversation."
-        blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
+    if conv.access == access.RESTRICTED:
+        try:
+            where = await asyncio.to_thread(place, web, conv.slack_channel, None)
+        except (SlackClientError, OSError) as error:
+            logger.warning("Canal de la conversation privée %s non décrit, Slack injoignable : %s", conv_id, error)
+            where = "unknown"
+        # Why: le fil d'une conversation privée peut être lu par d'autres que ses membres, reprise à son fil par sa
+        # propriétaire ou née là où Slack n'a pas dit le canal : sa réponse n'y va que si Slack le dit privé ou direct.
+        if where not in ("private", "direct"):
+            said = "La réponse est dans Autometa, réservée aux membres de la conversation."
+            blocks = [{"type": "section", "text": {"type": "plain_text", "text": said, "emoji": False}}, link(conv_id)]
     charts = [block["source"] for block in blocks if block["type"] == "chart"]
     fresh = [await asyncio.to_thread(slack_charts.deposit, web, source) for source in charts]
     # Why: Slack refuse quelques secondes l'image d'un fichier qu'il vient de recevoir.
@@ -470,7 +471,12 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                     question, note = latest, await asyncio.to_thread(turn_note, conv_id, latest)
                     continue
                 if not conv.needs_response:
-                    break
+                    # Why: avant que la fin d'un tour n'ouvre elle-même le suivant, celle du tour d'une autre personne
+                    # laissait la file en attente sans rien qui tourne ; ce qui en reste part ici, à sa place.
+                    if not await asyncio.to_thread(store.next_turn, conv_id):
+                        break
+                    runner.wake()
+                    continue
                 ts = ts or conv.slack_message_ts
                 moved = heard is not None and heard["data"] == "update"
                 if moved and conv.slack_message_ts and time.monotonic() - changed >= 4 and time.monotonic() >= quiet:
@@ -777,7 +783,10 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     # Why: le tour se joue au nom de la personne qui a demandé, quelle que soit la propriétaire de la conversation ;
     # ce nom est celui du tour ouvert plus haut, la demande le rend prêt à jouer.
     request = slack_context.prompt(kept, shown)
-    store.submit_turn(conv_id, question.id, request, inject_trace_headers())
+    if not store.submit_turn(conv_id, question.id, request, inject_trace_headers()):
+        # Why: le tour a été clos avant sa demande (Arrêter sur le site, ou le balayage si Slack a tardé plus d'une
+        # minute) : elle ne sera pas jouée. Le message du suivi dira l'échec, pas qu'il faut redemander.
+        whisper(web, channel, asker, thread_ts, "Votre demande n'est pas partie : redemandez-moi.")
     return conv_id, request, identity
 
 

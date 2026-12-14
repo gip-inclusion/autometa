@@ -267,17 +267,19 @@ def reference(action: dict) -> Markup:
     )
 
 
-def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list[tuple[int, str]]]], bool]:
-    """The thread's blocks, each its kind and messages, consecutive agent messages making one answer; whether it ends on one."""
-    grouped, joining = [], False
+def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list[tuple[int, str]]]], int | None]:
+    """The thread's blocks, each its kind and messages, consecutive agent messages making one answer; the one it ends on."""
+    grouped, joining = [], None
     for message_id, kind, content in messages:
-        if kind == "assistant" and joining:
-            grouped[-1][1].append((message_id, content))
-        elif kind in ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES):
+        if kind == "assistant" and joining is not None:
+            grouped[joining][1].append((message_id, content))
+            continue
+        if kind in ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES):
             grouped.append((kind, [(message_id, content)]))
-        # Why: tool calls show in the sidebar; in the thread they just end the answer being joined.
-        if kind in ("user", "assistant", "report", "limit", "slack_context", "tool_use", "tool_result", *MEMBER_LINES):
-            joining = kind == "assistant"
+        # Why: tool calls show in the sidebar; in the thread they just end the answer being joined. A member's line
+        # written meanwhile does not: it comes after the answer, which goes on.
+        if kind in ("user", "assistant", "report", "limit", "slack_context", "tool_use", "tool_result"):
+            joining = len(grouped) - 1 if kind == "assistant" else None
     return grouped, joining
 
 
@@ -347,7 +349,7 @@ def thread(
     found, last = [], None
     for index, (kind, parts) in enumerate(grouped):
         # Why: the answer a running turn ends on may still grow, and is not yet the turn's final one.
-        partial = question is not None and joining and index == len(grouped) - 1
+        partial = question is not None and index == joining
         key = (kind, tuple(parts), partial, index in alone)
         shown = {"kind": kind, "ids": [message_id for message_id, _ in parts], "partial": partial}
         written, author, name = details.get(parts[0][0]) or (None, None, None)
@@ -365,7 +367,7 @@ def thread(
             following = next((later for later, _ in grouped[index + 1 :] if later not in ("user", *MEMBER_LINES)), None)
             shown["slack"] = following == "slack_context"
         # Why: a block is read whole, so one that `after` cuts is given again from its first message.
-        if parts[-1][0] > after and parts[0][1] == FROM_CHANNEL:
+        if parts[-1][0] > after and kind == "member_joined" and parts[0][1] == FROM_CHANNEL:
             line = "Les membres du canal Slack ont rejoint la conversation."
             found.append(shown | {"html": Markup("<span>{}</span>").format(line), "references": []})
         elif parts[-1][0] > after and kind in MEMBER_LINES:

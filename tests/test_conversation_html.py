@@ -11,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from lib import permalinks
 from web import conversation_html
 from web.conversation_html import Live, answer_block, file_blocks, file_size, output, progress, thread, user_html
+from web.stores.conversations import FROM_CHANNEL
 
 CONV = "abcd2345"
 TEMPLATES = Environment(
@@ -692,8 +693,8 @@ def test_the_thread_is_grouped_for_excerpts_exactly_as_for_the_page():
 
     page = [b["ids"] for b in blocks(CONV, messages) if b["kind"] == "assistant"]
     assert [[i for i, _ in parts] for kind, parts in grouped if kind == "assistant"] == page == [[2, 4], [7], [9]]
-    assert joining is True
-    assert conversation_html.grouping(messages[:6])[1] is False
+    assert joining == 4
+    assert conversation_html.grouping(messages[:6])[1] is None
 
 
 def test_the_finished_turns_leave_out_the_one_still_running(mocker):
@@ -794,11 +795,41 @@ def test_a_stream_reads_times_and_authors_again_only_when_a_message_comes_withou
         pytest.param("member_left", None, "noa.b ne fait plus partie de la conversation.", id="read without details"),
     ],
 )
-def test_a_member_s_line_names_them_or_else_the_start_of_their_address_between_the_answers_it_parts(kind, known, said):
-    messages = [(1, U, "Question"), (2, A, "Début"), (3, kind, "noa.b@example.org"), (4, A, "fin")]
+def test_a_member_s_line_names_them_or_else_the_start_of_their_address_after_the_answer_it_does_not_cut(
+    kind, known, said
+):
+    messages = [(1, U, "Question"), (2, A, "Début,"), (3, kind, "noa.b@example.org"), (4, A, " et fin.")]
     details = {3: (datetime(2026, 5, 4, 9, 0, tzinfo=timezone.utc), *known)} if known else {}
 
     found = blocks(CONV, messages, details=details)
 
-    assert [(b["kind"], b["ids"]) for b in found] == [(U, [1]), (A, [2]), (kind, [3]), (A, [4])]
+    assert shape(found) == [(U, [1], False, False), (A, [2, 4], False, True), (kind, [3], False, False)]
+    assert "<p>Début, et fin.</p>" in found[1]["html"]
     assert found[2]["html"] == f"<span>{said}</span>"
+
+
+@pytest.mark.parametrize(
+    "kind, said",
+    [
+        ("member_joined", "Les membres du canal Slack ont rejoint la conversation."),
+        ("member_left", "slack-channel ne fait plus partie de la conversation."),
+        (U, "slack-channel"),
+        (A, "slack-channel"),
+    ],
+)
+def test_only_the_line_of_the_members_of_a_slack_channel_reads_its_marker_as_that_line(kind, said):
+    [found] = blocks(CONV, [(1, kind, FROM_CHANNEL)])
+
+    assert found["kind"] == kind
+    assert said in found["html"]
+    assert ("Les membres du canal" in found["html"]) is (kind == "member_joined")
+
+
+def test_an_answer_still_growing_after_a_member_s_line_stays_partial():
+    messages = [(1, U, "Question"), (2, A, "Début,"), (3, "member_joined", "noa.b@example.org")]
+
+    first = blocks(CONV, messages, question=1)
+    later = blocks(CONV, [*messages, (4, A, " et fin.")], question=1)
+
+    assert [(b["ids"], b["partial"]) for b in first] == [([1], False), ([2], True), ([3], False)]
+    assert [(b["ids"], b["partial"]) for b in later] == [([1], False), ([2, 4], True), ([3], False)]

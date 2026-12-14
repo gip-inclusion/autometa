@@ -6,8 +6,10 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 
 from tests.identity import signed_in
 from web import access, sharing, users
@@ -414,6 +416,58 @@ def test_the_thread_keeps_a_line_for_whoever_stops_being_a_member(client, join, 
     assert lines(conv_id)[-2:] == [JOINED, ("member_left", GUEST)]
 
 
+def queued_by_guest(conv_id: str, slack: bool = False) -> str:
+    """Bob met un message en attente derrière le tour de la propriétaire ; rend l'identifiant de l'entrée."""
+    if not store.get_conversation(conv_id, include_messages=False).needs_response:
+        store.start_turn(conv_id, "q0", OWNER, from_slack=slack)
+    store.queue_message(conv_id, "de Bob", GUEST, **({"slack": "{}", "slack_user": "U2"} if slack else {}))
+    return store.pending_messages(conv_id)[-1]["id"]
+
+
+def taken_back(client, conv_id: str, entry_id: str) -> None:
+    client.delete(API.format(conv_id) + f"/queue/{entry_id}", **signed_in(GUEST))
+
+
+def given_back_then_taken(client, conv_id: str, entry_id: str) -> None:
+    store.close_turn(conv_id, FAILED)
+    client.post(API.format(conv_id) + "/queue/returned/ack", json={"ids": [entry_id]}, **signed_in(GUEST))
+
+
+def given_back_to_slack(client, conv_id: str, entry_id: str) -> None:
+    store.close_turn(conv_id, FAILED)
+    store.take_queued(conv_id, entry_id)
+
+
+@pytest.mark.parametrize("withdraw", [taken_back, given_back_then_taken, given_back_to_slack])
+def test_whoever_withdraws_the_only_message_that_made_them_a_member_is_one_no_longer_nor_said_to_have_joined(
+    client, withdraw
+):
+    conv_id = conversation(access.OPEN, slack=withdraw is given_back_to_slack)
+
+    withdraw(client, conv_id, queued_by_guest(conv_id, slack=withdraw is given_back_to_slack))
+
+    assert (rows(conv_id), JOINED in lines(conv_id)) == ([], False)
+    assert sharing.shared_with(GUEST, 10) == []
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(lambda client, conv_id: send(client, conv_id, GUEST), id="wrote before"),
+        pytest.param(lambda client, conv_id: sharing.add_member(conv_id, OWNER, GUEST), id="added by the owner"),
+        pytest.param(lambda client, conv_id: queued_by_guest(conv_id), id="another message waiting"),
+    ],
+)
+def test_withdrawing_a_message_leaves_a_member_who_wrote_was_added_or_still_has_one_waiting(client, before):
+    conv_id = conversation(access.OPEN)
+    before(client, conv_id)
+
+    taken_back(client, conv_id, queued_by_guest(conv_id))
+
+    assert [email for email, _ in rows(conv_id)] == [GUEST]
+    assert lines(conv_id).count(JOINED) == 1
+
+
 def test_no_line_is_written_for_who_was_a_member_already_for_the_owner_or_for_who_was_not_a_member(client):
     conv_id = conversation(access.OPEN, GUEST)
 
@@ -566,6 +620,21 @@ def test_a_message_that_waits_adds_whoever_it_names_as_soon_as_it_is_queued(clie
     assert rows(conv_id) == [(ZOE, OWNER)]
 
 
+@pytest.mark.parametrize("queue", [False, True], ids=["started", "queued"])
+def test_a_message_already_taken_is_not_given_back_when_adding_the_people_it_names_fails(client, mocker, queue):
+    conv_id = conversation()
+    if queue:
+        store.start_turn(conv_id, "q0")
+    mocker.patch.object(sharing, "add_mentioned", side_effect=OperationalError("INSERT", {}, OSError("base perdue")))
+
+    r = send(client, conv_id, OWNER, "et @Zoe ?", queue=queue)
+
+    assert (r.status_code, r.json()["status"], r.json()["added"]) == (200, "queued" if queue else "started", [])
+    conv = store.get_conversation(conv_id)
+    taken = [m.content for m in conv.messages if m.type == "user"] + [e["content"] for e in conv.pending_messages]
+    assert (taken, conv.needs_response) == ([*(["q0"] if queue else []), "et @Zoe ?"], True)
+
+
 @pytest.mark.parametrize("writer, queue", [(GUEST, False), (GUEST, True), (OTHER, False), (ADMIN, True)])
 def test_a_name_in_the_message_of_anyone_but_the_owner_adds_nobody(client, writer, queue):
     conv_id = conversation(access.OPEN, GUEST)
@@ -597,6 +666,22 @@ def test_a_message_naming_a_job_and_a_person_adds_the_person_and_still_carries_t
     assert "Analyse Dora." in prompt
     assert prompt.endswith(content)
     assert [m.content for m in store.get_conversation(conv_id).messages] == [content, ZOE]
+
+
+@pytest.mark.parametrize(
+    "known, added",
+    [
+        pytest.param(lambda: [{"id": PIPELINE_ID, "name": "zoe"}], [], id="a job bears the word"),
+        pytest.param(httpx.ConnectError("injoignable"), [], id="jobs unreachable"),
+    ],
+)
+def test_a_word_that_names_a_job_names_the_job_and_adds_nobody(client, mocker, known, added):
+    mocker.patch("lib.job_mentions.jobs").list_pipelines.side_effect = known
+    conv_id = conversation()
+    store.start_turn(conv_id, "q0")
+
+    assert send(client, conv_id, OWNER, "et @Zoe ?").json()["added"] == added
+    assert [email for email, _ in rows(conv_id)] == [p["email"] for p in added]
 
 
 @pytest.mark.parametrize(

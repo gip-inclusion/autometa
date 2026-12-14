@@ -58,9 +58,13 @@ async def ask(conv, asker: str) -> bool:
         redis = await get_redis()
         if not await redis.set(key, "1", nx=True, ex=86400):
             return True
-        sent = await asyncio.to_thread(send, conv, asker)
-        if not sent:
-            await redis.delete(key)
+        sent = False
+        try:
+            sent = await asyncio.to_thread(send, conv, asker)
+        finally:
+            # Why: une demande qui n'est pas partie, refusée ou interrompue par une erreur, se refait sans attendre.
+            if not sent:
+                await redis.delete(key)
         return sent
     except (RedisError, OSError) as error:
         # Why: sans Redis, rien ne dit qu'une demande est déjà partie ; mieux vaut n'en envoyer aucune que deux.

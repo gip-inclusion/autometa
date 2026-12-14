@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from slack_sdk.errors import SlackClientError
 from sqlalchemy import select
 
 from tests.identity import signed_in
@@ -133,6 +134,24 @@ def test_the_members_of_a_private_channel_are_taken_page_after_page(mocker, worl
     assert world.store.get_conversation(conv_id).members == [LOUIS, NOA]
 
 
+def test_a_member_of_a_private_channel_slack_rate_limits_is_read_again_after_the_wait_it_asks(mocker, world):
+    web = slack(mocker, info=PRIVATE)
+    web.conversations_members.return_value = {"members": ["U2", "U5"]}
+    told, limited = web.users_info.side_effect, [refused(mocker, "ratelimited", retry_after="30")]
+
+    def users_info(user):
+        if user == "U5" and limited:
+            raise limited.pop()
+        return told(user)
+
+    web.users_info.side_effect = users_info
+
+    conv_id, _, _ = slack_ask.begin(web, EVENT)
+
+    assert world.store.get_conversation(conv_id).members == [LOUIS, NOA]
+    slack_ask.time.sleep.assert_called_once_with(30)
+
+
 @pytest.mark.parametrize(
     ("listing", "members"),
     [("missing_scope", []), ("not_in_channel", []), (["U2", "U9", "U5"], [LOUIS, NOA])],
@@ -194,31 +213,40 @@ def test_a_later_request_in_the_thread_is_taken_from_a_member_and_refused_to_who
     web.conversations_members.assert_called_once()
 
 
+GROUP, DIRECT = {"channel_type": "group"}, {"channel": "D0DIRECT", "channel_type": "im"}
+
+
 @pytest.mark.parametrize(
-    ("hint", "taken_back", "info", "withheld"),
+    ("where", "taken_back", "info", "withheld"),
     [
-        (None, True, PUBLIC, True),
-        (None, True, PUBLIC | {"is_ext_shared": True}, True),
-        (None, True, "ratelimited", True),
-        ("group", True, PRIVATE, False),
-        ("group", True, "missing_scope", True),
-        (None, False, PUBLIC, False),
-        ("group", False, "missing_scope", False),
-        ("im", False, "channel_not_found", False),
+        ({}, True, PUBLIC, True),
+        ({}, True, PUBLIC | {"is_ext_shared": True}, True),
+        ({}, True, "ratelimited", True),
+        (GROUP, True, PRIVATE, False),
+        (GROUP, True, "missing_scope", True),
+        ({}, False, PUBLIC, False),
+        (GROUP, False, PRIVATE, False),
+        (GROUP, False, "missing_scope", True),
+        (GROUP, False, TimeoutError("lu trop tard"), True),
+        (GROUP, False, SlackClientError("injoignable"), True),
+        (DIRECT, False, "channel_not_found", False),
     ],
     ids=["made private in a public channel", "made private in a channel shared outside"]
     + ["made private in a channel Slack will not describe now", "private channel taken back by its owner"]
     + ["private channel taken back that Slack will not describe", "still open", "born in a private channel"]
-    + ["born in a direct message"],
+    + ["born in a private channel Slack will not describe now", "born in a private channel, Slack too slow"]
+    + ["born in a private channel, Slack unreachable", "born in a direct message"],
 )
 def test_the_answer_of_a_private_conversation_stays_out_of_a_channel_others_read(
-    mocker, world, hint, taken_back, info, withheld
+    mocker, world, where, taken_back, info, withheld
 ):
-    web, conv_id, _ = started(mocker, world, EVENT | {"channel_type": hint})
+    web, conv_id, _ = started(mocker, world, EVENT | where)
     if taken_back:
         world.store.update_conversation(conv_id, access=access.RESTRICTED, slack_locked=True)
     if isinstance(info, str):
         web.conversations_info.side_effect = refused(mocker, info)
+    elif isinstance(info, Exception):
+        web.conversations_info.side_effect = info
     else:
         web.conversations_info.return_value = {"channel": info}
     web.conversations_info.reset_mock()
@@ -229,8 +257,29 @@ def test_the_answer_of_a_private_conversation_stays_out_of_a_channel_others_read
     said = json.dumps(final["blocks"], ensure_ascii=False)
     assert (final["text"] == WITHHELD, WITHHELD in said, "candidatures" in said) == (withheld, withheld, not withheld)
     assert f"<{BASE}/c/{conv_id}|" in said
-    # Why: Slack is asked what the channel is only for a private conversation its owner took back from its thread.
-    assert web.conversations_info.called is taken_back
+    assert world.store.get_conversation(conv_id).slack_message_ts is None
+    # Why: Slack is asked what the channel is for a private conversation, unless its id says a direct message.
+    assert web.conversations_info.called is (where != DIRECT and (taken_back or where == GROUP))
+
+
+@pytest.mark.parametrize("info", [PUBLIC, "missing_scope"], ids=["public in fact", "Slack still will not say"])
+def test_a_conversation_born_where_slack_would_not_say_the_channel_keeps_its_answer_out_of_the_thread(
+    mocker, world, info
+):
+    web = slack(mocker)
+    web.conversations_info.side_effect = refused(mocker, "missing_scope")
+    conv_id, _, _ = slack_ask.begin(web, EVENT)
+    assert world.store.get_conversation(conv_id).access == access.RESTRICTED
+    if isinstance(info, str):
+        web.conversations_info.side_effect = refused(mocker, info)
+    else:
+        web.conversations_info.side_effect, web.conversations_info.return_value = None, {"channel": info}
+
+    followed(world, web, conv_id, lambda: answered(world, conv_id, ("assistant", "**42** candidatures.")) or "done:1")
+
+    final = web.chat_update.call_args.kwargs
+    assert final["text"] == WITHHELD
+    assert "candidatures" not in json.dumps(final["blocks"], ensure_ascii=False)
 
 
 def test_a_channel_slack_rate_limits_is_asked_again_after_the_wait_it_asks(mocker):

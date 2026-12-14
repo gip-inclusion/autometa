@@ -47,9 +47,11 @@ class Closed:
 
 
 def open_turn(session, conv_id: str) -> TurnModel | None:
-    """Le tour de la conversation qui n'est pas fini, s'il y en a un."""
+    """Le tour de la conversation qui n'est pas fini, s'il y en a un, verrouillé jusqu'à la fin de la transaction."""
+    # Why: `take_turn` ne verrouille que la ligne du tour ; sans ce verrou, une clôture lirait un tour encore
+    # `pending` qu'un processus est en train de prendre, et le croirait sans moteur à attendre.
     return session.scalars(
-        select(TurnModel).where(TurnModel.conversation_id == conv_id, TurnModel.status != "done")
+        select(TurnModel).where(TurnModel.conversation_id == conv_id, TurnModel.status != "done").with_for_update()
     ).first()
 
 
