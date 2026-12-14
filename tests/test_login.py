@@ -279,6 +279,14 @@ def test_after_login_only_an_address_of_this_site_is_followed(app_mode, client, 
     assert sign_in(client, MEMBER, wanted=wanted).headers["location"] == "/"
 
 
+@pytest.mark.parametrize(("length", "followed"), [(1024, True), (1025, False), (5000, False)])
+def test_an_address_too_long_for_the_session_cookie_is_dropped_for_the_home_page(app_mode, client, length, followed):
+    wanted = "/rechercher?q=".ljust(length, "x")
+
+    assert len(client.get("/login", params={"next": wanted}).headers["set-cookie"]) < 4096
+    assert sign_in(client, MEMBER, wanted=wanted).headers["location"] == (wanted if followed else "/")
+
+
 def tampered(cookie: dict) -> dict:
     name, _, value = cookie["Cookie"].partition("=")
     payload, _, signature = value.partition(".")
