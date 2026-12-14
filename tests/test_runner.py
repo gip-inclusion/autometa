@@ -137,6 +137,13 @@ async def until(condition, timeout=3):
             await asyncio.sleep(0.01)
 
 
+async def listening_to_revocations(redis):
+    """Attend, 3 s au plus, qu'une boucle de révocation soit abonnée à son canal."""
+    async with asyncio.timeout(3):
+        while (await redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
+            await asyncio.sleep(0.01)
+
+
 async def stop(*tasks):
     for task in tasks:
         task.cancel()
@@ -628,18 +635,20 @@ def test_cancel_closes_the_turn_before_the_engines_have_stopped(runner, mocker):
 
 
 @pytest.mark.parametrize(
-    ("closed", "revoked"),
-    [(Closed(4), True), (Closed(5), False), (Closed(None), False), (None, False)],
-    ids=["turn running here", "turn running elsewhere", "conversation without a turn", "nothing to close"],
+    ("closed", "conv_id", "revoked", "engines_stopped"),
+    [(Closed(4), "c1", True, 1), (None, "c1", True, 0), (Closed(5), "c2", False, 0)],
+    ids=["turn running here", "turn already closed elsewhere", "turn of another conversation"],
 )
-def test_cancel_revokes_only_the_turn_it_closed_when_this_process_runs_it(runner, mocker, closed, revoked):
+def test_cancel_stops_the_writes_of_the_turn_this_process_runs_in_the_conversation(
+    runner, mocker, closed, conv_id, revoked, engines_stopped
+):
     patch_store(mocker).close_turn.return_value = closed
-    running = runner._running[4] = make_running()
+    running = runner._running[4] = make_running(conv_id)
 
     asyncio.run(runner.cancel("c1"))
 
     assert running.revoked is revoked
-    assert runner.backend.cancel.await_count == revoked
+    assert runner.backend.cancel.await_count == engines_stopped
 
 
 def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops_it(mocker, fake_redis):
@@ -649,8 +658,7 @@ def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops
 
     async def _run():
         listening = asyncio.create_task(playing._revocation_loop())
-        while (await fake_redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
-            await asyncio.sleep(0.01)
+        await listening_to_revocations(fake_redis)
         await stopping.cancel("c1")
         await until(lambda: running.revoked)
         await stop(listening)
@@ -658,6 +666,19 @@ def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops
     asyncio.run(_run())
 
     playing.backend.cancel.assert_awaited_with("c1")
+
+
+def test_cancel_of_a_conversation_the_old_code_plays_sends_the_stop_it_listens_to(runner, mocker, fake_redis):
+    patch_store(mocker).close_turn.return_value = Closed(None)
+
+    async def _run():
+        pubsub = fake_redis.pubsub()
+        await pubsub.subscribe("autometa:cancel:c1")
+        await pubsub.get_message()
+        await runner.cancel("c1")
+        return await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
+
+    assert asyncio.run(_run())["data"] == "1"
 
 
 def test_cancel_still_closes_the_turn_when_redis_cannot_carry_its_revocation(runner, mocker, caplog):
@@ -683,6 +704,21 @@ def test_the_revocation_listener_outlives_a_redis_outage(runner, mocker, caplog)
     with caplog.at_level(logging.WARNING, logger="web.runner"):
         assert asyncio.run(_run()), "revocation listener died on a Redis outage"
     assert "revocation signals unavailable" in caplog.text
+
+
+def test_the_revocation_listener_outlives_a_signal_it_cannot_read(runner, fake_redis, caplog):
+    async def _run():
+        listening = asyncio.create_task(runner._revocation_loop())
+        await listening_to_revocations(fake_redis)
+        await fake_redis.publish("autometa:revoked", "pas un tour")
+        await asyncio.sleep(0.2)
+        alive = not listening.done()
+        await stop(listening)
+        return alive
+
+    with caplog.at_level(logging.ERROR, logger="web.runner"):
+        assert asyncio.run(_run()), "revocation listener died on an unreadable signal"
+    assert "revocation listener failed" in caplog.text
 
 
 def test_cancel_all_backends_calls_get_agent_for_both_backends_when_fallback_configured(runner, mocker):
@@ -760,6 +796,28 @@ def test_heartbeat_revokes_the_local_turns_the_store_no_longer_lists(runner, moc
     runner.backend.cancel.assert_awaited_once_with("c2")
 
 
+def test_heartbeat_stops_the_engines_of_the_turns_taken_back_together_not_one_after_another(runner, mocker):
+    patch_store(mocker).beat.side_effect = lambda turn_ids: set()
+    taken_back = [make_running("c1", 1), make_running("c2", 2)]
+    runner._running = {running.turn.id: running for running in taken_back}
+    stopping = {"c1": asyncio.Event(), "c2": asyncio.Event()}
+
+    async def slow_cancel(conv_id):
+        stopping[conv_id].set()
+        await asyncio.gather(*(event.wait() for event in stopping.values()))
+
+    runner.backend.cancel = slow_cancel
+
+    async def _run():
+        heartbeat = asyncio.create_task(runner._heartbeat_loop())
+        await until(lambda: all(event.is_set() for event in stopping.values()))
+        await stop(heartbeat)
+
+    asyncio.run(_run())
+
+    assert all(running.revoked for running in taken_back)
+
+
 def test_heartbeat_stops_again_the_engines_of_a_turn_already_taken_back(runner, mocker):
     """Stop can land before the engine has started: the first cancel finds nothing to stop."""
     patch_store(mocker).beat.side_effect = lambda turn_ids: set()
@@ -807,14 +865,18 @@ def test_heartbeat_survives_a_store_error(runner, mocker, caplog):
 
 def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mocker):
     mock_store = patch_store(mocker)
-    mock_store.lost_turns.return_value = [("dead-worker", 4), ("before-the-table", None)]
-    mock_store.last_user_message_id.side_effect = {"dead-worker": 9, "before-the-table": 3}.get
+    mock_store.lost_turns.return_value = [
+        ("dead-worker", 4, "running"),
+        ("never-sent", 5, "opening"),
+        ("before-the-table", None, None),
+    ]
+    mock_store.last_user_message_id.side_effect = {"dead-worker": 9, "never-sent": 6, "before-the-table": 3}.get
     runner._running[7] = make_running("c-mine", 7)
     _, notify_done = patch_signals(mocker, runner)
 
     async def _run():
         sweep = asyncio.create_task(runner._sweep_loop())
-        await until(lambda: notify_done.await_count == 2)
+        await until(lambda: notify_done.await_count == 3)
         await stop(sweep)
 
     asyncio.run(_run())
@@ -822,14 +884,19 @@ def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mock
     assert mock_store.lost_turns.call_args.args[0] == [7]
     assert [call.args for call in mock_store.close_turn.call_args_list] == [
         ("dead-worker", LOST, 4, "*Interrompu (redémarrage serveur).*"),
+        ("never-sent", LOST, 5, "*Interrompu (la demande n'est pas partie).*"),
         ("before-the-table", LOST, None, "*Interrompu (tâche bloquée).*"),
     ]
-    assert [call.args for call in notify_done.await_args_list] == [("dead-worker", 9), ("before-the-table", 3)]
+    assert [call.args for call in notify_done.await_args_list] == [
+        ("dead-worker", 9),
+        ("never-sent", 6),
+        ("before-the-table", 3),
+    ]
 
 
 def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_lives(runner, mocker, fake_redis):
     mock_store = patch_store(mocker)
-    mock_store.lost_turns.return_value = [("played-by-old-code", None), ("old-worker-gone", None)]
+    mock_store.lost_turns.return_value = [("played-by-old-code", None, None), ("old-worker-gone", None, None)]
     mock_store.last_user_message_id.return_value = 3
     _, notify_done = patch_signals(mocker, runner)
 
@@ -848,7 +915,7 @@ def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_liv
 
 def test_sweep_signals_nothing_for_a_turn_someone_else_already_closed(runner, mocker):
     mock_store = patch_store(mocker)
-    mock_store.lost_turns.return_value = [("c1", 4)]
+    mock_store.lost_turns.return_value = [("c1", 4, "running")]
     mock_store.close_turn.return_value = None
     _, notify_done = patch_signals(mocker, runner)
 

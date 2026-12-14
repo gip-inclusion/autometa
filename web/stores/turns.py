@@ -112,6 +112,15 @@ class TurnsMixin:
                 trace_headers=turn.trace_headers,
             )
 
+    def hand_back(self, turn_id: int) -> None:
+        """Rend prêt à jouer un tour qu'un processus a pris en s'arrêtant, sans l'avoir commencé."""
+        with get_db() as session:
+            session.execute(
+                update(TurnModel)
+                .where(TurnModel.id == turn_id, TurnModel.status == "running")
+                .values(status="pending", worker=None, started_at=None, heartbeat_at=None)
+            )
+
     def release_turn(self, turn_id: int) -> None:
         """Dit que le processus qui jouait ce tour, clos par un autre, a lâché son moteur : le suivant peut partir."""
         with get_db() as session:
@@ -137,8 +146,10 @@ class TurnsMixin:
             )
             return {turn_id for turn_id, status in beaten if status == "running"}
 
-    def lost_turns(self, mine: list[int], silent: int, unsubmitted: int, legacy: int) -> list[tuple[str, int | None]]:
-        """Les tours que plus personne ne joue (conversation, tour) : muets, jamais soumis, ou d'avant la table."""
+    def lost_turns(
+        self, mine: list[int], silent: int, unsubmitted: int, legacy: int
+    ) -> list[tuple[str, int | None, str | None]]:
+        """Les tours que plus personne ne joue (conversation, tour, état) : muets, jamais soumis, ou d'avant la table."""
         now = utcnow()
         with get_db() as session:
             silent_run = and_(TurnModel.status == "running", TurnModel.heartbeat_at < now - timedelta(seconds=silent))
@@ -146,7 +157,7 @@ class TurnsMixin:
                 TurnModel.status == "opening", TurnModel.created_at < now - timedelta(seconds=unsubmitted)
             )
             lost = session.execute(
-                select(TurnModel.conversation_id, TurnModel.id).where(
+                select(TurnModel.conversation_id, TurnModel.id, TurnModel.status).where(
                     or_(silent_run, never_sent), TurnModel.id.not_in(mine)
                 )
             ).all()
@@ -160,4 +171,4 @@ class TurnsMixin:
                     .exists(),
                 )
             ).all()
-            return [*(tuple(row) for row in lost), *((conv_id, None) for conv_id in untracked)]
+            return [*(tuple(row) for row in lost), *((conv_id, None, None) for conv_id in untracked)]

@@ -1,6 +1,7 @@
 """CLI backend - spawns claude CLI process."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -228,10 +229,12 @@ class CLIBackend(AgentBackend):
                 "prompt": "",
                 "killed": None,
             }
-            async for agent_msg in self._run_attempt(
-                conversation_id, message, history, session_id, user_email, outcome
-            ):
-                yield agent_msg
+            # Why: fermer ce flux doit fermer la tentative, dont le `finally` arrête le processus et dépose la
+            # session ; un `async for` nu la laisserait à une tâche du ramasse-miettes, après la fin du tour.
+            attempt_events = self._run_attempt(conversation_id, message, history, session_id, user_email, outcome)
+            async with contextlib.aclosing(attempt_events):
+                async for agent_msg in attempt_events:
+                    yield agent_msg
 
             if outcome["exit_code"] == 0:
                 return
@@ -687,7 +690,9 @@ class CLIBackend(AgentBackend):
         except asyncio.TimeoutError:
             process.kill()
 
-        self._processes.pop(conversation_id, None)
+        # Why: pendant l'attente, le tour suivant de la conversation a pu lancer son propre processus.
+        if self._processes.get(conversation_id) is process:
+            del self._processes[conversation_id]
         return True
 
     @property
