@@ -9,7 +9,7 @@ import pytest
 
 from tests.identity import signed_in
 from tests.module_copy import module_copy
-from web import access, sharing, users
+from web import access, conversation_html, sharing, users
 from web.database import store
 from web.redis_conn import get_redis
 from web.routes import conversations
@@ -22,6 +22,7 @@ OWNER, READER, ADMIN = "alice@example.org", "bob@example.org", "boss@example.org
 GUEST, STAYER = "chloe@example.org", "dan@example.org"
 API = "/api/conversations/{}"
 BEFORE, AFTER = "written before the change", "written after the change"
+SAW_BEFORE: set[str] = set()
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,16 @@ def instance(mocker, monkeypatch):
     monkeypatch.setattr("web.config.SSE_RENDER_INTERVAL", 0)
     for email in (OWNER, READER, ADMIN, GUEST, STAYER):
         users.seen(email)
+    SAW_BEFORE.clear()
+    look = conversation_html.Live.look
+
+    def noted(live, running):
+        shown = look(live, running)
+        if shown and any(BEFORE in block["html"] for block in shown["blocks"]):
+            SAW_BEFORE.add(live.reader)
+        return shown
+
+    monkeypatch.setattr(conversation_html.Live, "look", noted)
 
 
 def running(level: str, *members: str) -> str:
@@ -83,8 +94,9 @@ def streams(app, conv_id: str, readers: list[str], change, ends: bool = True) ->
             ]
             await listening(conv_id, len(readers))
             await say(conv_id, BEFORE)
-            # Why: leaves every stream the time to render the line before the change, so that the order is known.
-            await asyncio.sleep(0.3)
+            async with asyncio.timeout(10):
+                while not SAW_BEFORE >= set(readers):
+                    await asyncio.sleep(0.01)
             await change(client)
             if ends:
                 await say(conv_id, AFTER)
