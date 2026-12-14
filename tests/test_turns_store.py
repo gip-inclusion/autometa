@@ -100,6 +100,15 @@ def test_a_conversation_has_one_open_turn_at_a_time():
     assert len(turns(conv_id)) == 1
 
 
+def test_a_conversation_freed_without_closing_its_turn_opens_no_second_one():
+    """L'ancien code, le temps d'un déploiement, libère une conversation sans connaître sa ligne de tour."""
+    conv_id, _ = ready()
+    store.update_conversation(conv_id, needs_response=False)
+
+    assert store.start_turn(conv_id, "q1") is None
+    assert len(turns(conv_id)) == 1
+
+
 def test_submitting_its_prompt_makes_the_turn_ready_to_run():
     conv_id, question_id = asked()
 

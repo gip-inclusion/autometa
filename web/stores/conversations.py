@@ -68,9 +68,12 @@ def insert_message(session, conv: ConvModel, type: str, content: str) -> Message
 
 def claim_turn(session, c: ConvModel, author: str | None = None) -> TurnModel | None:
     """Ouvre un tour dans la conversation, au nom de `author` ou de sa propriétaire, si aucun n'y tourne ; None sinon."""
+    # Why: le temps d'un déploiement, l'ancien code peut libérer une conversation sans clore la ligne de son tour ;
+    # tant qu'elle est ouverte, la conversation est prise.
+    open_row = select(TurnModel.id).where(TurnModel.conversation_id == c.id, TurnModel.status != "done").exists()
     claimed = session.execute(
         update(ConvModel)
-        .where(ConvModel.id == c.id, ConvModel.needs_response == 0)
+        .where(ConvModel.id == c.id, ConvModel.needs_response == 0, ~open_row)
         .values(needs_response=1, turn_user=author, updated_at=utcnow())
         .returning(ConvModel.id)
     )
