@@ -299,6 +299,24 @@ def test_when_slack_refuses_nothing_is_marked_and_the_admin_can_try_again(page, 
     assert told() == {finding: True}
 
 
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectTimeout("slow"), json.JSONDecodeError("Expecting value", "<html>502</html>", 0)]
+)
+def test_when_slack_cannot_say_who_the_author_is_the_admin_reads_why_and_nothing_leaves(page, in_production, failure):
+    lookup, post = in_production
+    lookup.side_effect = failure
+    finding = make_finding(make_conversation())
+    body = {"kind": "dm", "text": "Message.", "corrections": {finding: "98."}}
+
+    answers = [page("GET", URL), page("POST", URL, json=body)]
+
+    assert [(answer.status_code, answer.json()["detail"]) for answer in answers] == [
+        (502, "Slack ne répond pas : rien n'est parti, réessayer plus tard")
+    ] * 2
+    post.assert_not_called()
+    assert (told(), sends()) == ({finding: False}, [])
+
+
 def test_the_conversation_shows_the_correction_the_admin_approved_once_its_author_is_told(page):
     message = make_conversation()
     finding = make_finding(message)

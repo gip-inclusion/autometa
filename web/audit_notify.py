@@ -53,7 +53,13 @@ def destination(conversation, author: str | None) -> tuple[str, str | None]:
         return "stamp", None
     if conversation is not None and conversation.slack_thread_ts:
         return "thread", conversation.slack_channel
-    user = slack.lookup_user(config.SLACK_BOT_TOKEN, author) if author else None
+    try:
+        user = slack.lookup_user(config.SLACK_BOT_TOKEN, author) if author else None
+    # Why: an author Slack cannot look up now is not an author Slack does not know; the mark alone would be wrong.
+    except (httpx.HTTPError, ValueError) as error:
+        raise HTTPException(
+            status_code=502, detail="Slack ne répond pas : rien n'est parti, réessayer plus tard"
+        ) from error
     return ("dm", user) if user else ("stamp", None)
 
 
