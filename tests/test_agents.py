@@ -213,6 +213,26 @@ def test_a_proposal_the_agent_never_showed_is_not_confirmed(store, conversation,
     assert agents.show(proposal["id"])["status"] == "planned"
 
 
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "*Une erreur est survenue côté agent : coupure*",
+        "*Budget de 100 appels d'outils dépassé — arrêt automatique. Relancez avec une question plus ciblée.*",
+        "*Interrompu.*",
+    ],
+)
+def test_neither_what_the_agent_wrote_before_proposing_nor_a_notice_shows_the_proposal(
+    store, conversation, engine, notice
+):
+    conversations.add_message(conversation.id, "assistant", f"Je crée l'agent {SLUG} ?")
+    proposal = agents.plan(CONFIG, "Tu es analyste produit.")
+    conversations.add_message(conversation.id, "assistant", notice)
+    conversations.add_message(conversation.id, "user", "oui")
+    with pytest.raises(PermissionError, match="question jamais montrée"):
+        agents.apply(proposal["id"])
+    engine.create_pipeline.assert_not_called()
+
+
 def test_what_the_agent_writes_before_confirming_does_not_age_the_proposal(store, conversation, engine):
     proposal = agents.plan(CONFIG, "Tu es analyste produit.")
     conversation.user_replies("oui")

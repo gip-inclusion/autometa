@@ -153,7 +153,10 @@ def propose(
         | ({"owner": owner} if owner else {}),
         status="planned",
         conversation_id=conversation_id,
-        after_message_id=user_messages(session, conversation_id, 0)[1] or 0,
+        # Why: only what the agent writes once the proposal exists can show it; its text before does not.
+        after_message_id=session.scalar(
+            select(func.coalesce(func.max(Message.id), 0)).where(Message.conversation_id == conversation_id)
+        ),
     )
     session.add(proposal)
     session.flush()
