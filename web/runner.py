@@ -33,7 +33,7 @@ from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
 from .db import get_engine
-from .helpers import format_future_date, utcnow
+from .helpers import format_future_date, sanitize_for_log, utcnow
 from .otel import SpanStack, extract_trace_context, inject_trace_headers
 from .redis_conn import get_redis
 from .request_context import reset_conversation_id, set_conversation_id
@@ -164,13 +164,15 @@ class TaskRunner:
             # SSE stream doesn't see is_done()=True and close immediately.
             await (await get_redis()).delete(f"{PREFIX}:done:{conv_id}")
         except (RedisError, OSError) as error:
-            logger.warning("done marker of %s not cleared: %s", conv_id, error)
+            logger.warning("done marker of %s not cleared: %s", sanitize_for_log(conv_id), error)
         submitted = await asyncio.to_thread(
             store.submit_turn, conv_id, question_id, prompt, inject_trace_headers(), asker
         )
         if not submitted:
             # Why: Arrêter est passé entre l'ouverture du tour et sa demande ; il n'y a plus rien à jouer.
-            logger.info("Turn of question %s in %s closed before its prompt arrived", question_id, conv_id)
+            logger.info(
+                "Turn of question %s in %s closed before its prompt arrived", question_id, sanitize_for_log(conv_id)
+            )
         self.wake()
         return submitted
 
@@ -237,7 +239,7 @@ class TaskRunner:
             r = await get_redis()
             await r.publish(f"{PREFIX}:conv:{conv_id}", event)
         except (RedisError, OSError) as error:
-            logger.warning("signal %s of %s not published: %s", event, conv_id, error)
+            logger.warning("signal %s of %s not published: %s", event, sanitize_for_log(conv_id), error)
 
     async def notify_done(self, conv_id: str, question_id: int):
         try:
@@ -245,7 +247,7 @@ class TaskRunner:
             await r.set(f"{PREFIX}:done:{conv_id}", str(question_id), ex=600)
             await r.publish(f"{PREFIX}:conv:{conv_id}", f"done:{question_id}")
         except (RedisError, OSError) as error:
-            logger.warning("end of question %s of %s not published: %s", question_id, conv_id, error)
+            logger.warning("end of question %s of %s not published: %s", question_id, sanitize_for_log(conv_id), error)
 
     async def is_done(self, conv_id: str, question_id: int) -> bool:
         r = await get_redis()

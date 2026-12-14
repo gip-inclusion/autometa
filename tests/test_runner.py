@@ -942,6 +942,21 @@ def test_a_signal_redis_cannot_take_is_dropped_with_a_warning(runner, mocker, ca
     assert "not published" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [("submit", ("c1\r\nFAUX", 3, "p")), ("notify", ("c1\r\nFAUX",)), ("notify_done", ("c1\r\nFAUX", 42))],
+)
+def test_a_conversation_id_is_logged_without_its_line_breaks(runner, mocker, caplog, name, args):
+    patch_store(mocker).submit_turn.return_value = False
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    with caplog.at_level(logging.INFO, logger="web.runner"):
+        asyncio.run(getattr(runner, name)(*args))
+
+    logged = [r.getMessage() for r in caplog.records if "FAUX" in r.getMessage()]
+    assert logged and all("c1FAUX" in line and "\n" not in line for line in logged)
+
+
 @pytest.mark.parametrize("error", [RedisConnectionError("down"), OSError("no route")])
 def test_an_engine_is_not_held_as_limited_when_redis_is_unreachable(mocker, error):
     mocker.patch("web.runner.get_redis", side_effect=error)
