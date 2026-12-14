@@ -11,14 +11,16 @@ from web.models import Message as MsgModel
 # score, par demi-vie de 30 jours, pour qu'une règle remplacée ne passe pas devant celle qui la remplace. La taille
 # d'un message y est son nombre de lexèmes distincts (`length(tsvector)`), pas son nombre de mots. Un appel d'outil
 # est écrit en JSON, retours à la ligne et accents échappés (`\n`, `\u00e9`) : on cherche dans ses valeurs décodées,
-# sauf son identifiant ; un appel que Postgres ne lit pas comme un objet JSON se cherche tel quel.
+# sauf son identifiant ; un appel que Postgres ne lit pas comme un objet JSON se cherche tel quel. Postgres refuse un
+# vecteur de plus de 1 Mo : d'un message plus long (un CSV collé, un fichier écrit), seul le début est cherché, et
+# 100 000 caractères restent loin de cette limite.
 RANKED_PASSAGES = text("""
     with docs as materialized (
-        select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french',
+        select m.id, m.conversation_id, c.title, m.type, m.timestamp, to_tsvector('french', left(
             case when m.type = 'tool_use' and left(m.content, 1) = '{' and pg_input_is_valid(m.content, 'jsonb') then (
                 select string_agg(value #>> '{}', ' ')
                 from jsonb_path_query(m.content::jsonb - 'id', 'strict $.** ? (@.type() == "string")') value)
-            else m.content end) as tsv
+            else m.content end, 100000)) as tsv
         from messages m join conversations c on c.id = m.conversation_id
         where c.user_id = :user_id and c.conv_type = 'exploration'
           and c.id is distinct from :exclude_id and m.type = any(:types)
@@ -53,12 +55,12 @@ RANKED_PASSAGES = text("""
 PASSAGE_DETAILS = text(r"""
     select m.id,
            (select count(*) from messages p where p.conversation_id = m.conversation_id and p.id <= m.id) as position,
-           ts_headline('french',
+           ts_headline('french', left(
                        case when m.type = 'tool_use' and left(m.content, 1) = '{'
                                  and pg_input_is_valid(m.content, 'jsonb') then (
                            select string_agg(value #>> '{}', ' ')
                            from jsonb_path_query(m.content::jsonb - 'id', 'strict $.** ? (@.type() == "string")') value)
-                       else m.content end,
+                       else m.content end, 100000),
                        to_tsquery('french', :query),
                        'StartSel=«, StopSel=», MaxWords=48, MinWords=24') as snippet,
            case

@@ -1,5 +1,6 @@
 """Le script d'historique : il ne cherche que dans les conversations de l'utilisateur courant."""
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -289,6 +290,17 @@ def test_a_search_that_runs_too_long_is_stopped_and_says_the_history_was_not_rea
 
     assert exc.value.code == 1
     assert "Recherche interrompue" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("flag", "kind"), [("--search", "assistant"), ("--queries", "tool_use")])
+def test_a_message_too_long_to_index_whole_is_still_found_by_its_beginning(monkeypatch, capsys, flag, kind):
+    conv = conversation(ALICE, "Bonjour")
+    # Why: Postgres refuse un vecteur de plus de 1 Mo ; 40 000 empreintes distinctes en font 1,4.
+    message(conv.id, kind, "orientations " + " ".join(hashlib.md5(str(i).encode()).hexdigest() for i in range(40_000)))
+
+    run(monkeypatch, flag, "orientations")
+
+    assert "#2 " in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("flag", ["--search", "--queries"])
