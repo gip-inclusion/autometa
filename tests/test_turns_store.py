@@ -8,12 +8,13 @@ import pytest
 from sqlalchemy import select, text, update
 
 from tests.conftest import truncate_all_tables
+from web import access
 from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED
+from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -100,6 +101,15 @@ def test_a_conversation_has_one_open_turn_at_a_time():
     assert len(turns(conv_id)) == 1
 
 
+def test_a_conversation_freed_without_closing_its_turn_opens_no_second_one():
+    """L'ancien code, le temps d'un déploiement, libère une conversation sans connaître sa ligne de tour."""
+    conv_id, _ = ready()
+    store.update_conversation(conv_id, needs_response=False)
+
+    assert store.start_turn(conv_id, "q1") is None
+    assert len(turns(conv_id)) == 1
+
+
 def test_submitting_its_prompt_makes_the_turn_ready_to_run():
     conv_id, question_id = asked()
 
@@ -140,6 +150,26 @@ def test_a_ready_turn_is_taken_once_with_what_the_runner_needs():
     assert store.take_turn("worker-2") is None
     (turn,) = turns(conv_id)
     assert (turn.status, turn.worker) == ("running", "worker-1")
+
+
+def test_a_turn_handed_back_by_a_worker_that_stops_is_taken_by_the_next_one():
+    conv_id, _ = ready()
+    store.hand_back(store.take_turn("stopping").id)
+
+    (turn,) = turns(conv_id)
+    assert (turn.status, turn.worker, turn.started_at, turn.heartbeat_at) == ("pending", None, None, None)
+    assert store.take_turn("next").conversation_id == conv_id
+
+
+def test_a_turn_stopped_before_its_worker_hands_it_back_stays_closed():
+    conv_id, _ = ready()
+    taken = store.take_turn("stopping")
+    store.close_turn(conv_id, STOPPED)
+
+    store.hand_back(taken.id)
+
+    assert turns(conv_id)[0].status == "done"
+    assert store.take_turn("next") is None
 
 
 def test_turns_are_taken_oldest_first_and_an_unsubmitted_one_is_not_taken():
@@ -192,6 +222,19 @@ def test_a_clean_end_opens_the_turn_of_the_waiting_messages_ready_to_run_in_the_
     assert (done.status, done.outcome, done.prompt) == ("done", CLEAN, None)
     assert (following.id, following.status) == (closed.next.id, "pending")
     assert store.take_turn("w").id == closed.next.id
+
+
+def test_in_a_conversation_without_owner_the_waiting_messages_leave_in_the_name_of_the_turn_that_ends():
+    conv_id = store.create_conversation(user_id=None).id
+    store.update_conversation(conv_id, access=access.OPEN)
+    question_id = store.start_turn(conv_id, "q0", BOB).id
+    store.submit_turn(conv_id, question_id, "q0")
+    running = store.take_turn("w")
+    store.queue_message(conv_id, "q1", BOB)
+
+    closed = store.close_turn(conv_id, CLEAN, running.id)
+
+    assert closed.next.user == BOB
 
 
 def test_a_clean_end_with_nothing_waiting_frees_the_conversation():
@@ -261,20 +304,17 @@ def test_the_next_turn_waits_until_the_worker_of_a_stopped_turn_has_let_its_engi
 def test_a_stop_landing_while_a_worker_takes_the_turn_still_holds_the_next_one(mocker):
     conv_id, _ = ready("q0")
     locked, go_on = threading.Event(), threading.Event()
-    calls = []
 
-    def now():
-        calls.append(None)
-        # Why: le second appel de `take_turn` tombe après la prise du verrou de la ligne, avant sa validation.
-        if len(calls) == 2:
-            locked.set()
-            go_on.wait(10)
-        return utcnow()
+    def taken(*fields, **named):
+        # Why: `take_turn` rend son tour une fois la ligne verrouillée, avant de valider sa prise.
+        locked.set()
+        go_on.wait(10)
+        return Turn(*fields, **named)
 
-    mocker.patch("web.stores.turns.utcnow", side_effect=now)
+    mocker.patch("web.stores.turns.Turn", side_effect=taken)
     taking = threading.Thread(target=store.take_turn, args=("w1",))
     taking.start()
-    locked.wait(10)
+    assert locked.wait(10), "take_turn n'a pas rendu de tour"
     stopping = threading.Thread(target=store.close_turn, args=(conv_id, STOPPED))
     stopping.start()
     waits_for_a_lock()
@@ -307,6 +347,18 @@ def test_a_worker_still_beating_for_a_stopped_turn_keeps_holding_the_next_one():
     store.submit_turn(conv_id, resent.id, "q1")
 
     assert store.beat([stopped.id]) == set()
+    assert store.take_turn("w2") is None
+
+
+def test_a_turn_the_sweep_gave_back_holds_the_next_one_once_its_worker_beats_again():
+    conv_id, _ = ready("q0")
+    silent = store.take_turn("w1")
+    age(conv_id, 31, heartbeat_at=True)
+    store.close_turn(conv_id, LOST, silent.id, "*Interrompu (redémarrage serveur).*")
+    store.beat([silent.id])
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
     assert store.take_turn("w2") is None
 
 
@@ -396,9 +448,25 @@ def test_lost_turns_are_the_silent_the_never_submitted_and_the_untracked_ones():
     lost = store.lost_turns([], 30, 60, 900)
 
     assert sorted(lost, key=str) == sorted(
-        [(silent, silent_turn.id), (unsubmitted, turns(unsubmitted)[0].id), (untracked.id, None)], key=str
+        [
+            (silent, silent_turn.id, "running"),
+            (unsubmitted, turns(unsubmitted)[0].id, "opening"),
+            (untracked.id, None, None),
+        ],
+        key=str,
     )
-    assert (silent, silent_turn.id) not in store.lost_turns([silent_turn.id], 30, 60, 900)
+    assert (silent, silent_turn.id, "running") not in store.lost_turns([silent_turn.id], 30, 60, 900)
+
+
+def test_a_conversation_whose_turn_runs_is_not_untracked_however_long_it_has_written_nothing():
+    conv_id, _ = ready()
+    store.take_turn("w")
+    with get_db() as session:
+        session.execute(
+            update(ConvModel).where(ConvModel.id == conv_id).values(updated_at=utcnow() - timedelta(days=1))
+        )
+
+    assert store.lost_turns([], 30, 60, 30) == []
 
 
 def test_deleting_a_conversation_deletes_its_turns():
