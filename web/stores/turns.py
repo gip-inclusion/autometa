@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.orm import aliased
 
 from web import access
 from web.db import get_db
@@ -73,11 +74,25 @@ class TurnsMixin:
     def take_turn(self, worker: str, busy: list[str] | None = None) -> Turn | None:
         """Prend pour `worker` le plus ancien tour prêt à jouer, hors des conversations `busy` ; None s'il n'y en a pas."""
         with get_db() as session:
+            # Why: un tour arrêté dont le processus n'a pas encore lâché le moteur (clos, sans date de fin, et qui
+            # battait il y a moins de 30 s) retient le suivant : jamais deux moteurs sur une conversation, quel
+            # que soit le processus qui prend la suite.
+            stopping = aliased(TurnModel)
+            held = (
+                select(stopping.id)
+                .where(
+                    stopping.conversation_id == TurnModel.conversation_id,
+                    stopping.status == "done",
+                    stopping.ended_at.is_(None),
+                    stopping.heartbeat_at > utcnow() - timedelta(seconds=30),
+                )
+                .exists()
+            )
             # Why: SKIP LOCKED — deux processus qui demandent en même temps prennent chacun un tour différent,
             # sans s'attendre ; un tour n'est donc joué qu'une fois.
             turn = session.scalars(
                 select(TurnModel)
-                .where(TurnModel.status == "pending", TurnModel.conversation_id.not_in(busy or []))
+                .where(TurnModel.status == "pending", TurnModel.conversation_id.not_in(busy or []), ~held)
                 .order_by(TurnModel.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -99,18 +114,30 @@ class TurnsMixin:
                 refused=not access.can_write(conv, turn.user_email),
             )
 
+    def release_turn(self, turn_id: int) -> None:
+        """Dit que le processus qui jouait ce tour, clos par un autre, a lâché son moteur : le suivant peut partir."""
+        with get_db() as session:
+            session.execute(
+                update(TurnModel)
+                .where(TurnModel.id == turn_id, TurnModel.status == "done", TurnModel.ended_at.is_(None))
+                .values(ended_at=utcnow())
+            )
+
     def beat(self, turn_ids: list[int]) -> set[int]:
         """Dit de ces tours qu'ils tournent encore ; rend ceux qui sont toujours ouverts, les autres ont été clos."""
         if not turn_ids:
             return set()
         with get_db() as session:
-            alive = session.execute(
+            # Why: un tour arrêté dont le moteur vit encore bat aussi — il retient le tour suivant de sa
+            # conversation tant que ce processus le joue, pas pendant un délai fixe.
+            held = and_(TurnModel.status == "done", TurnModel.ended_at.is_(None))
+            beaten = session.execute(
                 update(TurnModel)
-                .where(TurnModel.id.in_(turn_ids), TurnModel.status == "running")
+                .where(TurnModel.id.in_(turn_ids), or_(TurnModel.status == "running", held))
                 .values(heartbeat_at=utcnow())
-                .returning(TurnModel.id)
+                .returning(TurnModel.id, TurnModel.status)
             )
-            return set(alive.scalars())
+            return {turn_id for turn_id, status in beaten if status == "running"}
 
     def lost_turns(self, mine: list[int], silent: int, unsubmitted: int, legacy: int) -> list[tuple[str, int | None]]:
         """Les tours que plus personne ne joue (conversation, tour) : muets, jamais soumis, ou d'avant la table."""

@@ -218,6 +218,66 @@ def test_a_turn_closed_by_stop_cannot_close_or_send_the_queue_of_the_turn_starte
     assert turns(conv_id)[-1].question_id == resent.id and turns(conv_id)[-1].status == "opening"
 
 
+def test_a_stop_naming_a_question_closes_only_the_turn_of_that_question():
+    conv_id, shown = ready("q0")
+    store.take_turn("w")
+    store.queue_message(conv_id, "q1")
+    chained = store.close_turn(conv_id, CLEAN).next
+
+    assert store.close_turn(conv_id, STOPPED, note="*Interrompu.*", question_id=shown) is None
+    assert store.get_conversation(conv_id).needs_response
+    assert store.close_turn(conv_id, STOPPED, question_id=chained.question_id).turn_id == chained.id
+
+
+def test_the_next_turn_waits_until_the_worker_of_a_stopped_turn_has_let_its_engine_go():
+    conv_id, _ = ready("q0")
+    stopped = store.take_turn("w1")
+    store.close_turn(conv_id, STOPPED)
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.take_turn("w2") is None
+
+    store.release_turn(stopped.id)
+    assert store.take_turn("w2").question_id == resent.id
+
+
+def test_a_stopped_turn_whose_worker_went_silent_does_not_hold_the_next_one():
+    conv_id, _ = ready("q0")
+    store.take_turn("w1")
+    store.close_turn(conv_id, STOPPED)
+    age(conv_id, 31, heartbeat_at=True)
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.take_turn("w2").question_id == resent.id
+
+
+def test_a_worker_still_beating_for_a_stopped_turn_keeps_holding_the_next_one():
+    conv_id, _ = ready("q0")
+    stopped = store.take_turn("w1")
+    store.close_turn(conv_id, STOPPED)
+    age(conv_id, 31, heartbeat_at=True)
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.beat([stopped.id]) == set()
+    assert store.take_turn("w2") is None
+
+
+@pytest.mark.parametrize("closed_by_its_worker", [True, False])
+def test_a_turn_closed_by_its_own_worker_or_never_taken_holds_nothing(closed_by_its_worker):
+    conv_id, _ = ready("q0")
+    if closed_by_its_worker:
+        store.close_turn(conv_id, FAILED, store.take_turn("w1").id)
+    else:
+        store.close_turn(conv_id, STOPPED)
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.take_turn("w2").question_id == resent.id
+
+
 def test_closing_an_idle_conversation_closes_nothing():
     conv = store.create_conversation(user_id=ALICE)
 
