@@ -690,7 +690,8 @@ async def stream_conversation(
 
 
 @router.post("/{conv_id}/cancel")
-async def cancel_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+async def cancel_conversation(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Arrête le tour en cours ; la page nomme la question du tour qu'elle montrait, pour n'arrêter que celui-là."""
     conv = store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return {"status": "not_running"}
@@ -699,8 +700,14 @@ async def cancel_conversation(conv_id: str, user_email: str = Depends(get_curren
         return JSONResponse({"error": "Permission denied"}, status_code=403)
     if not conv.needs_response:
         return {"status": "not_running"}
-
-    await runner.cancel(conv_id)
+    try:
+        # Why: la question arrive d'une page ; sans corps, ou sans elle, c'est le tour en cours qui est arrêté.
+        sent = json.loads(await request.body() or b"{}")
+        asked = None if sent.get("question") is None else int(sent["question"])
+    except ValueError, TypeError, AttributeError:
+        return JSONResponse({"error": "La question du tour à arrêter n'est pas lisible."}, status_code=400)
+    if not await runner.cancel(conv_id, asked):
+        return {"status": "not_running"}
     return {"status": "cancelled", "returned": page_entries(store.pending_messages(conv_id), "returned")}
 
 
