@@ -465,7 +465,8 @@ def test_private_is_set_after_a_yes_as_the_share_panel_sets_it_and_an_unknown_se
     conv_id = conversation(GUEST)
     turn = Turn(mocker, conv_id)
     turn.says("rends cette conversation privée")
-    forget = mocker.spy(sharing, "forget_elsewhere")
+    purged = []
+    mocker.patch.object(sharing, "forget_elsewhere", side_effect=lambda conv: purged.append((conv, state(conv)[0])))
 
     assert "réglage inconnu" in refused(conversation_sharing.change, "set", level="public")
     shown = proposed(conversation_sharing.change, "set", level="prive")
@@ -473,7 +474,7 @@ def test_private_is_set_after_a_yes_as_the_share_panel_sets_it_and_an_unknown_se
 
     assert conversation_sharing.confirm(shown["proposal"])["setting"] == "Privé"
     assert state(conv_id) == (access.RESTRICTED, {GUEST})
-    forget.assert_called_once_with(conv_id)
+    assert purged == [(conv_id, access.RESTRICTED)]
 
 
 def test_a_member_is_removed_after_a_yes_and_the_thread_says_so(mocker):

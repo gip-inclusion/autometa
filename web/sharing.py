@@ -101,8 +101,8 @@ def set_access(conv_id: str, actor: str | None, level: str, session: Session | N
     """Sa propriétaire règle qui lit et qui écrit ; faux si la conversation n'existe pas."""
     if level not in LEVELS:
         raise ValueError(level)
-    with within(session) as session:
-        conv = judged(session, conv_id, "share", actor)
+    with within(session) as db:
+        conv = judged(db, conv_id, "share", actor)
         if not conv:
             return False
         conv.access = level
@@ -110,7 +110,9 @@ def set_access(conv_id: str, actor: str | None, level: str, session: Session | N
         if conv.origin == "slack":
             conv.slack_locked = True
         conv.updated_at = utcnow()
-    if level == access.RESTRICTED:
+    # Why: les traces se retirent une fois le réglage écrit, sinon une tâche de suivi qui passe entre les deux la
+    # lirait encore ouverte ; qui donne sa session les retire après son propre commit.
+    if level == access.RESTRICTED and session is None:
         forget_elsewhere(conv_id)
     return True
 

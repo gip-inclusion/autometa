@@ -283,6 +283,8 @@ def confirm(proposal_id: str) -> dict:
         raise PermissionError(NOT_MEMBER if asked["action"] == "leave" else NOT_OWNER) from None
     except sharing.UnknownPerson as unknown:
         raise ValueError(f"{unknown} n'est pas une personne connue d'Autometa : rien n'a été changé") from None
+    if asked.get("level") == access.RESTRICTED:
+        sharing.forget_elsewhere(asked["conversation"])
     if asked["action"] == "leave":
         return {"status": "done", "conversation": asked["conversation"]}
     return {"status": "done", **show(asked["conversation"])}

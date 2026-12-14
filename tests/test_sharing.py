@@ -334,6 +334,18 @@ def test_gestures_given_a_session_are_undone_together_when_its_transaction_is():
     assert [kind for kind, _ in lines(conv_id) if kind in ("member_joined", "member_left")] == ["member_joined"] * 2
 
 
+def test_a_conversation_made_private_in_a_given_session_leaves_the_purge_to_whoever_commits_it(mocker):
+    conv_id = conversation(access.SHARED)
+    forget = mocker.patch.object(sharing, "forget_elsewhere")
+
+    with get_db() as session:
+        sharing.set_access(conv_id, OWNER, access.RESTRICTED, session=session)
+        session.rollback()
+    sharing.set_access(conv_id, OWNER, access.RESTRICTED)
+
+    forget.assert_called_once_with(conv_id)
+
+
 def test_a_copy_takes_no_member_with_it_and_leaves_those_of_the_original(client):
     conv_id = conversation(access.OPEN, GUEST)
     send(client, conv_id, NEWCOMER)
