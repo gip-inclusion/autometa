@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from lib import failure_detection, tag_suggestions
 from lib.ascii_text import fold
-from lib.job_mentions import mentioned_names
+from lib.job_mentions import job_names, mentioned_names
 from web import access
 from web.db import get_db
 from web.helpers import utcnow
@@ -172,10 +172,20 @@ def add_mentioned(conv_id: str, actor: str | None, text: str) -> list[dict]:
     if not tokens:
         return []
     with get_db() as session:
+        named = [p for p in directory(session) if p["handle"] and key(p["handle"]) in tokens]
+    # Why: un mot peut nommer un job et une personne ; il désigne alors le job. Le service n'est appelé, hors du verrou,
+    # que si le message nomme quelqu'un ; sans sa réponse, personne n'est ajouté, puisqu'être membre donne d'écrire.
+    known = job_names() if named else set()
+    if known is None:
+        return []
+    jobs = {key(name) for name in known}
+    named = [p for p in named if key(p["handle"]) not in jobs]
+    if not named:
+        return []
+    with get_db() as session:
         conv = lock_conversation(session, conv_id)
         if not conv or not access.mention_adds(conv, actor):
             return []
-        named = [p for p in directory(session) if p["handle"] and key(p["handle"]) in tokens]
         return [
             {"email": p["email"], "name": p["name"]} for p in named if join(session, conv, p["email"], added_by=actor)
         ]

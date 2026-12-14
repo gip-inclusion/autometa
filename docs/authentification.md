@@ -90,6 +90,11 @@ conversation dans Autometa n'ouvre plus rien à une personne qui n'est pas membr
 
 ## Passer d'un mode à l'autre
 
+L'application n'a aucune règle de domaine : avant la première bascule, vérifier dans Authentik ce qui en
+tient lieu, la liaison de politique de l'application, l'inscription, des adresses uniques et non
+modifiables et la revendication `email_verified`. L'admission depuis Slack ne dépend pas du mode :
+vérifier dès le déploiement que l'espace Slack exige la connexion par SSO.
+
 Aucun déploiement : une variable et un redémarrage.
 
 ```bash

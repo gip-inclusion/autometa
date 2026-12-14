@@ -465,6 +465,24 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
     assert world.store.get_conversation(conv_id).turn_user == "louis@ailleurs.example"
 
 
+def test_a_mention_left_waiting_while_nothing_runs_gets_its_turn_and_its_own_message(mocker, world):
+    web, conv_id, _ = started(mocker, world)
+    slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
+    world.store.add_message(conv_id, "assistant", "Réponse à Camille.")
+    world.store.update_conversation(conv_id, needs_response=False)
+    end = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
+
+    followed(world, web, conv_id, end)
+
+    assert [turn.user for turn in world.store.turns[1:]] == ["louis@ailleurs.example"]
+    world.runner.wake.assert_called_once_with()
+    assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
+        (LIVE, "Réponse à Camille."),
+        ("1700000902.0", "Réponse à Louis."),
+    ]
+    assert world.store.pending_messages(conv_id) == []
+
+
 def test_queued_requests_leave_in_the_order_they_came_one_turn_per_person(mocker, world):
     web, conv_id, _ = started(mocker, world)
     for user, ts, text in (

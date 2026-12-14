@@ -35,7 +35,6 @@ from web.otel import inject_trace_headers
 from web.redis_conn import get_redis
 from web.routes.conversations import generate_conversation_tags, generate_conversation_title
 from web.runner import runner
-from web.stores.conversations import MEMBER_LINES
 from web.stores.records import Conversation
 from web.stores.turns import FAILED
 
@@ -267,10 +266,8 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     """La réponse finale du tour ouvert par cette question, en blocs que Slack ne lit pas ; ou qu'il n'a pas abouti."""
     turn = store.get_thread_messages(conv_id, question_id)
     later = [message_id for message_id, kind, _ in turn if kind == "user" and message_id > question_id]
-    # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent ; la ligne
-    # de qui devient membre pendant qu'elle s'écrit non plus, et elle la couperait en deux.
+    # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent.
     said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2] != complexity.ALERT_MESSAGE]
-    said = [m for m in said if m[1] not in MEMBER_LINES]
     last = next((m for m in reversed(said) if m[1] in ("assistant", "limit") and m[2].strip()), None)
     # Why: le serveur clôt un tour arrêté, en erreur ou hors budget par une note en italique, message à part ; une
     # limite d'usage par un avis. Le dernier message du tour dit donc s'il a abouti, quoi que l'agent ait écrit avant.
@@ -474,7 +471,12 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                     question, note = latest, await asyncio.to_thread(turn_note, conv_id, latest)
                     continue
                 if not conv.needs_response:
-                    break
+                    # Why: avant que la fin d'un tour n'ouvre elle-même le suivant, celle du tour d'une autre personne
+                    # laissait la file en attente sans rien qui tourne ; ce qui en reste part ici, à sa place.
+                    if not await asyncio.to_thread(store.next_turn, conv_id):
+                        break
+                    runner.wake()
+                    continue
                 ts = ts or conv.slack_message_ts
                 moved = heard is not None and heard["data"] == "update"
                 if moved and conv.slack_message_ts and time.monotonic() - changed >= 4 and time.monotonic() >= quiet:
@@ -781,7 +783,10 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     # Why: le tour se joue au nom de la personne qui a demandé, quelle que soit la propriétaire de la conversation ;
     # ce nom est celui du tour ouvert plus haut, la demande le rend prêt à jouer.
     request = slack_context.prompt(kept, shown)
-    store.submit_turn(conv_id, question.id, request, inject_trace_headers())
+    if not store.submit_turn(conv_id, question.id, request, inject_trace_headers()):
+        # Why: le tour a été clos avant sa demande (Arrêter sur le site, ou le balayage si Slack a tardé plus d'une
+        # minute) : elle ne sera pas jouée. Le message du suivi dira l'échec, pas qu'il faut redemander.
+        whisper(web, channel, asker, thread_ts, "Votre demande n'est pas partie : redemandez-moi.")
     return conv_id, request, identity
 
 

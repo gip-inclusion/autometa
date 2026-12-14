@@ -1,7 +1,8 @@
 """Task runner: each worker takes the turns the store hands out and plays them.
 
 The `turns` table says which turn runs, on which worker and in whose name. Redis only carries signals
-(pub/sub to the pages, the `done` marker) and the engines' limit keys: losing it loses no turn.
+(pub/sub to the pages and to the worker of a stopped turn, the `done` marker) and the engines' limit keys:
+losing it loses no turn.
 """
 
 import asyncio
@@ -32,7 +33,7 @@ from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
 from .db import get_engine
-from .helpers import format_future_date, utcnow
+from .helpers import format_future_date, sanitize_for_log, utcnow
 from .otel import SpanStack, extract_trace_context, inject_trace_headers
 from .redis_conn import get_redis
 from .request_context import reset_conversation_id, set_conversation_id
@@ -131,7 +132,7 @@ class TaskRunner:
     async def _serve(self):
         while not await self._schema_ready():
             await asyncio.sleep(5)
-        await asyncio.gather(self._consumer_loop(), self._heartbeat_loop(), self._sweep_loop())
+        await asyncio.gather(self._consumer_loop(), self._heartbeat_loop(), self._sweep_loop(), self._revocation_loop())
 
     async def _schema_ready(self) -> bool:
         try:
@@ -163,11 +164,13 @@ class TaskRunner:
             # SSE stream doesn't see is_done()=True and close immediately.
             await (await get_redis()).delete(f"{PREFIX}:done:{conv_id}")
         except (RedisError, OSError) as error:
-            logger.warning("done marker of %s not cleared: %s", conv_id, error)
+            logger.warning("done marker of %s not cleared: %s", sanitize_for_log(conv_id), error)
         submitted = await asyncio.to_thread(store.submit_turn, conv_id, question_id, prompt, inject_trace_headers())
         if not submitted:
             # Why: Arrêter est passé entre l'ouverture du tour et sa demande ; il n'y a plus rien à jouer.
-            logger.info("Turn of question %s in %s closed before its prompt arrived", question_id, conv_id)
+            logger.info(
+                "Turn of question %s in %s closed before its prompt arrived", question_id, sanitize_for_log(conv_id)
+            )
         self.wake()
         return submitted
 
@@ -184,10 +187,39 @@ class TaskRunner:
             # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux.
             return False
         await self.notify_done(conv_id, last)
-        running = self._running.get(closed.turn_id) if closed else None
+        if closed and closed.turn_id:
+            await self._take_back(closed.turn_id)
+        return True
+
+    async def _take_back(self, turn_id: int) -> None:
+        """Reprend un tour à la tâche qui le joue : ici aussitôt, dans un autre processus par un signal Redis."""
+        running = self._running.get(turn_id)
         if running:
             await self._revoke(running)
-        return True
+            return
+        try:
+            await (await get_redis()).publish(f"{PREFIX}:revoked", turn_id)
+        except (RedisError, OSError) as error:
+            logger.warning("revocation of turn %s not published, the heartbeat carries it: %s", turn_id, error)
+
+    async def _revocation_loop(self):
+        while True:
+            try:
+                pubsub = (await get_redis()).pubsub()
+                try:
+                    await pubsub.subscribe(f"{PREFIX}:revoked")
+                    while True:
+                        # Why: un délai explicite rend None au silence, là où une lecture sans délai lèverait.
+                        signal = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
+                        running = self._running.get(int(signal["data"])) if signal else None
+                        if running:
+                            await self._revoke(running)
+                finally:
+                    await pubsub.aclose()
+            except (RedisError, OSError) as error:
+                # Why: sans Redis, un tour clos ailleurs est repris au battement suivant, 2 s au plus.
+                logger.warning("revocation signals unavailable: %s", error)
+                await asyncio.sleep(2)
 
     async def _revoke(self, running: Running) -> None:
         """Reprend son tour à une tâche de ce processus : elle n'écrit plus, et ses moteurs s'arrêtent."""
@@ -205,7 +237,7 @@ class TaskRunner:
             r = await get_redis()
             await r.publish(f"{PREFIX}:conv:{conv_id}", event)
         except (RedisError, OSError) as error:
-            logger.warning("signal %s of %s not published: %s", event, conv_id, error)
+            logger.warning("signal %s of %s not published: %s", event, sanitize_for_log(conv_id), error)
 
     async def notify_done(self, conv_id: str, question_id: int):
         try:
@@ -213,7 +245,7 @@ class TaskRunner:
             await r.set(f"{PREFIX}:done:{conv_id}", str(question_id), ex=600)
             await r.publish(f"{PREFIX}:conv:{conv_id}", f"done:{question_id}")
         except (RedisError, OSError) as error:
-            logger.warning("end of question %s of %s not published: %s", question_id, conv_id, error)
+            logger.warning("end of question %s of %s not published: %s", question_id, sanitize_for_log(conv_id), error)
 
     async def is_done(self, conv_id: str, question_id: int) -> bool:
         r = await get_redis()
@@ -266,7 +298,7 @@ class TaskRunner:
                 alive = await asyncio.to_thread(store.beat, mine)
                 for turn_id in set(mine) - alive:
                     running = self._running.get(turn_id)
-                    # Why: le tour a été clos ailleurs (Arrêter reçu par un autre processus, balayage) : la
+                    # Why: le tour a été clos ailleurs (Arrêter dont le signal s'est perdu, balayage) : la
                     # tâche qui le joue encore ici s'arrête d'écrire. Un tour déjà repris y repasse tant que sa
                     # tâche vit : Arrêter a pu tomber avant que son moteur démarre, sans rien trouver à arrêter.
                     if running:
@@ -281,9 +313,12 @@ class TaskRunner:
             try:
                 # Why: un tour muet depuis 30 s (15 battements manqués) n'a plus de processus ; un tour ouvert
                 # depuis 60 s sans demande non plus (elle arrive en 5 s au plus) ; un tour d'avant la table, sans
-                # ligne, attend 15 min comme avant. Les tours de ce processus-ci ne sont jamais perdus pour lui.
-                lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 900)
+                # ligne, dès que plus aucun processus de l'ancien code ne le joue. Les tours de ce processus-ci ne
+                # sont jamais perdus pour lui.
+                lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 30)
                 for conv_id, turn_id in lost:
+                    if turn_id is None and await played_by_old_code(conv_id):
+                        continue
                     await self._release(conv_id, turn_id)
             except Exception:
                 # Why: a sweep glitch (DB blip) must never kill the loop it runs in.
@@ -761,6 +796,19 @@ async def is_limited(backend: str) -> bool:
     except (RedisError, OSError) as error:
         # Why: Redis en panne ne doit pas arrêter les tours ; sans sa clé, le moteur est tenu pour disponible.
         logger.warning("limit key of %s unreadable, engine assumed available: %s", backend, error)
+        return False
+
+
+async def played_by_old_code(conv_id: str) -> bool:
+    """Vrai si un processus d'avant la table `turns`, toujours en vie, joue cette conversation."""
+    # Why: au déploiement, l'ancien code sert encore le temps que le nouveau démarre. Ses tours n'ont pas de ligne ;
+    # il les disait par ces clés, `running:` posée par la conversation qu'il joue, `worker:` tant qu'il bat (30 s).
+    try:
+        r = await get_redis()
+        worker = await r.get(f"{PREFIX}:running:{conv_id}")
+        return bool(worker) and bool(await r.exists(f"{PREFIX}:worker:{worker}"))
+    except (RedisError, OSError) as error:
+        logger.warning("old-code keys unreadable, conversation released: %s", error)
         return False
 
 

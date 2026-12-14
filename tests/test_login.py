@@ -134,6 +134,23 @@ def test_a_page_asked_by_a_browser_is_sent_to_login_with_its_address(app_mode, c
     assert response.headers["location"] == "/login?next=%2Fc%2Fabc%3Fx%3D1"
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/connaissances/sites/mon%20site.md",
+        "/connaissances/a%3Fb.md?x=1",
+        "/connaissances/a%23b.md",
+        "/connaissances/a%2Fb.md",
+    ],
+    ids=["espace", "point d'interrogation", "dièse", "barre oblique"],
+)
+def test_after_login_the_browser_comes_back_to_the_address_it_asked_as_it_wrote_it(app_mode, client, address):
+    refused = client.get(address, headers={"Accept": "text/html"})
+    wanted = parse_qs(urlsplit(refused.headers["location"]).query)["next"][0]
+
+    assert sign_in(client, MEMBER, wanted=wanted).headers["location"] == address
+
+
 @pytest.mark.parametrize("mode", ["proxy", "app"])
 @pytest.mark.parametrize(
     ("origin", "allowed"), [("https://tableaux.example.org", True), ("https://ailleurs.example.org", False)]
@@ -280,6 +297,14 @@ def test_a_return_address_cannot_be_used_twice(app_mode, client):
 )
 def test_after_login_only_an_address_of_this_site_is_followed(app_mode, client, wanted):
     assert sign_in(client, MEMBER, wanted=wanted).headers["location"] == "/"
+
+
+@pytest.mark.parametrize(("length", "followed"), [(1024, True), (1025, False), (5000, False)])
+def test_an_address_too_long_for_the_session_cookie_is_dropped_for_the_home_page(app_mode, client, length, followed):
+    wanted = "/rechercher?q=".ljust(length, "x")
+
+    assert len(client.get("/login", params={"next": wanted}).headers["set-cookie"]) < 4096
+    assert sign_in(client, MEMBER, wanted=wanted).headers["location"] == (wanted if followed else "/")
 
 
 def tampered(cookie: dict) -> dict:

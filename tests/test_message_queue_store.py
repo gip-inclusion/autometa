@@ -609,6 +609,22 @@ def test_someone_who_can_no_longer_write_has_their_waiting_message_handed_back_n
     assert contents(conv.id, "returned") == ["q2"]
 
 
+def test_messages_left_waiting_while_nothing_runs_leave_in_a_turn_of_the_first_author():
+    conv = make_conversation(level=access.OPEN)
+    store.queue_message(conv.id, "de Bob", BOB)
+    store.queue_message(conv.id, "d'Alice")
+    store.update_conversation(conv.id, needs_response=False)
+
+    turn = store.next_turn(conv.id)
+
+    assert (turn.prompt, turn.user) == ("de Bob", BOB)
+    assert store.next_turn(conv.id) is None
+    assert contents(conv.id, "waiting") == ["d'Alice"]
+    read = store.get_conversation(conv.id)
+    assert (read.needs_response, read.turn_user, read.messages[-1].content) == (True, BOB, "de Bob")
+    assert store.next_turn(make_conversation(running=False).id) is None
+
+
 def test_the_queue_goes_past_someone_who_can_no_longer_write_to_the_next_author():
     conv = make_conversation(level=access.OPEN)
     store.queue_message(conv.id, "de Bob", BOB)
