@@ -22,7 +22,7 @@ from web.stores.conversations import FROM_CHANNEL as FROM_CHANNEL_LINE
 from web.stores.conversations import MEMBER_LINES
 from web.stores.turns import FAILED
 
-LOUIS, NOA, ADMIN = "louis@ailleurs.example", "noa@inclusion.gouv.fr", "admin@inclusion.gouv.fr"
+LOUIS, NOA, ADMIN = "louis@inclusion.gouv.fr", "noa@inclusion.gouv.fr", "admin@inclusion.gouv.fr"
 PUBLIC = {"is_channel": True, "is_private": False}
 PRIVATE = {"is_channel": True, "is_private": True}
 EVERYONE = ["U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9", "U10", BOT]
@@ -383,7 +383,7 @@ def test_members_taken_from_the_channel_are_there_from_the_creation_under_one_li
     web.conversations_members.return_value = {"members": EVERYONE}
 
     conv_id, _, _ = slack_ask.begin(web, EVENT)
-    sharing.add_member(conv_id, OWNER, "louis@ailleurs.example")
+    sharing.add_member(conv_id, OWNER, "louis@inclusion.gouv.fr")
     users.seen("zoe@example.org", "Zoé Leroy")
     sharing.add_member(conv_id, OWNER, "zoe@example.org")
 

@@ -453,16 +453,16 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
     followed(world, web, conv_id, first, second)
 
     assert [(turn.conversation_id, turn.user) for turn in world.store.turns[1:]] == [
-        (conv_id, "louis@ailleurs.example")
+        (conv_id, "louis@inclusion.gouv.fr")
     ]
-    assert world.store.turns[-1].prompt == "Louis D. (louis@ailleurs.example) : et par région ?"
+    assert world.store.turns[-1].prompt == "Louis D. (louis@inclusion.gouv.fr) : et par région ?"
     world.runner.wake.assert_not_called()
     assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
         (LIVE, "Réponse à Camille."),
         ("1700000902.0", "Réponse à Louis."),
     ]
     assert world.store.pending_messages(conv_id) == []
-    assert world.store.get_conversation(conv_id).turn_user == "louis@ailleurs.example"
+    assert world.store.get_conversation(conv_id).turn_user == "louis@inclusion.gouv.fr"
 
 
 def test_a_mention_left_waiting_while_nothing_runs_gets_its_turn_and_its_own_message(mocker, world):
@@ -474,7 +474,7 @@ def test_a_mention_left_waiting_while_nothing_runs_gets_its_turn_and_its_own_mes
 
     followed(world, web, conv_id, end)
 
-    assert [turn.user for turn in world.store.turns[1:]] == ["louis@ailleurs.example"]
+    assert [turn.user for turn in world.store.turns[1:]] == ["louis@inclusion.gouv.fr"]
     world.runner.wake.assert_called_once_with()
     assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
         (LIVE, "Réponse à Camille."),
@@ -497,9 +497,9 @@ def test_queued_requests_leave_in_the_order_they_came_one_turn_per_person(mocker
     followed(world, web, conv_id, *ends)
 
     assert [(turn.prompt, turn.user) for turn in world.store.turns[1:]] == [
-        ("Louis D. (louis@ailleurs.example) : Louis 2", "louis@ailleurs.example"),
+        ("Louis D. (louis@inclusion.gouv.fr) : Louis 2", "louis@inclusion.gouv.fr"),
         ("Noa (noa@inclusion.gouv.fr) : Noa", "noa@inclusion.gouv.fr"),
-        ("Louis D. (louis@ailleurs.example) : Louis 3", "louis@ailleurs.example"),
+        ("Louis D. (louis@inclusion.gouv.fr) : Louis 3", "louis@inclusion.gouv.fr"),
     ]
     asked = [content for _, kind, content in world.store.messages[conv_id] if kind == "user"]
     assert [text.rsplit(" : ", 1)[-1] for text in asked[1:]] == ["Louis 1", "Louis 2", "Noa", "Louis 3"]
@@ -522,7 +522,7 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
     ]
     asked = [content for _, kind, content in world.store.messages[conv_id] if kind == "user"]
     assert asked[1:] == ["de Camille, par Slack", "de Camille, sur le site"]
-    assert "louis@ailleurs.example" not in [turn.user for turn in world.store.turns]
+    assert "louis@inclusion.gouv.fr" not in [turn.user for turn in world.store.turns]
     world.runner.wake.assert_not_called()
 
 
@@ -545,7 +545,7 @@ def test_a_failure_while_taking_up_the_next_turn_does_not_stop_the_follower(mock
 
     assert "panne, nouvel essai dans 10 s" in caplog.text
     assert texts(web)[-1] == "Réponse à Louis."
-    assert [turn.user for turn in world.store.turns[1:]] == ["louis@ailleurs.example"]
+    assert [turn.user for turn in world.store.turns[1:]] == ["louis@inclusion.gouv.fr"]
 
 
 def test_the_final_answer_waits_in_the_coroutine_and_keeps_the_followers_lock_alive(mocker, world):
