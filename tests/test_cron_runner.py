@@ -817,17 +817,6 @@ def test_the_cron_entry_point_counts_degraded_runs_apart(monkeypatch, mocker, ca
     assert "Done: 1 succeeded, 1 degraded, 1 failed" in capsys.readouterr().out
 
 
-def test_the_cron_entry_point_does_not_report_to_sentry(monkeypatch, mocker):
-    monkeypatch.setattr("sys.argv", ["cron", "--batch", "maintenance"])
-    mocker.patch.object(cron, "setup_logging")
-    mocker.patch.object(cron, "run_all", return_value=[])
-    init = mocker.patch("sentry_sdk.init")
-
-    cron.main()
-
-    init.assert_not_called()
-
-
 @pytest.mark.parametrize("option", ["--budget", "--workers"])
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_the_cron_entry_point_refuses_a_budget_or_workers_that_is_not_positive(

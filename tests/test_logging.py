@@ -1,4 +1,3 @@
-import importlib
 import io
 import json
 import logging
@@ -7,6 +6,7 @@ import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
+from web.environment import Environment
 from web.log import CorrelationFilter, build_json_formatter, setup_logging
 from web.request_context import (
     current_client_ip,
@@ -214,20 +214,8 @@ def test_cron_main_calls_setup_logging(mocker):
     setup.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    "env_value,expected",
-    [(None, "dev"), ("staging", "staging"), ("prod", "prod")],
-)
-def test_deployment_environment_reads_from_env(monkeypatch, env_value, expected):
-    if env_value is None:
-        monkeypatch.delenv("AUTOMETA_ENV", raising=False)
-    else:
-        monkeypatch.setenv("AUTOMETA_ENV", env_value)
-    from web import config
-
-    try:
-        importlib.reload(config)
-        assert config.SENTRY_ENVIRONMENT == expected
-    finally:
-        monkeypatch.delenv("AUTOMETA_ENV", raising=False)
-        importlib.reload(config)
+@pytest.mark.parametrize("env", list(Environment))
+def test_logs_carry_the_deployment_environment(monkeypatch, env):
+    monkeypatch.setattr("web.log.config.ENV", env)
+    entry = json.loads(build_json_formatter().format(_make_record()))
+    assert entry["resource"]["deployment.environment"] == env.value

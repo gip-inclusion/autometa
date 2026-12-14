@@ -1,16 +1,14 @@
-"""Run alembic migrations on deploy, reporting failures to Sentry."""
+"""Run alembic migrations on deploy."""
 
 import logging
 import subprocess
 import sys
 import time
 
-import sentry_sdk
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from web.db import get_engine
-from web.sentry import init_sentry
 
 logger = logging.getLogger(__name__)
 
@@ -37,20 +35,11 @@ def wait_for_database(timeout: float = DATABASE_WAIT_SECONDS) -> bool:
 
 def main() -> int:
     if not wait_for_database():
-        init_sentry()
-        sentry_sdk.capture_message("Deploy migration aborted: database never became reachable", level="error")
+        logger.error("Deploy migration aborted: database never became reachable")
         return 1
     result = subprocess.run(["alembic", "upgrade", "head"])
     if result.returncode != 0:
         logger.error("alembic upgrade head failed (exit code %s)", result.returncode)
-        init_sentry()
-        try:
-            sentry_sdk.capture_message(
-                f"Deploy migration failed: alembic upgrade head exited {result.returncode}",
-                level="error",
-            )
-        except Exception:  # Why: never let alerting failure mask the original migration failure
-            logger.exception("failed to report migration failure to Sentry")
     return result.returncode
 
 
