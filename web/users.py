@@ -54,11 +54,9 @@ def heard_of(email: str, name: str | None = None, slack_id: str | None = None, s
     email = email.lower()
     if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         with within(session) as session:
-            # Why: un compte Slack déjà tenu par une autre adresse y reste ; la personne entre quand même, avec son nom.
-            if slack_id and session.scalar(select(User.email).where(User.slack_id == slack_id)):
-                slack_id = None
-            row = insert(User).values(email=email, name=name, slack_id=slack_id)
-            session.execute(row.on_conflict_do_nothing(index_elements=[User.email]))
+            # Why: une adresse ou un compte Slack déjà connus, même d'un autre processus à l'instant, ne font pas une
+            # seconde personne : sous une autre adresse, c'est la même.
+            session.execute(insert(User).values(email=email, name=name, slack_id=slack_id).on_conflict_do_nothing())
 
 
 def email_columns() -> list[Column]:
