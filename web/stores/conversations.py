@@ -863,7 +863,12 @@ class ConversationsMixin:
             if turn and question_id is not None and turn.question_id != question_id:
                 return None
             if turn:
-                turn.status, turn.outcome, turn.ended_at, turn.prompt = "done", outcome, utcnow(), None
+                # Why: clos par un autre que le processus qui le joue (Arrêter), un tour en cours garde son moteur
+                # quelques secondes. Sans date de fin, il retient le tour suivant de la conversation (`take_turn`)
+                # jusqu'à ce que ce processus l'ait lâché (`release_turn`) ou se soit tu.
+                held = turn.status == "running" and turn_id is None
+                turn.status, turn.outcome, turn.prompt = "done", outcome, None
+                turn.ended_at = None if held else utcnow()
                 session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
