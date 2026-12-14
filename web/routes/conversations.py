@@ -790,7 +790,12 @@ async def cancel_conversation(conv_id: str, request: Request, user_email: str = 
     conv = store.get_conversation(conv_id, include_messages=False)
     if not conv or not conv.needs_response:
         return {"status": "not_running"}
-    asked = (await request.json()).get("question") if await request.body() else None
+    try:
+        # Why: la question arrive d'une page ; sans corps, ou sans elle, c'est le tour en cours qui est arrêté.
+        sent = json.loads(await request.body() or b"{}")
+        asked = None if sent.get("question") is None else int(sent["question"])
+    except ValueError, TypeError, AttributeError:
+        return JSONResponse({"error": "La question du tour à arrêter n'est pas lisible."}, status_code=400)
     if not await runner.cancel(conv_id, asked):
         return {"status": "not_running"}
     returned = page_entries(store.pending_messages(conv_id), "returned", user_email, conv.user_id)
