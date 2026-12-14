@@ -7,7 +7,7 @@ import sys
 
 from sqlalchemy.exc import OperationalError
 
-from web import config
+from web import audit_marks, config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
 
@@ -34,7 +34,23 @@ def cited_conversation(cited: str):
     return conversation
 
 
-def print_messages(messages) -> None:
+def audit_note(mark: audit_marks.Mark, indent: str = "") -> tuple[str, str]:
+    """Pour un message dont l'audit a corrigé ou signalé un point : une étiquette, et les corrections, une par ligne."""
+    # Why: mesuré au rejeu, dire de chaque passage s'il a été audité fait écarter à l'agent des acquis justes ; une
+    # étiquette ne vise qu'un point du message, et un signalement non vérifié invite à revérifier, sans rien retirer.
+    if mark.level == "flagged":
+        return " [un point signalé par l'audit, non vérifié : revérifier la méthode avant de la reprendre]", ""
+    # Why: dire qu'un point est faux sans dire lequel ferait douter de tout le message.
+    if mark.level != "invalidated" or not mark.corrections:
+        return "", ""
+    lines = [f"\n{indent}Correction de l'audit : " + re.sub(r"\s+", " ", c) for c in mark.corrections]
+    return " [un point corrigé par l'audit]", "".join(lines)
+
+
+def print_messages(messages, corrected: bool) -> None:
+    # Why: les constats de l'audit sont réservés aux admins ; leur correction ne se montre qu'à l'auteur de la
+    # conversation, pas à qui la lit par son lien.
+    marks = audit_marks.marks(message.id for message in messages) if corrected else {}
     for message in messages:
         content = message.content
         if message.type == "tool_use":
@@ -44,9 +60,13 @@ def print_messages(messages) -> None:
                 content = content[:6000]
         elif message.type == "tool_result":
             content = content[:1500]
-        # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre.
-        content = re.sub(r"(?m)^(?=--- #)", "│ ", content)
-        print(f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}\n{content}")
+        # Why: un message cité, ou une sortie d'outil, ne doit pas pouvoir se faire passer pour l'en-tête d'un autre ni pour une
+        # correction de l'audit.
+        content = re.sub(r"(?m)^(?=--- #|Correction de l'audit)", "│ ", content)
+        label, corrections = audit_note(marks[message.id]) if corrected else ("", "")
+        print(
+            f"\n--- #{message.position} {message.type} {message.timestamp:%Y-%m-%d %H:%M}{label}{corrections}\n{content}"
+        )
 
 
 def outcome(output: str | None) -> str:
@@ -76,6 +96,7 @@ def search(text: str, types: tuple[str, ...], user_email: str) -> None:
         by_conversation.setdefault(hit.conversation_id, []).append(hit)
     shown = {cid: found[:3] for cid, found in list(by_conversation.items())[:8]}
     details = store.passage_details([hit.id for found in shown.values() for hit in found], words)
+    marks = audit_marks.marks(details)
     print("Passages les plus proches, les plus récents favorisés. Chaque passage porte sa date.")
     for cid, found in shown.items():
         dates = [hit.timestamp for hit in by_conversation[cid]]
@@ -86,9 +107,9 @@ def search(text: str, types: tuple[str, ...], user_email: str) -> None:
         for hit in found:
             detail = details[hit.id]
             status = outcome(detail.output) if hit.type == "tool_use" else ""
-            print(
-                f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status} : {' '.join(detail.snippet.split())}"
-            )
+            label, corrections = audit_note(marks[hit.id], indent="    ")
+            snippet = " ".join(detail.snippet.split())
+            print(f"  #{detail.position} {hit.timestamp:%Y-%m-%d} {hit.type}{status}{label} : {snippet}{corrections}")
 
 
 def main() -> None:
@@ -129,14 +150,15 @@ def main() -> None:
         first, last = max(args.at - args.span, 1), args.at + args.span
         # Why: les appels d'outils, leurs sorties et le fil Slack ne se relisent que dans ses propres conversations ;
         # d'une conversation citée par son lien, seuls les échanges se lisent, comme avec --show.
-        types = (*SEARCHED, "tool_use", "tool_result") if conversation.user_id == user_email else EXCHANGES
+        own = conversation.user_id == user_email
+        types = (*SEARCHED, "tool_use", "tool_result") if own else EXCHANGES
         print(f"# {conversation.title or 'Sans titre'} — messages #{first} à #{last}")
-        print_messages(store.read_messages(conversation.id, types, first, last))
+        print_messages(store.read_messages(conversation.id, types, first, last), corrected=own)
     else:
         conversation = cited_conversation(args.show)
         print(f"# {conversation.title or 'Sans titre'} ({conversation.user_id})")
         # Why: les appels d'outils et leurs sorties noieraient les échanges, que l'agent tronque au-delà d'une taille.
-        print_messages(store.read_messages(conversation.id, EXCHANGES))
+        print_messages(store.read_messages(conversation.id, EXCHANGES), corrected=conversation.user_id == user_email)
 
 
 if __name__ == "__main__":

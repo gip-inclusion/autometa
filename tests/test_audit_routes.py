@@ -185,16 +185,21 @@ def test_the_criterion_definition_explains_the_code(get):
     assert '<span class="audit-item-what">Donnée mal reportée</span>' in get("/audit/findings?days=0").text
 
 
-def test_the_criteria_tab_says_which_criteria_are_about_personal_data(get):
+@pytest.mark.parametrize(
+    ("flag", "said"),
+    [
+        ("personal_data", "données personnelles : ni prévenu"),
+        ("about_content", "contenu : un incident dit la réponse fausse"),
+    ],
+)
+def test_the_criteria_tab_shows_the_flags_of_each_criterion(get, flag, said):
     with get_db() as session:
         session.add_all(
-            AuditCriterion(
-                code=code, family="G", definition=code, detection="lecture", status="active", personal_data=personal
-            )
-            for code, personal in {"G35": True, "G36": False}.items()
+            AuditCriterion(code=code, family="G", definition=code, detection="lecture", status="active", **{flag: on})
+            for code, on in {"G35": True, "G36": False}.items()
         )
 
-    assert get("/audit/criteria").text.count("données personnelles : ni prévenu") == 1
+    assert get("/audit/criteria").text.count(said) == 1
 
 
 def test_issues_group_the_counts_of_their_findings_by_severity(get):
