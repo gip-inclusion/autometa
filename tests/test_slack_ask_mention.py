@@ -430,7 +430,7 @@ def test_a_request_whose_turn_was_given_back_before_it_left_says_so_in_the_threa
 
     def slow_slack(**given):
         # Why: Slack a tant tardé que le balayage a rendu le tour, ouvert sans sa demande depuis plus d'une minute.
-        world.store.close_turn(next(iter(world.store.convs)), LOST, note="*Interrompu (redémarrage serveur).*")
+        world.store.close_turn(next(iter(world.store.convs)), LOST, note="*Interrompu (la demande n'est pas partie).*")
         return post(**given)
 
     web.chat_postMessage.side_effect = slow_slack
