@@ -178,6 +178,18 @@ def test_a_message_slack_did_not_take_is_said_not_sent_and_can_be_asked_again(cl
     assert slack.post.call_count == 2
 
 
+def test_a_request_an_error_stops_on_the_way_can_be_asked_again_at_once(client, slack):
+    conv_id = conversation(owner=UNLISTED)
+    slack.lookup.side_effect = KeyError("user")
+
+    with pytest.raises(KeyError):
+        ask(client, conv_id)
+    slack.lookup.configure_mock(side_effect=None, return_value="U0FOUND")
+
+    assert SENT in ask(client, conv_id).text
+    assert [to for to, _ in texts(slack)] == ["U0FOUND"]
+
+
 @pytest.mark.parametrize("conv_id", [new_conv_id(), "not-an-id", "A" * 40])
 def test_a_conversation_that_does_not_exist_cannot_be_asked_for(client, slack, conv_id):
     assert ask(client, conv_id).status_code == 404
