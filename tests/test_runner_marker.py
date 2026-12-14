@@ -7,7 +7,8 @@ import pytest
 
 from web import runner
 from web.agents.base import AgentMessage
-from web.runner import EngineTurn, TaskRunner
+from web.runner import EngineTurn, Running, TaskRunner
+from web.stores.turns import Closed, Turn
 
 
 def _stream(*msgs):
@@ -23,7 +24,8 @@ def fake_redis():
     return fakeredis.aioredis.FakeRedis(decode_responses=True)
 
 
-def _make(mocker, fake_redis, *events):
+def _play(mocker, fake_redis, *events):
+    """Joue sur le moteur cli, session sess-1, le tour de la question 7 fait de ces événements."""
     mocker.patch("web.runner.config.AGENT_BACKEND", "cli")
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
     mocker.patch("web.runner.get_redis", return_value=fake_redis)
@@ -34,10 +36,12 @@ def _make(mocker, fake_redis, *events):
     mocker.patch.object(runner.store, "update_conversation")
     mocker.patch.object(runner.store, "get_conversation", return_value=None)
     mocker.patch.object(runner.store, "add_message", return_value=mocker.Mock(id=99))
+    mocker.patch.object(runner.store, "close_turn", return_value=Closed(1))
+    mocker.patch("web.runner.prepare_turn", return_value=EngineTurn("cli", "sess-1", [], 7))
     backend = mocker.MagicMock()
     backend.send_message = _stream(*events)
     mocker.patch("web.runner.get_agent", return_value=backend)
-    return TaskRunner()
+    asyncio.run(TaskRunner()._run_turn(Running(Turn(1, "c1", 7, "p", None))))
 
 
 @pytest.mark.parametrize(
@@ -52,9 +56,8 @@ def test_the_marker_moves_to_the_question_whatever_the_outcome(mocker, fake_redi
     """B2 : la session du moteur contient la question dès qu'il l'a reçue — réussite, erreur ou
     annulation, le prochain rattrapage ne doit pas la lui renvoyer."""
     set_state = mocker.patch.object(runner.store, "set_engine_state")
-    r = _make(mocker, fake_redis, event)
 
-    asyncio.run(r._run_agent("c1", "p", None, None, EngineTurn("cli", "sess-1", [], 7)))
+    _play(mocker, fake_redis, event)
 
     set_state.assert_called_once_with("c1", "cli", session_id="sess-1", seen_through=7)
 
@@ -65,9 +68,8 @@ def test_a_limited_turn_stops_the_marker_just_before_its_question(mocker, fake_r
     set_state = mocker.patch.object(runner.store, "set_engine_state")
     mocker.patch("web.runner.mark_backend_limited", new=mocker.AsyncMock())
     limit = AgentMessage(type="limit", content="limite", raw={"reset": "2026-09-08T20:00:00+00:00"})
-    r = _make(mocker, fake_redis, AgentMessage(type="assistant", content="en cours"), limit)
 
-    asyncio.run(r._run_agent("c1", "p", None, None, EngineTurn("cli", "sess-1", [], 7)))
+    _play(mocker, fake_redis, AgentMessage(type="assistant", content="en cours"), limit)
 
     set_state.assert_called_once_with("c1", "cli", session_id="sess-1", seen_through=6)
 
@@ -86,6 +88,6 @@ def test_a_primary_back_from_its_limit_catches_up_on_the_fallback_turns(mocker):
     mocker.patch.object(runner.session_sync, "download_session")
     mocker.patch.object(runner.session_sync, "get_session_path", return_value=mocker.Mock(exists=lambda: True))
 
-    turn = runner.prepare_turn("c1", "cli")
+    turn = runner.prepare_turn("c1", "cli", 9)
 
     assert [e["content"] for e in turn.history] == ["Q1", "R1 du secours"]

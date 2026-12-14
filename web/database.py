@@ -23,6 +23,7 @@ from web.stores.records import (
 )
 from web.stores.reports import ReportsMixin
 from web.stores.tags import TagsMixin
+from web.stores.turns import TurnsMixin
 
 __all__ = [
     "VALID_CONVERSATION_COLUMNS",
@@ -46,6 +47,7 @@ __all__ = [
 
 class ConversationStore(
     ConversationsMixin,
+    TurnsMixin,
     PinsMixin,
     FavoritesMixin,
     ReportsMixin,

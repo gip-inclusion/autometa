@@ -3,8 +3,7 @@
 import json
 import logging
 import uuid
-from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import case, func, or_, select, update
@@ -17,6 +16,7 @@ from web.models import Conversation as ConvModel
 from web.models import Message as MsgModel
 from web.models import PinnedItem as PinModel
 from web.models import Report as ReportModel
+from web.models import Turn as TurnModel
 from web.models import UploadedFile as FileModel
 from web.models import UsageEvent as UsageEventModel
 from web.redaction import redact
@@ -29,6 +29,7 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
+from web.stores.turns import CLEAN, LOST, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
@@ -65,15 +66,33 @@ def insert_message(session, conv: ConvModel, type: str, content: str) -> Message
     return msg
 
 
-def claim_turn(session, conv_id: str, author: str | None = None) -> bool:
-    """Passe la conversation en cours, au nom de `author` ou de sa propriétaire, si aucun tour n'y tourne ; faux sinon."""
+def claim_turn(session, c: ConvModel, author: str | None = None) -> TurnModel | None:
+    """Ouvre un tour dans la conversation, au nom de `author` ou de sa propriétaire, si aucun n'y tourne ; None sinon."""
+    # Why: le temps d'un déploiement, l'ancien code peut libérer une conversation sans clore la ligne de son tour ;
+    # tant qu'elle est ouverte, la conversation est prise.
+    open_row = select(TurnModel.id).where(TurnModel.conversation_id == c.id, TurnModel.status != "done").exists()
     claimed = session.execute(
         update(ConvModel)
-        .where(ConvModel.id == conv_id, ConvModel.needs_response == 0)
+        .where(ConvModel.id == c.id, ConvModel.needs_response == 0, ~open_row)
         .values(needs_response=1, turn_user=author, updated_at=utcnow())
         .returning(ConvModel.id)
     )
-    return claimed.first() is not None
+    if claimed.first() is None:
+        return None
+    return begin_turn(session, c, author)
+
+
+def begin_turn(session, c: ConvModel, author: str | None, trace_headers: dict | None = None) -> TurnModel:
+    """La ligne d'un tour qui s'ouvre : son identité est fixée ici, une fois, pour le runner comme pour l'audit."""
+    turn = TurnModel(
+        conversation_id=c.id,
+        user_email=author or c.user_id,
+        trace_headers=trace_headers,
+        status="opening",
+        created_at=utcnow(),
+    )
+    session.add(turn)
+    return turn
 
 
 def author_of(c: ConvModel, entry: dict | None = None) -> str:
@@ -105,6 +124,14 @@ def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str,
     thread = slack_context.merged(threads)
     insert_message(session, c, "slack_context", thread)
     return sent, slack_context.prompt(thread, sent[-1].content), True
+
+
+def depart(session, c: ConvModel, turn: TurnModel, group: list[dict]) -> Turn:
+    """Fait partir ces messages en attente dans ce tour, qui devient prêt à jouer."""
+    sent, asked, from_slack = leave(session, c, group)
+    turn.question_id, turn.prompt, turn.status = sent[-1].id, asked, "pending"
+    session.flush()
+    return Turn(turn.id, c.id, sent[-1].id, asked, turn.user_email, from_slack, turn.trace_headers)
 
 
 def lock_conversation(session, conv_id: str) -> Optional[ConvModel]:
@@ -465,24 +492,13 @@ class ConversationsMixin:
                 for c in models
             ]
 
-    def get_running_conversation_ids(self, user_id: Optional[str] = None, older_than_seconds: int = 0) -> list[str]:
+    def get_running_conversation_ids(self, user_id: Optional[str] = None) -> list[str]:
         with get_db() as session:
             query = select(ConvModel.id).where(ConvModel.needs_response == 1)
             if user_id:
                 # Why: NULL owner means legacy conversation visible to everyone (same rule as routes)
                 query = query.where(or_(ConvModel.user_id == user_id, ConvModel.user_id.is_(None)))
-            if older_than_seconds:
-                query = query.where(ConvModel.updated_at < utcnow() - timedelta(seconds=older_than_seconds))
             return list(session.scalars(query).all())
-
-    def clear_all_needs_response(self) -> list[str]:
-        """Clear needs_response for all conversations. Used on PM startup to unstick zombies."""
-        with get_db() as session:
-            models = session.scalars(select(ConvModel).where(ConvModel.needs_response == 1)).all()
-            ids = [c.id for c in models]
-            for c in models:
-                c.needs_response = 0
-            return ids
 
     def slack_thread_conversation(self, channel: str, thread_ts: str, user_id: str) -> tuple[str, bool]:
         """La conversation de ce fil Slack, ouverte pour cette personne si le fil n'en a pas ; et si elle est neuve."""
@@ -728,27 +744,33 @@ class ConversationsMixin:
         """Passe la conversation en cours, au nom de `author`, et y ajoute la question ; None si un tour y tourne."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            if not c or shut_out(c, author) or not claim_turn(session, conv_id, author):
+            turn = None if not c or shut_out(c, author) else claim_turn(session, c, author)
+            if turn is None:
                 return None
             # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus
             # les demandes des autres ; le verrou se pose avec le message accepté, pas avant.
             c.slack_locked = c.slack_locked or (c.origin == "slack" and author is None)
-            return insert_message(session, c, "user", content)
+            question = insert_message(session, c, "user", content)
+            turn.question_id = question.id
+            return question
 
-    def next_turn(self, conv_id: str) -> Optional[tuple[int, str, str | None, bool]]:
-        """Ouvre, si rien ne tourne, le tour de la première personne en attente : question, demande, pour qui, de Slack ?"""
+    def next_turn(self, conv_id: str) -> Optional[Turn]:
+        """Ouvre, si rien ne tourne, le tour de la première personne en attente, prêt à jouer."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
             group = first_group(c) if c else []
-            if not group or not claim_turn(session, conv_id, group[0].get("author")):
-                return None
-            sent, asked, from_slack = leave(session, c, group)
-            return sent[-1].id, asked, group[0].get("author") or c.user_id, from_slack
+            turn = claim_turn(session, c, group[0].get("author")) if group else None
+            return depart(session, c, turn, group) if turn else None
 
-    def restart_turn(self, conv_id: str) -> bool:
-        """Passe la conversation en cours pour rejouer sa dernière question ; faux si un tour y tourne déjà."""
+    def restart_turn(self, conv_id: str, question_id: int) -> bool:
+        """Ouvre un tour pour rejouer cette question ; faux si un tour tourne déjà dans la conversation."""
         with get_db() as session:
-            return claim_turn(session, conv_id)
+            c = lock_conversation(session, conv_id)
+            turn = claim_turn(session, c) if c else None
+            if turn is None:
+                return False
+            turn.question_id = question_id
+            return True
 
     def queue_message(self, conv_id: str, content: str, **slack: str) -> Optional[list[dict]]:
         """Met le message en attente, avec le fil et l'auteur d'une mention Slack ; None si rien ne tourne ni n'attend."""
@@ -770,26 +792,59 @@ class ConversationsMixin:
             c.pending_messages = [*(c.pending_messages or []), entry]
             return page_entries(c.pending_messages, "waiting")
 
-    def end_turn(self, conv_id: str, flush: bool) -> list[Message]:
-        """Clôt le tour : avec `flush`, les messages en attente partent et le tour continue ; sinon ils sont rendus."""
+    def close_turn(
+        self,
+        conv_id: str,
+        outcome: str,
+        turn_id: int | None = None,
+        note: str | None = None,
+        question_id: int | None = None,
+        untracked: bool = False,
+    ) -> Optional[Closed]:
+        """Clôt le tour en cours, s'il est bien `turn_id`, celui de `question_id`, ou sans ligne avec `untracked`."""
+        # Why: une fin propre ouvre le tour des messages en attente ; toute autre les rend à leur barre de saisie
+        # et laisse `note` dans le fil, dans la même transaction que la libération.
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            if not c:
-                return []
+            turn = open_turn(session, conv_id) if c else None
+            # Why: un tour déjà clos par un autre (Arrêter, le balayage) ne se clôt pas deux fois : celui qui
+            # arrive après ne doit ni libérer ni faire partir la file du tour qui a pu s'ouvrir depuis.
+            if not c or not (turn or c.needs_response) or (turn_id is not None and turn_id != (turn and turn.id)):
+                return None
+            # Why: Arrêter vise le tour que la page montrait ; s'il vient de finir, celui qui l'a suivi n'est pas à arrêter.
+            if turn and question_id is not None and turn.question_id != question_id:
+                return None
+            # Why: le balayage libère une conversation de l'ancien code, sans ligne de tour, qu'il a vue un instant
+            # plus tôt ; un tour ouvert depuis n'est pas le sien.
+            if turn and untracked:
+                return None
+            if turn:
+                # Why: clos par un autre que le processus qui le joue (Arrêter, le balayage), un tour en cours garde
+                # son moteur quelques secondes. Sans date de fin, il retient le tour suivant de la conversation
+                # (`take_turn`) jusqu'à ce que ce processus l'ait lâché (`release_turn`) ou se soit tu : un processus
+                # mort ne bat plus et ne retient rien, un processus seulement muet se remet à battre.
+                held = turn.status == "running" and (turn_id is None or outcome == LOST)
+                turn.status, turn.outcome, turn.prompt = "done", outcome, None
+                turn.ended_at = None if held else utcnow()
+                session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
-            returned = with_status(pending, "returned")
-            group = first_group(c)
-            # Why: le serveur relance la file au nom de la personne du tour qui finit ; il ne le fait donc que pour
-            # ses propres messages. Ceux d'une autre attendent qu'un tour s'ouvre en son nom (`next_turn`).
-            if flush and group and author_of(c, group[0]) == author_of(c):
-                sent, asked, _ = leave(session, c, group)
-                return [*sent[:-1], replace(sent[-1], content=asked)]
-            if not (flush and waiting):
+            group = first_group(c) if outcome == CLEAN else []
+            # Why: la file repart ici au nom de la personne du tour qui finit, donc pour ses seuls messages. Ceux
+            # d'une autre attendent qu'un tour s'ouvre en son nom (`next_turn`).
+            if group and author_of(c, group[0]) == author_of(c):
+                c.turn_user = group[0].get("author")
+                who = group[0].get("author") or (turn and turn.user_email)
+                following = begin_turn(session, c, who, turn and turn.trace_headers)
+                return Closed(turn and turn.id, depart(session, c, following, group))
+            if not (outcome == CLEAN and waiting):
+                returned = with_status(pending, "returned")
                 c.pending_messages = [*returned, *({**e, "status": "returned"} for e in waiting)] or None
             c.needs_response = 0
             c.updated_at = utcnow()
-            return []
+            if note:
+                insert_message(session, c, "assistant", note)
+            return Closed(turn and turn.id)
 
     def take_queued(self, conv_id: str, entry_id: str, slack: bool = False) -> Optional[str]:
         """Retire un message en attente ou rendu et donne son texte ; None s'il est parti ou n'est pas de ce côté."""
