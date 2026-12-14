@@ -320,6 +320,29 @@ def test_the_week_groups_what_is_alone_then_records_what_a_second_reading_adds(m
     assert audit_run.watermark() == max(i for mine in ids.values() for i in mine)
 
 
+def test_the_second_look_judges_what_a_fork_added_and_reads_what_it_copied_as_context(mocker):
+    ids = make_week({"parent": ["user"], "fork": ["user", "assistant", *WORK]})
+    copied, added = ids["fork"][:2], ids["fork"][2]
+    with get_db() as session:
+        session.get(Conversation, "fork").forked_from = "parent"
+        for message_id in copied:
+            session.get(Message, message_id).timestamp -= timedelta(hours=1)
+    shown = {}
+
+    def ask(prompt, model, kind, work, minutes):
+        shown["transcript"] = (work / "tx" / "fork.md").read_text()
+        return kind(verdicts=[], findings=[], off_grid=[])
+
+    mocker.patch("web.audit_run.ask", ask)
+    mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+
+    audit_weekly.weekly(Policy(), seed=1)
+
+    context, judged = shown["transcript"].split("## Messages à auditer")
+    assert [(f"[{i}]" in context, f"[{i} " in judged) for i in copied] == [(True, False)] * 2
+    assert f"[{added} " in judged
+
+
 def test_a_second_look_that_fails_does_not_stop_the_week(mocker):
     make_week({"aaa": WORK})
     mocker.patch("web.audit_run.ask", side_effect=subprocess.TimeoutExpired("claude", 1))

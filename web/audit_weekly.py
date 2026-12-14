@@ -336,22 +336,27 @@ def second_look(read, run: AuditRun, policy: Policy, rng: random.Random) -> dict
         return {}
     drawn, aimed = sample(pool, policy, rng)
     chosen = drawn + aimed
+    convs = {c["id"]: c["conv"] for c in chosen}
     whole = [
         audit.without_cut_word(m)
         for c in chosen
         for m in audit.fetch_pages(CONVERSATION_SQL, 0, read, conv=c["id"], last=run.last_message_id)
     ]
-    # Why: the conversation is read whole, but only the week's messages are judged; the rest explains them.
-    messages = [m for m in whole if m["id"] > run.after_message_id]
-    context = [m for m in whole if m["id"] <= run.after_message_id and m["type"] in ("user", "assistant")]
+    # Why: the conversation is read whole, but only the week's messages are judged, less the copies a fork made of
+    # messages its origin was audited on; the rest explains them.
+    judged = {
+        m["id"]
+        for m in whole
+        if m["id"] > run.after_message_id and not audit.is_fork_copy(m, convs[m["conversation_id"]])
+    }
+    messages = [m for m in whole if m["id"] in judged]
+    context = [m for m in whole if m["id"] not in judged and m["type"] in ("user", "assistant")]
     # Why: the second auditor is the model that did not audit at night, checked in turn by the one that did.
     swapped = dataclasses.replace(policy, auditor_model=policy.verifier_model, verifier_model=policy.auditor_model)
     batch = {"id": "second-look", "conversations": [c["id"] for c in chosen], "attempts": 0}
     with audit_run.workspace("second-look") as work:
         # Why: blind, with no earlier finding shown, or the second reading would measure nothing.
-        index, authors, dates = audit_run.lay_out(
-            work, {c["id"]: c["conv"] for c in chosen}, messages, context, collections.defaultdict(list)
-        )
+        index, authors, dates = audit_run.lay_out(work, convs, messages, context, collections.defaultdict(list))
         try:
             output = audit_run.audited(batch, index, work, swapped)
             kept, _, _ = audit_run.verified(batch, output, work, swapped)
