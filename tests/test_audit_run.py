@@ -338,7 +338,8 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
 
     first = audit_run.nightly(policy)
 
-    assert (first.status, first.stats["failed_batches"]) == ("incomplete", ["01"])
+    hard_batch = next(b["id"] for b in first.batches if "hard" in b["conversations"])
+    assert (first.status, first.stats["failed_batches"]) == ("incomplete", [hard_batch])
     assert audit_run.watermark() == 0
     assert findings() == [("fine", "GRAVE", "confirmed", "to_triage")]
     assert "1 lot(s) en échec" in models.posted.call_args.args[0]
