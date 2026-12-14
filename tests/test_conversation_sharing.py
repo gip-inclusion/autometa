@@ -477,6 +477,23 @@ def test_private_is_set_after_a_yes_as_the_share_panel_sets_it_and_an_unknown_se
     assert purged == [(conv_id, access.RESTRICTED)]
 
 
+def test_another_conversation_made_private_from_this_one_is_said_done_without_its_members(mocker, capsys):
+    conv_id = conversation(GUEST)
+    here = Turn(mocker, store.create_conversation(user_id=OWNER).id)
+    here.says("rends privée ma conversation d'hier")
+    shown = proposed(conversation_sharing.change, "set", f"https://autometa.example/c/{conv_id}", level="prive")
+    here.says("oui")
+
+    assert cli.main(["confirm", shown["proposal"]]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "done",
+        "conversation": conv_id,
+        "title": "Sans titre",
+        "setting": "Privé",
+    }
+    assert state(conv_id) == (access.RESTRICTED, {GUEST})
+
+
 def test_a_member_is_removed_after_a_yes_and_the_thread_says_so(mocker):
     conv_id = conversation(GUEST, ZOE)
     turn = Turn(mocker, conv_id)

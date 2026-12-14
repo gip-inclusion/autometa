@@ -287,4 +287,12 @@ def confirm(proposal_id: str) -> dict:
         sharing.forget_elsewhere(asked["conversation"])
     if asked["action"] == "leave":
         return {"status": "done", "conversation": asked["conversation"]}
+    # Why: devenue privée, une autre conversation ne se lit plus d'ici ; seul ce que la proposition montrait est dit.
+    if asked.get("level") == access.RESTRICTED and asked["conversation"] != config.agent_conversation_id():
+        return {
+            "status": "done",
+            "conversation": asked["conversation"],
+            "title": asked["title"],
+            "setting": asked["to"],
+        }
     return {"status": "done", **show(asked["conversation"])}
