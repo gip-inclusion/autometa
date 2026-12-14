@@ -180,8 +180,9 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
         await playing.submit(conv_id, question.id, question.content)
         serving = asyncio.create_task(playing._serve())
         await asyncio.to_thread(restoring.wait, 10)
-        while (await redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(3):
+            while (await redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
+                await asyncio.sleep(0.01)
         await stopping.cancel(conv_id)
         resent = store.start_turn(conv_id, "q1")
         await stopping.submit(conv_id, resent.id, resent.content)

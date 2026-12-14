@@ -658,8 +658,7 @@ def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops
 
     async def _run():
         listening = asyncio.create_task(playing._revocation_loop())
-        while (await fake_redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
-            await asyncio.sleep(0.01)
+        await listening_to_revocations(fake_redis)
         await stopping.cancel("c1")
         await until(lambda: running.revoked)
         await stop(listening)

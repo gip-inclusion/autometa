@@ -13,7 +13,7 @@ from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED
+from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -279,20 +279,17 @@ def test_the_next_turn_waits_until_the_worker_of_a_stopped_turn_has_let_its_engi
 def test_a_stop_landing_while_a_worker_takes_the_turn_still_holds_the_next_one(mocker):
     conv_id, _ = ready("q0")
     locked, go_on = threading.Event(), threading.Event()
-    calls = []
 
-    def now():
-        calls.append(None)
-        # Why: le second appel de `take_turn` tombe après la prise du verrou de la ligne, avant sa validation.
-        if len(calls) == 2:
-            locked.set()
-            go_on.wait(10)
-        return utcnow()
+    def taken(*fields, **named):
+        # Why: `take_turn` rend son tour une fois la ligne verrouillée, avant de valider sa prise.
+        locked.set()
+        go_on.wait(10)
+        return Turn(*fields, **named)
 
-    mocker.patch("web.stores.turns.utcnow", side_effect=now)
+    mocker.patch("web.stores.turns.Turn", side_effect=taken)
     taking = threading.Thread(target=store.take_turn, args=("w1",))
     taking.start()
-    locked.wait(10)
+    assert locked.wait(10), "take_turn n'a pas rendu de tour"
     stopping = threading.Thread(target=store.close_turn, args=(conv_id, STOPPED))
     stopping.start()
     waits_for_a_lock()
