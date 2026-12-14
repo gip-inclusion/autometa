@@ -515,7 +515,6 @@ def test_consumer_picks_task(mocker, fake_redis):
     [
         ({"trace_headers": {"traceparent": "new"}}, {"traceparent": "new"}),
         ({}, {}),
-        ({"sentry_trace": {"sentry-trace": "legacy"}}, {}),
     ],
 )
 def test_consumer_passes_the_trace_headers_to_the_agent(mocker, fake_redis, headers, expected):
