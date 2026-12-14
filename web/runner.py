@@ -221,7 +221,11 @@ class TaskRunner:
             except (RedisError, OSError) as error:
                 # Why: sans Redis, un tour clos ailleurs est repris au battement suivant, 2 s au plus.
                 logger.warning("revocation signals unavailable: %s", error)
-                await asyncio.sleep(2)
+            except Exception:
+                # Why: une erreur imprévue ne doit jamais tuer l'écoute en silence dans `gather` (mort silencieuse
+                # du consommateur, 2026-06-12) ; elle se réabonne.
+                logger.exception("revocation listener failed")
+            await asyncio.sleep(2)
 
     async def _revoke(self, running: Running) -> None:
         """Reprend son tour à une tâche de ce processus : elle n'écrit plus, et ses moteurs s'arrêtent."""

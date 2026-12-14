@@ -137,6 +137,13 @@ async def until(condition, timeout=3):
             await asyncio.sleep(0.01)
 
 
+async def listening_to_revocations(redis):
+    """Attend, 3 s au plus, qu'une boucle de révocation soit abonnée à son canal."""
+    async with asyncio.timeout(3):
+        while (await redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
+            await asyncio.sleep(0.01)
+
+
 async def stop(*tasks):
     for task in tasks:
         task.cancel()
@@ -683,6 +690,21 @@ def test_the_revocation_listener_outlives_a_redis_outage(runner, mocker, caplog)
     with caplog.at_level(logging.WARNING, logger="web.runner"):
         assert asyncio.run(_run()), "revocation listener died on a Redis outage"
     assert "revocation signals unavailable" in caplog.text
+
+
+def test_the_revocation_listener_outlives_a_signal_it_cannot_read(runner, fake_redis, caplog):
+    async def _run():
+        listening = asyncio.create_task(runner._revocation_loop())
+        await listening_to_revocations(fake_redis)
+        await fake_redis.publish("autometa:revoked", "pas un tour")
+        await asyncio.sleep(0.2)
+        alive = not listening.done()
+        await stop(listening)
+        return alive
+
+    with caplog.at_level(logging.ERROR, logger="web.runner"):
+        assert asyncio.run(_run()), "revocation listener died on an unreadable signal"
+    assert "revocation listener failed" in caplog.text
 
 
 def test_cancel_all_backends_calls_get_agent_for_both_backends_when_fallback_configured(runner, mocker):
