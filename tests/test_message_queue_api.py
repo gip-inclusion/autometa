@@ -73,6 +73,31 @@ def test_a_page_without_a_stream_learns_that_a_turn_runs_and_which_question_is_t
     assert (idle, running) == ({"running": False, "question": 0}, {"running": True, "question": question.id})
 
 
+def test_a_stop_names_the_question_its_page_showed_and_says_when_that_turn_no_longer_runs(client, runner, mocker):
+    conv = running_conversation()
+    runner.cancel = mocker.AsyncMock(return_value=False)
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), json={"question": 7})
+
+    assert r.json() == {"status": "not_running"}
+    runner.cancel.assert_awaited_once_with(conv.id, 7)
+
+
+def test_a_send_that_loses_the_race_for_a_new_turn_waits_for_the_one_that_won(client, runner, mocker):
+    conv = store.create_conversation(user_id=ALICE)
+    start = store.start_turn
+
+    def lose_the_race(conv_id, content, author=None):
+        start(conv_id, "d'un autre onglet", ALICE)
+
+    mocker.patch.object(store, "start_turn", side_effect=lose_the_race)
+
+    r = send_later(client, conv.id, "q1")
+
+    assert (r.status_code, r.json()["status"]) == (200, "queued")
+    assert [e["content"] for e in store.pending_messages(conv.id)] == ["q1"]
+
+
 def test_the_queue_holds_at_most_20000_characters(client, runner):
     conv = running_conversation("x" * 15_000)
 
@@ -263,7 +288,7 @@ def test_the_page_of_a_conversation_from_slack_never_shows_or_hands_back_the_men
     store.queue_message(conv_id, "de Slack", slack="{}", author=BOB, slack_user="U2")
     send_later(client, conv_id, "du site")
 
-    runner.cancel = mocker.AsyncMock(side_effect=lambda conv: store.close_turn(conv, STOPPED))
+    runner.cancel = mocker.AsyncMock(side_effect=lambda conv, question: store.close_turn(conv, STOPPED))
 
     shown = client.get(f"/api/conversations/{conv_id}", headers=headers()).json()
     stopped = client.post(f"/api/conversations/{conv_id}/cancel", headers=headers()).json()

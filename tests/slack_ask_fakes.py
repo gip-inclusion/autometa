@@ -179,8 +179,7 @@ class Store:
             self.update_conversation(conv_id, turn_user=group[0].get("author"))
             return Closed(None, self.depart(conv_id, group))
         if not group:
-            kept = [e for e in conv.pending_messages if outcome == CLEAN and e.get("slack")]
-            returned = [e if e in kept else {**e, "status": "returned"} for e in conv.pending_messages]
+            returned = [{**e, "status": "returned"} for e in conv.pending_messages]
             self.update_conversation(conv_id, pending_messages=returned)
         self.update_conversation(conv_id, needs_response=False)
         if note:
@@ -207,7 +206,7 @@ class Store:
 
     def clear_slack_message(self, conv_id, message_ts):
         if conv_id in self.convs and self.convs[conv_id].slack_message_ts == message_ts:
-            self.update_conversation(conv_id, slack_message_ts=None)
+            self.update_conversation(conv_id, slack_message_ts=None, slack_question_id=None)
             return True
         return False
 
