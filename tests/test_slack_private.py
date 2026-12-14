@@ -134,6 +134,24 @@ def test_the_members_of_a_private_channel_are_taken_page_after_page(mocker, worl
     assert world.store.get_conversation(conv_id).members == [LOUIS, NOA]
 
 
+def test_a_member_of_a_private_channel_slack_rate_limits_is_read_again_after_the_wait_it_asks(mocker, world):
+    web = slack(mocker, info=PRIVATE)
+    web.conversations_members.return_value = {"members": ["U2", "U5"]}
+    told, limited = web.users_info.side_effect, [refused(mocker, "ratelimited", retry_after="30")]
+
+    def users_info(user):
+        if user == "U5" and limited:
+            raise limited.pop()
+        return told(user)
+
+    web.users_info.side_effect = users_info
+
+    conv_id, _, _ = slack_ask.begin(web, EVENT)
+
+    assert world.store.get_conversation(conv_id).members == [LOUIS, NOA]
+    slack_ask.time.sleep.assert_called_once_with(30)
+
+
 @pytest.mark.parametrize(
     ("listing", "members"),
     [("missing_scope", []), ("not_in_channel", []), (["U2", "U9", "U5"], [LOUIS, NOA])],

@@ -10,6 +10,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 
 from redis.exceptions import RedisError
 from slack_sdk import WebClient
@@ -148,16 +149,16 @@ def by_time(message: dict) -> float:
     return float(message["ts"])
 
 
-def channel_info(web: WebClient, channel: str) -> dict:
-    """Ce que Slack dit d'un canal, redemandé une fois, après l'attente demandée, quand il limite le débit."""
+def patiently(ask, longest: int = 5):
+    """Un appel à Slack, refait une fois après l'attente demandée (au plus `longest` s) quand il limite le débit."""
     try:
-        return web.conversations_info(channel=channel)["channel"]
+        return ask()
     except SlackApiError as error:
         wait = retry_after(error)
         if not wait:
             raise
-        time.sleep(min(wait, 5))
-        return web.conversations_info(channel=channel)["channel"]
+        time.sleep(min(wait, longest))
+        return ask()
 
 
 def place(web: WebClient, channel: str, hint: str | None) -> str:
@@ -168,7 +169,7 @@ def place(web: WebClient, channel: str, hint: str | None) -> str:
     if hint == "group":
         return "private"
     try:
-        info = channel_info(web, channel)
+        info = patiently(partial(web.conversations_info, channel=channel))["channel"]
     except SlackApiError as error:
         # Why: Slack refuse ce que le bot n'a pas le droit de lire. Dans ce doute, le fil n'est pas repris, la
         # conversation naît à la seule personne qui demande, et la réponse d'une conversation privée n'y est pas postée.
@@ -197,7 +198,9 @@ def channel_people(web: WebClient, channel: str) -> list[tuple[str, dict]]:
     found, unread = [], 0
     for user_id in seen:
         try:
-            who = slack_people.person(web, user_id)
+            # Why: un grand canal dépasse vite la limite de débit de users.info ; chacun attend le temps que Slack
+            # demande plutôt que d'être laissé de côté.
+            who = patiently(partial(slack_people.person, web, user_id), longest=60)
         except (SlackApiError, SlackClientError, OSError) as error:
             # Why: une personne que Slack ne dit pas à cet instant n'empêche pas d'inviter les autres.
             logger.info("Membre %s du canal %s non lu dans Slack : %s", user_id, channel, error)
