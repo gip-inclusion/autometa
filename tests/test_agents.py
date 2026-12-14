@@ -1314,13 +1314,23 @@ def test_a_confirmation_must_come_from_the_person_the_proposal_was_made_to(
     agents.jobs.trigger_run.assert_not_called()
 
 
-def test_a_launch_proposed_before_the_agent_changed_is_not_run(store, conversation, engine, mocker, preparations):
+def weekly(conversation):
+    """The agent made weekly, proposed then confirmed."""
+    proposal = agents.plan(CONFIG_V2.replace("schedule: daily", "schedule: weekly"), "Tu lis le backlog produit.")
+    conversation.user_replies()
+    return agents.apply(proposal["id"])
+
+
+@pytest.mark.parametrize("undo", [False, True], ids=["modifié", "modification défaite"])
+def test_a_launch_proposed_before_the_agent_changed_is_not_run(store, conversation, engine, mocker, preparations, undo):
     created_v2(conversation, mocker)
+    changed = weekly(conversation) if undo else None
     agents.present_launch(SLUG_V2)
     here, conversation.id = conversation.id, conversations.create_conversation("lj@example.org").id
-    changed = agents.plan(CONFIG_V2.replace("schedule: daily", "schedule: weekly"), "Tu lis le backlog produit.")
-    conversation.user_replies()
-    agents.apply(changed["id"])
+    if undo:
+        retire(conversation, changed["id"])
+    else:
+        weekly(conversation)
 
     conversation.id = here
     conversation.user_replies("oui, lance-le")

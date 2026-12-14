@@ -581,7 +581,7 @@ def present_launch(slug: str) -> dict:
     with get_db() as session:
         agent = active_agent(session, slug)
         question = f"Je lance l'agent {slug} maintenant ?"
-        shown = propose(session, slug, "launch", {"version": agent.version}, question, agent.owner_email)
+        shown = propose(session, slug, "launch", {"changeset": agent.changeset_id}, question, agent.owner_email)
         preparations = agent.config.get("preparations", [])
         return {"agent": slug, "preparations": preparations, "version": agent.version, **ask(shown)}
 
@@ -591,7 +591,8 @@ def launch(slug: str) -> dict:
     with get_db() as session:
         agent = active_agent(session, slug)
         proposal = pending(session, slug, "launch", "lancement")
-        if proposal.payload.get("version") != agent.version:
+        # Why: a change undone restores the configuration without a new version; the change id moves every time.
+        if proposal.payload.get("changeset") != agent.changeset_id:
             raise ValueError(f"l'agent {slug} a changé depuis cette proposition : en proposer une nouvelle")
         confirm(session, proposal)
     return execute(slug)
