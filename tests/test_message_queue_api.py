@@ -83,19 +83,45 @@ def test_a_stop_names_the_question_its_page_showed_and_says_when_that_turn_no_lo
     runner.cancel.assert_awaited_once_with(conv.id, 7)
 
 
+@pytest.mark.parametrize("sent", [{"content": b"pas du json"}, {"json": [7]}, {"json": {"question": "sept"}}])
+def test_a_stop_whose_body_names_no_question_it_can_read_is_refused_and_stops_nothing(client, runner, mocker, sent):
+    conv = running_conversation()
+    runner.cancel = mocker.AsyncMock()
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), **sent)
+
+    assert r.status_code == 400
+    runner.cancel.assert_not_awaited()
+
+
+def test_a_stop_reads_a_question_sent_as_text(client, runner, mocker):
+    conv = running_conversation()
+    runner.cancel = mocker.AsyncMock(return_value=True)
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), json={"question": "7"})
+
+    assert r.json()["status"] == "cancelled"
+    runner.cancel.assert_awaited_once_with(conv.id, 7)
+
+
 def test_a_send_that_loses_the_race_for_a_new_turn_waits_for_the_one_that_won(client, runner, mocker):
     conv = store.create_conversation(user_id=ALICE)
-    start = store.start_turn
+    queue_message, tries = store.queue_message, []
 
-    def lose_the_race(conv_id, content, author=None):
-        start(conv_id, "d'un autre onglet", ALICE)
+    def another_tab_starts_right_after(conv_id, content, author=None):
+        found = queue_message(conv_id, content, author)
+        if not tries:
+            store.start_turn(conv_id, "d'un autre onglet", ALICE)
+        tries.append(found)
+        return found
 
-    mocker.patch.object(store, "start_turn", side_effect=lose_the_race)
+    mocker.patch("web.routes.conversations.store.queue_message", side_effect=another_tab_starts_right_after)
 
     r = send_later(client, conv.id, "q1")
 
     assert (r.status_code, r.json()["status"]) == (200, "queued")
     assert [e["content"] for e in store.pending_messages(conv.id)] == ["q1"]
+    assert tries[0] is None
 
 
 def test_the_queue_holds_at_most_20000_characters(client, runner):
