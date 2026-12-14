@@ -11,7 +11,8 @@
   root.querySelectorAll('.agent-review').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const verb = btn.dataset.decision === 'approve' ? 'Approuver et envoyer' : 'Refuser';
-      if (!confirm(`${verb} l'envoi ${btn.dataset.delivery} ?`)) return;
+      const warned = btn.dataset.warning ? `${btn.dataset.warning}\n\n` : '';
+      if (!confirm(`${warned}${verb} l'envoi ${btn.dataset.delivery} ?`)) return;
       btn.closest('div').querySelectorAll('button').forEach((b) => { b.disabled = true; });
       try {
         const resp = await fetch(`/api/agents/deliveries/${btn.dataset.delivery}/${btn.dataset.decision}`, { method: 'POST' });

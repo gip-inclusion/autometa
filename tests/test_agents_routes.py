@@ -10,7 +10,9 @@ from web.models import Agent, AgentDelivery, AgentRun
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 OWNER = "owner@example.org"
-ADMIN = "admin@example.org"
+OTHER = "other@example.org"
+# Why: as the page writes it, apostrophe escaped.
+WARNING = "L&#39;agent veille-test appartient à owner@example.org, pas à vous."
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
 
 
@@ -18,7 +20,6 @@ SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
 def post(mocker):
     mocker.patch("lib.agent_delivery.config.SLACK_BOT_TOKEN", "autometa-bot-token")
     mocker.patch("lib.agent_delivery.slack.member_channels", return_value=({"C0SLACK001": "C0SLACK001"}, set()))
-    mocker.patch("web.routes.agents.ADMIN_USERS", [ADMIN])
     return mocker.patch("lib.agent_delivery.slack.post_message", return_value=True)
 
 
@@ -85,18 +86,23 @@ def test_agents_page_lists_each_agent_and_the_review_queue(client, post):
     assert "Avis &lt;b&gt;du 3 novembre&lt;/b&gt;" in html
     assert "clef:27b : 0.82 (seuil 0.6)" in html
     assert 'data-decision="approve"' in html
+    assert "pas à vous" not in html
 
 
-def test_the_queue_shows_no_button_to_someone_who_may_not_decide(client, post):
+@pytest.mark.parametrize("page", ["/agents", "/agents/veille-test"])
+def test_anyone_may_decide_on_anothers_agent_once_warned_whose_it_is(client, post, page):
     make_delivery()
-    html = client.get("/agents", headers={"X-Forwarded-Email": "other@example.org"}).text
-    assert "À relire (1)" in html
-    assert 'data-decision="approve"' not in html
+    html = client.get(page, headers={"X-Forwarded-Email": OTHER}).text
+    assert 'data-decision="approve"' in html
+    assert 'data-decision="reject"' in html
+    assert f'data-warning="{WARNING}"' in html
+    assert html.count(WARNING) == 3
+    assert "propriétaire ou admin" not in html
 
 
 def test_agent_page_shows_configuration_destinations_runs_and_deliveries(client, post):
     make_delivery()
-    html = client.get("/agents/veille-test", headers={"X-Forwarded-Email": ADMIN}).text
+    html = client.get("/agents/veille-test", headers={"X-Forwarded-Email": OWNER}).text
     assert "Signaler les avis utiles" in html
     assert "destination produit.signal_faible : slack C0SLACK001, en mode conversational" in html
     assert "slack <code>C0SLACK001</code>" in html
@@ -127,7 +133,7 @@ def test_unknown_agent_page(client, slug, status):
     assert client.get(f"/agents/{slug}").status_code == status
 
 
-@pytest.mark.parametrize("user", [OWNER, ADMIN])
+@pytest.mark.parametrize("user", [OWNER, OTHER])
 def test_approving_sends_once_and_records_the_approver(client, post, user):
     delivery_id = make_delivery()
     response = decide(client, delivery_id, "approve", user)
@@ -149,11 +155,12 @@ def test_a_delivery_already_taken_is_not_decided_twice(client, post, first, seco
     assert post.call_count == (first == "approve")
 
 
-def test_rejecting_writes_nothing_and_records_who(client, post):
+@pytest.mark.parametrize("user", [OWNER, OTHER])
+def test_rejecting_writes_nothing_and_records_who(client, post, user):
     delivery_id = make_delivery()
-    assert decide(client, delivery_id, "reject").json() == {"id": delivery_id, "status": "rejected"}
+    assert decide(client, delivery_id, "reject", user).json() == {"id": delivery_id, "status": "rejected"}
     row = delivery(delivery_id)
-    assert (row["status"], row["error"], row["approved_by"]) == ("rejected", f"refusé à la relecture par {OWNER}", None)
+    assert (row["status"], row["error"], row["approved_by"]) == ("rejected", f"refusé à la relecture par {user}", None)
     post.assert_not_called()
 
 
@@ -163,15 +170,6 @@ def test_a_rejection_is_logged_from_the_stored_row_never_from_the_request(client
     decide(client, delivery_id, "reject")
     logged = [(r.name, r.msg, r.args) for r in caplog.records if "refusé à la relecture" in r.msg]
     assert logged == [("lib.agent_delivery", "agent envoi %d refusé à la relecture", (delivery_id,))]
-
-
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_only_the_owner_or_an_admin_decides(client, post, decision):
-    delivery_id = make_delivery()
-    response = decide(client, delivery_id, decision, "other@example.org")
-    assert response.status_code == 403
-    assert delivery(delivery_id)["status"] == "pending_review"
-    post.assert_not_called()
 
 
 @pytest.mark.parametrize(
