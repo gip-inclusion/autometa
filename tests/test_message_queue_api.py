@@ -213,7 +213,7 @@ def test_the_page_of_a_conversation_from_slack_never_shows_or_hands_back_the_men
     store.queue_message(conv_id, "de Slack", slack="{}", author=BOB, slack_user="U2")
     send_later(client, conv_id, "du site")
 
-    runner.cancel = mocker.AsyncMock(side_effect=lambda conv: store.close_turn(conv, STOPPED))
+    runner.cancel = mocker.AsyncMock(side_effect=lambda conv, question: store.close_turn(conv, STOPPED))
 
     shown = client.get(f"/api/conversations/{conv_id}", headers=headers()).json()
     stopped = client.post(f"/api/conversations/{conv_id}/cancel", headers=headers()).json()
