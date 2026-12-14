@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import threading
 from datetime import timedelta
 
 import fakeredis.aioredis
@@ -88,3 +89,34 @@ def test_a_turn_is_played_and_closed_while_redis_is_unreachable(mocker, outage):
         ("user", "bonjour"),
         ("assistant", "Réponse factice : bonjour"),
     ]
+
+
+def test_a_turn_taken_while_the_process_shuts_down_is_left_ready_for_the_next_one(mocker):
+    """L'arrêt annule la boucle pendant que sa prise est dans son thread : le tour pris n'est joué par personne ici."""
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.get_agent", return_value=FakeBackend())
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0")
+    store.submit_turn(conv_id, question.id, "q0")
+    taking, taken = threading.Event(), threading.Event()
+    take_turn = store.take_turn
+
+    def slow_take(worker, busy=None):
+        taking.set()
+        taken.wait(10)
+        return take_turn(worker, busy)
+
+    mocker.patch.object(store, "take_turn", side_effect=slow_take)
+    runner = TaskRunner()
+
+    async def scenario():
+        await runner.startup()
+        await asyncio.to_thread(taking.wait, 10)
+        asyncio.get_running_loop().call_later(0.3, taken.set)
+        await runner.shutdown()
+        await asyncio.sleep(0.5)
+
+    asyncio.run(scenario())
+
+    assert turn_ends(conv_id) == [("pending", None)]

@@ -112,6 +112,15 @@ class TurnsMixin:
                 trace_headers=turn.trace_headers,
             )
 
+    def hand_back(self, turn_id: int) -> None:
+        """Rend prêt à jouer un tour qu'un processus a pris en s'arrêtant, sans l'avoir commencé."""
+        with get_db() as session:
+            session.execute(
+                update(TurnModel)
+                .where(TurnModel.id == turn_id, TurnModel.status == "running")
+                .values(status="pending", worker=None, started_at=None, heartbeat_at=None)
+            )
+
     def release_turn(self, turn_id: int) -> None:
         """Dit que le processus qui jouait ce tour, clos par un autre, a lâché son moteur : le suivant peut partir."""
         with get_db() as session:

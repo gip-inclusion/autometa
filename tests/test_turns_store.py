@@ -140,6 +140,15 @@ def test_a_ready_turn_is_taken_once_with_what_the_runner_needs():
     assert (turn.status, turn.worker) == ("running", "worker-1")
 
 
+def test_a_turn_handed_back_by_a_worker_that_stops_is_taken_by_the_next_one():
+    conv_id, _ = ready()
+    store.hand_back(store.take_turn("stopping").id)
+
+    (turn,) = turns(conv_id)
+    assert (turn.status, turn.worker, turn.started_at, turn.heartbeat_at) == ("pending", None, None, None)
+    assert store.take_turn("next").conversation_id == conv_id
+
+
 def test_turns_are_taken_oldest_first_and_an_unsubmitted_one_is_not_taken():
     asked("not submitted")
     first, _ = ready("q-first")

@@ -114,6 +114,7 @@ class TaskRunner:
         self._worker_id = uuid.uuid4().hex[:12]
         self._wake = asyncio.Event()
         self._serving: asyncio.Task | None = None
+        self._taking: asyncio.Future | None = None
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -151,6 +152,12 @@ class TaskRunner:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._taking:
+            # Why: l'arrêt n'interrompt pas une prise déjà partie dans son thread ; le tour qu'elle a pu prendre,
+            # que ce processus ne jouera pas, redevient prêt à jouer pour celui qui suit.
+            (taken,) = await asyncio.gather(self._taking, return_exceptions=True)
+            if isinstance(taken, Turn):
+                await asyncio.to_thread(store.hand_back, taken.id)
         logger.info("Task runner stopped")
 
     def wake(self) -> None:
@@ -283,7 +290,9 @@ class TaskRunner:
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
-                    turn = await asyncio.to_thread(store.take_turn, self._worker_id, busy)
+                    self._taking = asyncio.ensure_future(asyncio.to_thread(store.take_turn, self._worker_id, busy))
+                    turn = await asyncio.shield(self._taking)
+                    self._taking = None
                 if turn is None:
                     # Why: réveillé par un envoi ou un créneau libéré dans ce processus ; le sondage prend les
                     # tours ouverts ailleurs (autre processus, suivi Slack, tour rendu par un processus mort).
