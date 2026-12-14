@@ -27,10 +27,10 @@ from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditObservatio
 
 logger = logging.getLogger(__name__)
 
-# The first message of the oldest turn still being answered, 0 when no turn is in flight.
+# The first message of the oldest turn still being answered since the watermark, 0 when no turn is in flight.
 IN_FLIGHT_SQL = (
     "select coalesce(min(turn), 0) as id from (select max(m.id) as turn from messages m "
-    "join conversations c on c.id = m.conversation_id where c.needs_response = 1 "
+    "join conversations c on c.id = m.conversation_id where c.needs_response = 1 and m.id > {{after}} "
     "and c.updated_at > {{since}}::timestamptz and m.type = 'user' group by m.conversation_id) turns"
 )
 # The first message of the first conversation beyond the night's cap, conversations taken oldest first.
@@ -62,8 +62,9 @@ class Policy:
     settle_minutes: int = 10
     # Why: a conversation stuck on a turn must not hold the audit back forever.
     stuck_turn_hours: int = 2
-    # Why: a run that says nothing for this long has died; the next one picks its batches up.
-    silent_run_minutes: int = 60
+    # Why: a run says nothing during an attempt, up to auditor_minutes + verifier_minutes; silent for twice as long,
+    # it has died and the next one picks its batches up.
+    silent_run_minutes: int = 120
     grouper_model: str = config.AUDIT_GROUPER_MODEL
     # Why: a grouping call reads every finding it ranges; past this many it loses track of them.
     findings_per_grouping: int = 150
@@ -106,7 +107,7 @@ def upper_bound(read, policy: Policy, after: int) -> int:
     """Where tonight's window stops: settled messages only, below any turn in flight, within the night's cap."""
     now = utcnow()
     last = read(audit.BOUND_SQL, at=(now - timedelta(minutes=policy.settle_minutes)).isoformat())[0]["id"]
-    turn = read(IN_FLIGHT_SQL, since=(now - timedelta(hours=policy.stuck_turn_hours)).isoformat())[0]["id"]
+    turn = read(IN_FLIGHT_SQL, after=after, since=(now - timedelta(hours=policy.stuck_turn_hours)).isoformat())[0]["id"]
     if turn:
         last = min(last, turn - 1)
     skip = policy.conversations_per_batch * policy.batches_per_night
@@ -273,6 +274,9 @@ def reason(error: Exception) -> str:
 def audited(batch: dict, index: list[dict], work: Path, policy: Policy) -> audit.AuditOutput:
     """What an auditor finds in one batch of conversations."""
     members = [item for item in index if item["id"] in batch["conversations"]]
+    if not members:
+        # Why: a batch planned on an earlier night may have lost every conversation, deleted since.
+        return audit.AuditOutput(verdicts=[], findings=[])
     (work / "lots" / batch["id"]).mkdir(parents=True, exist_ok=True)
     file = audit.write_batches(members, 1, work / "lots" / batch["id"])[0]["file"]
     instructions = prompts.prompt("audit_auditor_run", rules=prompts.text("audit_auditor"))
@@ -455,7 +459,7 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
     with get_db() as session:
         stored = session.get(AuditRun, run.id, with_for_update=True)
         # Why: if this night is killed in turn, the next one must find the run still running.
-        stored.status = "running"
+        stored.status, stored.heartbeat_at = "running", utcnow()
         stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
         if stored.stats["resumes"] < policy.nights_per_run:
             session.flush()
