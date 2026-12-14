@@ -158,6 +158,17 @@ def test_a_turn_handed_back_by_a_worker_that_stops_is_taken_by_the_next_one():
     assert store.take_turn("next").conversation_id == conv_id
 
 
+def test_a_turn_stopped_before_its_worker_hands_it_back_stays_closed():
+    conv_id, _ = ready()
+    taken = store.take_turn("stopping")
+    store.close_turn(conv_id, STOPPED)
+
+    store.hand_back(taken.id)
+
+    assert turns(conv_id)[0].status == "done"
+    assert store.take_turn("next") is None
+
+
 def test_turns_are_taken_oldest_first_and_an_unsubmitted_one_is_not_taken():
     asked("not submitted")
     first, _ = ready("q-first")
