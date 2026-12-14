@@ -237,14 +237,14 @@ def test_the_others_are_told_only_of_people_whose_waiting_messages_will_leave():
     assert store.others_waiting(conv.id, ALICE) == []
 
 
-def test_a_mention_arriving_while_nothing_runs_never_waits_not_even_behind_one_still_to_turn_away():
+def test_a_mention_arriving_while_nothing_runs_never_waits_and_one_that_could_not_leave_was_handed_back():
     conv_id, _ = store.slack_thread_conversation("C0IDLE", f"{uuid.uuid4().int % 10**10}.000100", ALICE)
     store.start_turn(conv_id, "q0", ALICE, from_slack=True)
     store.queue_message(conv_id, "de Bob", slack=thread("a"), author=BOB, slack_user="U2")
     store.update_conversation(conv_id, access=access.SHARED)
     store.close_turn(conv_id, CLEAN)
 
-    assert contents(conv_id, "waiting") == ["de Bob"]
+    assert (contents(conv_id, "waiting"), contents(conv_id, "returned")) == ([], ["de Bob"])
     assert store.queue_message(conv_id, "d'Alice", slack=thread("b"), author=ALICE) is None
     assert store.start_turn(conv_id, "d'Alice", ALICE, from_slack=True) is not None
 
@@ -268,7 +268,7 @@ def test_waiting_requests_get_their_turn_in_the_order_they_came_each_under_its_a
     assert (following.prompt, following.user, kinds(conv.id)[-1]) == ("d'Alice", ALICE, ("user", "d'Alice"))
     assert store.get_conversation(conv.id).turn_user is None
     last = store.close_turn(conv.id, CLEAN).next
-    assert (last.prompt.split("\n")[-2], last.user) == ("Bob 2", "Bob@Example.com")
+    assert (last.prompt.split("\n")[-2], last.user) == ("Bob 2", BOB)
     assert store.get_conversation(conv.id).turn_user == "Bob@Example.com"
 
 
@@ -628,6 +628,6 @@ def test_a_site_message_of_someone_who_can_no_longer_write_comes_back_even_while
 
     assert store.close_turn(conv_id, CLEAN).next is None
 
-    assert contents(conv_id, "returned") == ["de Bob, du site"]
-    assert contents(conv_id, "waiting") == ["de Bob, par Slack"]
+    assert contents(conv_id, "returned") == ["de Bob, du site", "de Bob, par Slack"]
+    assert contents(conv_id, "waiting") == []
     assert [e["content"] for e in store.turned_away(conv_id)] == ["de Bob, par Slack"]

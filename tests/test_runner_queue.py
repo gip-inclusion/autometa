@@ -135,6 +135,31 @@ def test_a_chained_turn_stopped_before_it_started_never_runs_and_the_next_questi
     assert not store.get_conversation(conv_id).needs_response
 
 
+def test_the_turn_of_someone_removed_while_it_waited_is_never_played_and_the_queue_goes_on(mocker):
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    conv_id = open_conversation(("de Bob", BOB), ("d'Alice", ALICE))
+    runner, asked = make_runner(mocker, redis, AgentMessage(type="assistant", content="ok", raw={}))
+
+    async def scenario():
+        running = Running(store.take_turn("w"))
+        runner._running[running.turn.id] = running
+        await asyncio.wait_for(runner._run_turn(running), 5)
+        store.update_conversation(conv_id, access=access.SHARED)
+        consumer = asyncio.create_task(runner._consumer_loop())
+        for _ in range(100):
+            if not store.get_conversation(conv_id, include_messages=False).needs_response:
+                break
+            await asyncio.sleep(0.05)
+        consumer.cancel()
+
+    asyncio.run(scenario())
+
+    assert asked == [("q0", ALICE), ("d'Alice", ALICE)]
+    assert turns(conv_id) == [(ALICE, "clean"), (BOB, "refused"), (ALICE, "clean")]
+    said = [m.content for m in store.get_conversation(conv_id).messages if m.type in ("user", "assistant")]
+    assert said[2:5] == ["de Bob", "*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*", "d'Alice"]
+
+
 def test_a_clean_end_plays_another_person_s_slack_mention_in_their_name_and_signals_the_end_only_after_it(mocker):
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     conv_id = open_conversation()

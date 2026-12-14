@@ -199,6 +199,7 @@ class Conversation:
     slack_channel: Optional[str] = None
     slack_thread_ts: Optional[str] = None
     slack_message_ts: Optional[str] = None
+    slack_question_id: Optional[int] = None
     slack_locked: bool = False
     access: str = "shared"
     turn_user: Optional[str] = None
