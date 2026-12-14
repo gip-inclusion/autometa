@@ -356,9 +356,9 @@ def raised(stored: AuditFinding, again: audit.Finding) -> bool:
     if not (checked and (graver or stored.verification == "unverified")):
         return False
     if graver:
-        stored.severity = again.severity
-        if stored.status == "ignored" and again.severity in audit.SERIOUS:
+        if stored.status == "ignored" and stored.severity not in audit.SERIOUS and again.severity in audit.SERIOUS:
             stored.status = "to_triage"
+        stored.severity = again.severity
     stored.verification = VERIFICATION[again.verification]
     stored.correction = again.correction or stored.correction
     return True
