@@ -164,7 +164,7 @@ class TaskRunner:
             await (await get_redis()).delete(f"{PREFIX}:done:{conv_id}")
         except (RedisError, OSError) as error:
             logger.warning("done marker of %s not cleared: %s", conv_id, error)
-        submitted = store.submit_turn(conv_id, question_id, prompt, inject_trace_headers())
+        submitted = await asyncio.to_thread(store.submit_turn, conv_id, question_id, prompt, inject_trace_headers())
         if not submitted:
             # Why: Arrêter est passé entre l'ouverture du tour et sa demande ; il n'y a plus rien à jouer.
             logger.info("Turn of question %s in %s closed before its prompt arrived", question_id, conv_id)
@@ -173,11 +173,13 @@ class TaskRunner:
 
     async def cancel(self, conv_id: str, question_id: int | None = None) -> bool:
         """Arrête le tour en cours, ou seulement celui de `question_id` ; faux si ce tour-là n'est plus en cours."""
-        last = store.last_user_message_id(conv_id)
+        last = await asyncio.to_thread(store.last_user_message_id, conv_id)
         # Why: la base libère la conversation, rend la file et écrit « Interrompu » d'un seul geste, avant les
         # jusqu'à 5 s de l'arrêt des moteurs : un renvoi est accepté aussitôt, et le tour arrêté, clos ici, ne
         # pourra plus rien clore ni faire partir à sa fin.
-        closed = store.close_turn(conv_id, STOPPED, note="*Interrompu.*", question_id=question_id)
+        closed = await asyncio.to_thread(
+            store.close_turn, conv_id, STOPPED, note="*Interrompu.*", question_id=question_id
+        )
         if closed is None and question_id is not None:
             # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux.
             return False
@@ -290,9 +292,9 @@ class TaskRunner:
 
     async def _release(self, conv_id: str, turn_id: int | None) -> None:
         """Rend une conversation dont plus personne ne joue le tour : la file revient, le fil le dit, le flux se ferme."""
-        question_id = store.last_user_message_id(conv_id)
+        question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
         note = "*Interrompu (redémarrage serveur).*" if turn_id else "*Interrompu (tâche bloquée).*"
-        if store.close_turn(conv_id, LOST, turn_id, note):
+        if await asyncio.to_thread(store.close_turn, conv_id, LOST, turn_id, note):
             logger.warning("Released lost turn %s of conversation %s", turn_id, conv_id)
             await self.notify_done(conv_id, question_id)
 
@@ -385,17 +387,19 @@ class TaskRunner:
         # conversation est alors prenable aussitôt, et un tour que la base n'a pas pu clore cesse de battre.
         self._running.pop(turn.id, None)
         try:
-            closed = store.close_turn(turn.conversation_id, outcome, turn.id, note)
+            closed = await asyncio.to_thread(store.close_turn, turn.conversation_id, outcome, turn.id, note)
+            if closed is None:
+                # Why: clos par un autre (Arrêter, balayage), le tour retenait le suivant de sa conversation tant
+                # que son moteur vivait ; il vient de finir. Son signal de fin est déjà parti : le répéter
+                # fermerait le flux d'un tour ouvert depuis sur la même question (relance).
+                await asyncio.to_thread(store.release_turn, turn.id)
+                return
         except SQLAlchemyError:
             # Why: base injoignable — le tour reste ouvert mais muet ; le balayage le rendra dans la minute.
             logger.exception("Turn %s of %s not closed; the sweep will release it", turn.id, turn.conversation_id)
             return
         finally:
             self.wake()
-        # Why: clos par un autre (Arrêter, balayage), le tour a déjà eu son signal de fin ; le répéter fermerait
-        # le flux d'un tour ouvert depuis sur la même question (relance).
-        if closed is None:
-            return
         if closed.next:
             # Why: pas de `done` entre deux tours enchaînés — le flux des pages reste ouvert.
             await self.notify(turn.conversation_id, "queue")
@@ -450,14 +454,15 @@ class TaskRunner:
             sentry_sdk.set_tag("agent_backend", turn.backend)
             conv_token = set_conversation_id(conversation_id)
 
+            stream = backend.send_message(
+                conversation_id=conversation_id,
+                message=prompt,
+                history=turn.history,
+                session_id=turn.session_id,
+                user_email=user_email,
+            )
             try:
-                async for event in backend.send_message(
-                    conversation_id=conversation_id,
-                    message=prompt,
-                    history=turn.history,
-                    session_id=turn.session_id,
-                    user_email=user_email,
-                ):
+                async for event in stream:
                     # Why: le tour a été repris à cette tâche (Arrêter, tour clos ailleurs) : plus rien ne s'écrit.
                     if running.revoked:
                         break
@@ -574,7 +579,9 @@ class TaskRunner:
                 if full_response:
                     _check_failure(conversation_id, full_response)
 
-                await self._maybe_alert_complexity(conversation_id)
+                # Why: un tour repris (Arrêter) a déjà son « Interrompu » ; rien ne s'écrit plus sous lui.
+                if not running.revoked:
+                    await self._maybe_alert_complexity(conversation_id)
 
                 span.set_status(Status(StatusCode.OK))
 
@@ -585,28 +592,34 @@ class TaskRunner:
                 sentry_sdk.capture_exception()
                 agent_status = "error"
             finally:
-                _close_tool_log()
-                tool_spans.close_all()
-                reset_conversation_id(conv_token)
-                # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
-                # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
-                # question pour que le prochain rattrapage reparte d'elle.
-                store.set_engine_state(
-                    conversation_id,
-                    turn.backend,
-                    session_id=turn.session_id,
-                    seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
-                )
-                duration_ms = round((time.perf_counter() - agent_start) * 1000, 2)
-                logger.info(
-                    "agent.run.completed",
-                    extra={
-                        "session.id": conversation_id,
-                        "agent.duration": duration_ms,
-                        "agent.tool_calls": tool_call_count,
-                        "agent.status": agent_status,
-                    },
-                )
+                try:
+                    _close_tool_log()
+                    tool_spans.close_all()
+                    reset_conversation_id(conv_token)
+                    # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
+                    # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
+                    # question pour que le prochain rattrapage reparte d'elle.
+                    store.set_engine_state(
+                        conversation_id,
+                        turn.backend,
+                        session_id=turn.session_id,
+                        seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
+                    )
+                    duration_ms = round((time.perf_counter() - agent_start) * 1000, 2)
+                    logger.info(
+                        "agent.run.completed",
+                        extra={
+                            "session.id": conversation_id,
+                            "agent.duration": duration_ms,
+                            "agent.tool_calls": tool_call_count,
+                            "agent.status": agent_status,
+                        },
+                    )
+                finally:
+                    # Why: sortir du flux par `break` ou par une exception ne ferme pas le moteur ; c'est sa fermeture
+                    # qui arrête son processus et dépose sa session. Elle se fait ici, avant que le tour se dise fini,
+                    # pour que le tour suivant de la conversation ne démarre jamais sous ce rangement.
+                    await stream.aclose()
 
         return StreamEnd(completed, agent_status, limit_reset, limit_message)
 

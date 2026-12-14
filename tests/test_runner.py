@@ -458,6 +458,61 @@ def test_a_turn_already_closed_by_someone_else_signals_nothing_at_its_end(runner
     notify_done.assert_not_awaited()
 
 
+def test_a_turn_closed_by_someone_else_says_when_its_engine_has_let_go(runner, mocker):
+    """Until then the store holds the conversation's next turn back, whichever process would take it."""
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.return_value = None
+
+    play(runner)
+
+    mock_store.release_turn.assert_called_once_with(4)
+
+
+def test_a_turn_that_closes_itself_has_no_engine_to_release(runner, mocker):
+    mock_store = patch_store(mocker)
+
+    play(runner)
+
+    mock_store.release_turn.assert_not_called()
+
+
+def test_an_engine_is_put_away_before_its_turn_closes_even_when_the_session_mark_cannot_be_written(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.set_engine_state.side_effect = RuntimeError("db blip")
+    order = []
+    mock_store.close_turn.side_effect = lambda *args: order.append("turn closed") or Closed(4)
+    running = make_running()
+
+    async def stream(**kwargs):
+        try:
+            running.revoked = True
+            yield make_event("assistant", "après")
+        finally:
+            order.append("engine put away")
+
+    runner.backend.send_message = stream
+
+    play(runner, running)
+
+    assert order == ["engine put away", "turn closed"]
+
+
+def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runner, mocker):
+    patch_store(mocker)
+    alert = mocker.patch.object(runner, "_maybe_alert_complexity", new=mocker.AsyncMock())
+    running = make_running()
+
+    async def stream(**kwargs):
+        running.revoked = True
+        yield make_event("assistant", "après")
+
+    runner.backend.send_message = stream
+
+    play(runner, running)
+
+    alert.assert_not_awaited()
+
+
 def test_a_finished_turn_leaves_the_slot_before_it_is_closed(runner, mocker):
     mock_store = patch_store(mocker)
     seen = {}
@@ -533,15 +588,18 @@ def test_cancel_closes_the_turn_as_stopped_with_its_note(runner, mocker):
     mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=None)
 
 
-def test_cancel_naming_a_turn_that_is_no_longer_open_stops_nothing_and_signals_no_end(runner, fake_redis, mocker):
+def test_cancel_naming_a_question_whose_turn_has_ended_stops_nothing(runner, mocker):
+    """The page's Stop is for the turn it shows; the turn that followed keeps its engine and its stream."""
     mock_store = patch_store(mocker)
     mock_store.close_turn.return_value = None
+    _, notify_done = patch_signals(mocker, runner)
+    following = runner._running[4] = make_running()
 
-    async def _run():
-        return await runner.cancel("c1", 5), await fake_redis.get("autometa:done:c1")
+    assert asyncio.run(runner.cancel("c1", 7)) is False
 
-    assert asyncio.run(_run()) == (False, None)
-    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=5)
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=7)
+    notify_done.assert_not_awaited()
+    assert not following.revoked
 
 
 def test_cancel_closes_the_turn_before_the_engines_have_stopped(runner, mocker):
@@ -598,9 +656,7 @@ def test_cancel_closes_the_question_that_was_running(runner, fake_redis, mocker)
     mock_store = patch_store(mocker)
     latest = {"question": 5}
     mock_store.last_user_message_id.side_effect = lambda conv_id: latest["question"]
-    mock_store.close_turn.side_effect = lambda conv_id, outcome, note, question_id: (
-        latest.update(question=9) or Closed(4)
-    )
+    mock_store.close_turn.side_effect = lambda conv_id, outcome, **named: latest.update(question=9) or Closed(4)
 
     async def _run():
         await runner.cancel("c1")
