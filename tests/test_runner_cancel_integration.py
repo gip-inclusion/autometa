@@ -1,6 +1,7 @@
-"""Arrêter reçu par un autre processus que celui qui joue le tour : la base le clôt, le battement l'arrête."""
+"""Arrêter reçu par un autre processus que celui qui joue le tour : la base le clôt, un signal ou le battement l'arrête."""
 
 import asyncio
+import threading
 
 import fakeredis.aioredis
 import pytest
@@ -142,3 +143,57 @@ def test_the_next_turn_starts_only_after_the_stopped_engine_has_put_itself_away(
     asyncio.run(scenario())
 
     assert backend.seen == [("start", "[hang] q0"), ("put away", "[hang] q0"), ("start", "q1"), ("put away", "q1")]
+
+
+def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_starts(mocker):
+    """Arrêter sur A pendant que B prépare le tour, puis renvoyer : B ne démarre pas son moteur sur l'ancienne question."""
+    truncate_all_tables()
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    mocker.patch("web.runner.get_redis", return_value=redis)
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.session_sync")
+    backend = FakeBackend()
+    started = mocker.spy(backend, "send_message")
+    mocker.patch("web.runner.get_agent", return_value=backend)
+    # Why: le battement de B n'a pas encore vu la clôture ; seul le signal d'Arrêter peut la lui dire.
+    mocker.patch.object(store, "beat", side_effect=set)
+    restoring, restored = threading.Event(), threading.Event()
+
+    def slow_restore(conv_id):
+        if not restoring.is_set():
+            restoring.set()
+            restored.wait(10)
+
+    mocker.patch("web.runner.uploads.restore_conversation_files", side_effect=slow_restore)
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "[hang] q0")
+    playing, stopping = TaskRunner(), TaskRunner()
+
+    async def scenario():
+        await playing.submit(conv_id, question.id, question.content)
+        serving = asyncio.create_task(playing._serve())
+        await asyncio.to_thread(restoring.wait, 10)
+        while (await redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
+            await asyncio.sleep(0.01)
+        await stopping.cancel(conv_id)
+        resent = store.start_turn(conv_id, "q1")
+        await stopping.submit(conv_id, resent.id, resent.content)
+        async with asyncio.timeout(1):
+            while not all(running.revoked for running in playing._running.values()):
+                await asyncio.sleep(0.01)
+        restored.set()
+        async with asyncio.timeout(10):
+            while store.get_conversation(conv_id).messages[-1].content != "Réponse factice : q1":
+                await asyncio.sleep(0.02)
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert [call.kwargs["message"] for call in started.call_args_list] == ["q1"]
+    assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
+        ("user", "[hang] q0"),
+        ("assistant", "*Interrompu.*"),
+        ("user", "q1"),
+        ("assistant", "Réponse factice : q1"),
+    ]
