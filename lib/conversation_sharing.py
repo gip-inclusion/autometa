@@ -62,9 +62,8 @@ def judged(conv_id: str, rule: str, who: str) -> dict:
     with get_db() as session:
         conv = session.get(Conversation, conv_id)
         # Why: l'agent ne lit pour la personne que ce qu'elle lit sans être admin, et une conversation qu'elle ne lit
-        # pas se dit introuvable, comme une conversation qui n'existe pas (à lire dans `access.can_read_as_anyone`
-        # quand les conversations privées l'apporteront).
-        if conv is None or not (conv.access != access.RESTRICTED or access.is_member(conv, who)):
+        # pas se dit introuvable, comme une conversation qui n'existe pas.
+        if conv is None or not access.can_read_as_anyone(conv, who):
             raise ValueError(MISSING)
         # Why: ce que la commande rend s'écrit dans la conversation du tour, que d'autres lisent peut-être.
         if conv.access == access.RESTRICTED and conv_id != config.agent_conversation_id():
