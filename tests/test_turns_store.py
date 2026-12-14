@@ -319,6 +319,18 @@ def test_a_worker_still_beating_for_a_stopped_turn_keeps_holding_the_next_one():
     assert store.take_turn("w2") is None
 
 
+def test_a_turn_the_sweep_gave_back_holds_the_next_one_once_its_worker_beats_again():
+    conv_id, _ = ready("q0")
+    silent = store.take_turn("w1")
+    age(conv_id, 31, heartbeat_at=True)
+    store.close_turn(conv_id, LOST, silent.id, "*Interrompu (redémarrage serveur).*")
+    store.beat([silent.id])
+    resent = store.start_turn(conv_id, "q1")
+    store.submit_turn(conv_id, resent.id, "q1")
+
+    assert store.take_turn("w2") is None
+
+
 @pytest.mark.parametrize("closed_by_its_worker", [True, False])
 def test_a_turn_closed_by_its_own_worker_or_never_taken_holds_nothing(closed_by_its_worker):
     conv_id, _ = ready("q0")

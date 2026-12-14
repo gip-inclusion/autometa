@@ -29,7 +29,7 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
-from web.stores.turns import CLEAN, Closed, Turn, open_turn
+from web.stores.turns import CLEAN, LOST, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
@@ -811,10 +811,11 @@ class ConversationsMixin:
             if turn and question_id is not None and turn.question_id != question_id:
                 return None
             if turn:
-                # Why: clos par un autre que le processus qui le joue (Arrêter), un tour en cours garde son moteur
-                # quelques secondes. Sans date de fin, il retient le tour suivant de la conversation (`take_turn`)
-                # jusqu'à ce que ce processus l'ait lâché (`release_turn`) ou se soit tu.
-                held = turn.status == "running" and turn_id is None
+                # Why: clos par un autre que le processus qui le joue (Arrêter, le balayage), un tour en cours garde
+                # son moteur quelques secondes. Sans date de fin, il retient le tour suivant de la conversation
+                # (`take_turn`) jusqu'à ce que ce processus l'ait lâché (`release_turn`) ou se soit tu : un processus
+                # mort ne bat plus et ne retient rien, un processus seulement muet se remet à battre.
+                held = turn.status == "running" and (turn_id is None or outcome == LOST)
                 turn.status, turn.outcome, turn.prompt = "done", outcome, None
                 turn.ended_at = None if held else utcnow()
                 session.flush()
