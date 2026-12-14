@@ -132,6 +132,32 @@ def test_search_reads_the_exchanges_and_queries_the_tool_calls(monkeypatch, caps
     assert "#2 " not in calls
 
 
+@pytest.mark.parametrize("word", ["structures", "département"])
+def test_queries_finds_the_words_of_a_call_written_over_several_lines_with_accents(monkeypatch, capsys, word):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "tool_use", "select\nstructures, count(*)\nfrom orientations\nwhere département = '93'")
+
+    run(monkeypatch, "--queries", word)
+
+    assert f"«{word}»" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["select count(*) from orientations", '["orientations"]', '{"input": "orientations \\u0000"}'],
+    ids=["texte", "tableau", "caractère-nul-refusé-par-jsonb"],
+)
+def test_queries_searches_as_written_a_call_that_is_not_a_json_object(monkeypatch, capsys, content):
+    conv = conversation(ALICE, "Bonjour")
+    message(conv.id, "assistant", content)
+    with get_db() as session:
+        session.execute(text("update messages set type = 'tool_use' where type = 'assistant'"))
+
+    run(monkeypatch, "--queries", "orientations")
+
+    assert "«orientations»" in capsys.readouterr().out
+
+
 def result(output, call_id=None, is_error=None):
     """Une sortie d'outil comme l'application l'écrit ; avec l'appel auquel elle répond depuis qu'il est gardé."""
     told = {"tool_use_id": call_id, "is_error": is_error} if call_id else {}
