@@ -700,7 +700,10 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     # Why: le tour se joue au nom de la personne qui a demandé, quelle que soit la propriétaire de la conversation ;
     # ce nom est celui du tour ouvert plus haut, la demande le rend prêt à jouer.
     request = slack_context.prompt(kept, shown)
-    store.submit_turn(conv_id, question.id, request, inject_trace_headers())
+    if not store.submit_turn(conv_id, question.id, request, inject_trace_headers()):
+        # Why: le tour a été clos avant sa demande (Arrêter sur le site, ou le balayage si Slack a tardé plus d'une
+        # minute) : elle ne sera pas jouée. Le message du suivi dira l'échec, pas qu'il faut redemander.
+        whisper(web, channel, asker, thread_ts, "Votre demande n'est pas partie : redemandez-moi.")
     return conv_id, request, identity
 
 

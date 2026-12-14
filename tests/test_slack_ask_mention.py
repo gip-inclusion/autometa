@@ -9,7 +9,7 @@ from slack_sdk.errors import SlackApiError
 
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, OWNER, PEOPLE, instance, refused, reply, slack
 from web import slack_ask
-from web.stores.turns import CLEAN, FAILED
+from web.stores.turns import CLEAN, FAILED, LOST
 
 THREAD = "1700000000.000100"
 EVENT = {"type": "app_mention", "user": "U1", "text": f"<@{BOT}> combien de candidatures ?", "ts": "1700000300.000100"}
@@ -404,6 +404,24 @@ def test_a_mention_is_played_on_the_server_loop_then_followed(mocker, world):
     ]
     world.runner.wake.assert_called_once_with()
     followed.assert_awaited_once_with(web, conv_id)
+
+
+def test_a_request_whose_turn_was_given_back_before_it_left_says_so_in_the_thread(mocker, world):
+    web = slack(mocker)
+    post = web.chat_postMessage.side_effect
+
+    def slow_slack(**given):
+        # Why: Slack a tant tardé que le balayage a rendu le tour, ouvert sans sa demande depuis plus d'une minute.
+        world.store.close_turn(next(iter(world.store.convs)), LOST, note="*Interrompu (redémarrage serveur).*")
+        return post(**given)
+
+    web.chat_postMessage.side_effect = slow_slack
+
+    asyncio.run(slack_ask.asked(web, EVENT))
+
+    assert world.store.turns == []
+    assert web.chat_postEphemeral.call_args.kwargs["text"] == "Votre demande n'est pas partie : redemandez-moi."
+    assert web.chat_update.call_args.kwargs["text"] == "La demande n'a pas abouti."
 
 
 def test_a_mention_delivered_twice_is_played_once(mocker, world):
