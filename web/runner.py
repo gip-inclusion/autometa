@@ -25,7 +25,7 @@ from lib.failure_detection import extract_snippet, find_failure_marker, record_f
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
 from web.engine_limits import limit_key
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
 from . import complexity, config, session_sync, uploads
 from .agents import get_agent
@@ -171,13 +171,17 @@ class TaskRunner:
         self.wake()
         return submitted
 
-    async def cancel(self, conv_id: str) -> bool:
-        question_id = store.last_user_message_id(conv_id)
+    async def cancel(self, conv_id: str, question_id: int | None = None) -> bool:
+        """Arrête le tour en cours, ou seulement celui de `question_id` ; faux si ce tour-là n'est plus en cours."""
+        last = store.last_user_message_id(conv_id)
         # Why: la base libère la conversation, rend la file et écrit « Interrompu » d'un seul geste, avant les
         # jusqu'à 5 s de l'arrêt des moteurs : un renvoi est accepté aussitôt, et le tour arrêté, clos ici, ne
         # pourra plus rien clore ni faire partir à sa fin.
-        closed = store.close_turn(conv_id, STOPPED, note="*Interrompu.*")
-        await self.notify_done(conv_id, question_id)
+        closed = store.close_turn(conv_id, STOPPED, note="*Interrompu.*", question_id=question_id)
+        if closed is None and question_id is not None:
+            # Why: le tour visé a déjà fini ; celui qui l'a suivi tourne, ses pages gardent leur flux.
+            return False
+        await self.notify_done(conv_id, last)
         running = self._running.get(closed.turn_id) if closed else None
         if running:
             await self._revoke(running)
@@ -242,7 +246,11 @@ class TaskRunner:
                     continue
                 running = Running(turn)
                 self._running[turn.id] = running
-                running.task = asyncio.create_task(self._run_turn(running))
+                # Why: l'auteur d'un tour qui attendait son créneau a pu perdre le droit d'écrire ; son tour se clôt
+                # sans se jouer, et la file passe à la personne suivante.
+                refusal = "*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*"
+                play = self._finish(running, REFUSED, refusal) if turn.refused else self._run_turn(running)
+                running.task = asyncio.create_task(play)
             except Exception:
                 # Why: one bad pass (DB blip) must never kill the loop and strand every future
                 # conversation (silent consumer death, 2026-06-12 outage).

@@ -199,6 +199,7 @@ class Conversation:
     slack_channel: Optional[str] = None
     slack_thread_ts: Optional[str] = None
     slack_message_ts: Optional[str] = None
+    slack_question_id: Optional[int] = None
     slack_locked: bool = False
     access: str = "shared"
     # Why: les adresses des membres, sans la propriétaire ; lues par web.access comme sur la ligne de base.

@@ -292,15 +292,18 @@ async def finish(web: WebClient, conv_id: str, question_id: int, ts: str | None,
     await asyncio.to_thread(store.clear_slack_message, conv_id, ts)
 
 
-def open_live(web: WebClient, conv_id: str, note: str = "") -> str:
-    """Pose dans le fil le message qui vivra le temps du tour, le retient pour le compléter, et le rend."""
+def open_live(web: WebClient, conv_id: str, question_id: int, note: str = "") -> str:
+    """Pose dans le fil le message qui vivra le temps du tour de cette question, le retient avec elle, et le rend."""
     conv = store.get_conversation(conv_id, include_messages=False)
     posted = web.chat_postMessage(
         channel=conv.slack_channel, thread_ts=conv.slack_thread_ts, **live(conv_id, VERBS[0], note)
     )
     # Why: écrire à une personne ouvre un message direct, dont Slack rend le canal ; lui seul sert à compléter.
     store.update_conversation(
-        conv_id, slack_channel=posted.get("channel") or conv.slack_channel, slack_message_ts=posted["ts"]
+        conv_id,
+        slack_channel=posted.get("channel") or conv.slack_channel,
+        slack_message_ts=posted["ts"],
+        slack_question_id=question_id,
     )
     return posted["ts"]
 
@@ -330,7 +333,9 @@ async def moved_on(
     if not await asyncio.to_thread(store.slack_contexts, conv_id, latest):
         return None
     try:
-        return await asyncio.to_thread(open_live, web, conv_id, await asyncio.to_thread(turn_note, conv_id, latest))
+        return await asyncio.to_thread(
+            open_live, web, conv_id, latest, await asyncio.to_thread(turn_note, conv_id, latest)
+        )
     except SlackApiError as error:
         logger.warning("Message Slack du tour suivant non posé : %s", error.response.get("error"))
     except (SlackClientError, OSError) as error:
@@ -359,12 +364,14 @@ def orphaned(web: WebClient, channel: str, message_ts: str) -> None:
 
 async def watch(web: WebClient, conv_id: str, renew) -> None:
     """Suit les tours d'une conversation jusqu'à ce qu'aucun ne tourne : verbes, réponses, messages des suivants."""
-    question = await asyncio.to_thread(store.last_user_message_id, conv_id)
-    note = await asyncio.to_thread(turn_note, conv_id, question)
     taken = await asyncio.to_thread(store.get_conversation, conv_id, False)
     # Why: le message d'un tour est retenu avec sa question ; une mention arrivée à la fin du tour pose le sien,
     # que la conversation retient à la place, et la réponse de ce tour-ci ne doit pas y aller.
     ts = taken.slack_message_ts if taken else None
+    # Why: un suivi relancé repart de la question du message qui vit, pas de la dernière posée : le tour que la
+    # file a ouvert depuis aura son propre message, ou aucun s'il vient de la page.
+    question = (taken.slack_question_id if ts else None) or await asyncio.to_thread(store.last_user_message_id, conv_id)
+    note = await asyncio.to_thread(turn_note, conv_id, question)
     pubsub, where = None, None
     try:
         # Why: s'abonner avant de lire l'état — un tour fini entre les deux n'enverrait son signal à personne.
@@ -626,8 +633,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     identity = who["email"]
     conv_id, created = (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity)
     conv = store.get_conversation(conv_id, include_messages=False)
-    # Why: sans tour en cours rien n'attend son tour ; ce qui reste en file est à écarter, pas à doubler.
-    waiting = [e for e in conv.pending_messages if e["status"] == "waiting"] if conv.needs_response else []
+    waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
     # Why: une relance d'une autre personne entre dans la conversation de la première sous son nom et son adresse,
     # que Slack certifie, pas sous un nom d'affichage qu'elle choisit.
     shown = request if who["email"] == (conv.user_id or "").lower() else f"{who['name']} ({who['email']}) : {request}"
@@ -664,14 +670,14 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     note = sayable(json.loads(kept))
     try:
         try:
-            open_live(web, conv_id, note)
+            open_live(web, conv_id, question.id, note)
         except SlackApiError:
             if not (chosen and created):
                 raise
             # Why: par le raccourci, là où le bot ne peut pas écrire, la réponse va à la seule personne qui a
             # demandé, en message direct ; la conversation, neuve, suit alors ce message.
             store.update_conversation(conv_id, slack_channel=asker, slack_thread_ts=None)
-            open_live(web, conv_id, note if note.split("\n")[-1] else f"{note}{AWAY}")
+            open_live(web, conv_id, question.id, note if note.split("\n")[-1] else f"{note}{AWAY}")
     except SlackApiError, SlackClientError, OSError:
         # Why: sans son message dans Slack, la demande n'a pas commencé : le tour est rendu, et une conversation
         # neuve ne reste pas ; une conversation déjà là garde son fil.
