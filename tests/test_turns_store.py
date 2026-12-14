@@ -433,9 +433,14 @@ def test_lost_turns_are_the_silent_the_never_submitted_and_the_untracked_ones():
     lost = store.lost_turns([], 30, 60, 900)
 
     assert sorted(lost, key=str) == sorted(
-        [(silent, silent_turn.id), (unsubmitted, turns(unsubmitted)[0].id), (untracked.id, None)], key=str
+        [
+            (silent, silent_turn.id, "running"),
+            (unsubmitted, turns(unsubmitted)[0].id, "opening"),
+            (untracked.id, None, None),
+        ],
+        key=str,
     )
-    assert (silent, silent_turn.id) not in store.lost_turns([silent_turn.id], 30, 60, 900)
+    assert (silent, silent_turn.id, "running") not in store.lost_turns([silent_turn.id], 30, 60, 900)
 
 
 def test_a_conversation_whose_turn_runs_is_not_untracked_however_long_it_has_written_nothing():

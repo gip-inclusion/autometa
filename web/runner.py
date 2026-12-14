@@ -332,19 +332,25 @@ class TaskRunner:
                 # ligne, dès que plus aucun processus de l'ancien code ne le joue. Les tours de ce processus-ci ne
                 # sont jamais perdus pour lui.
                 lost = await asyncio.to_thread(store.lost_turns, list(self._running), 30, 60, 30)
-                for conv_id, turn_id in lost:
+                for conv_id, turn_id, status in lost:
                     if turn_id is None and await played_by_old_code(conv_id):
                         continue
-                    await self._release(conv_id, turn_id)
+                    await self._release(conv_id, turn_id, status)
             except Exception:
                 # Why: a sweep glitch (DB blip) must never kill the loop it runs in.
                 logger.exception("lost-turn sweep failed")
             await asyncio.sleep(10)
 
-    async def _release(self, conv_id: str, turn_id: int | None) -> None:
+    async def _release(self, conv_id: str, turn_id: int | None, status: str | None) -> None:
         """Rend une conversation dont plus personne ne joue le tour : la file revient, le fil le dit, le flux se ferme."""
         question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
-        note = "*Interrompu (redémarrage serveur).*" if turn_id else "*Interrompu (tâche bloquée).*"
+        # Why: un tour ouvert sans sa demande n'a jamais commencé : son processus est mort avant de la donner, ou elle
+        # a tardé plus d'une minute (Slack lent). Rien ne dit qu'un serveur a redémarré.
+        notes = {
+            "running": "*Interrompu (redémarrage serveur).*",
+            "opening": "*Interrompu (la demande n'est pas partie).*",
+        }
+        note = notes.get(status, "*Interrompu (tâche bloquée).*")
         if await asyncio.to_thread(store.close_turn, conv_id, LOST, turn_id, note):
             logger.warning("Released lost turn %s of conversation %s", turn_id, conv_id)
             await self.notify_done(conv_id, question_id)

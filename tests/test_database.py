@@ -78,7 +78,7 @@ def test_a_running_conversation_without_a_turn_is_lost_only_past_the_threshold(c
     mine = {old.id, fresh.id}
     assert mine <= set(store.get_running_conversation_ids())
     assert [lost for lost in store.lost_turns([], silent=300, unsubmitted=300, legacy=300) if lost[0] in mine] == [
-        (old.id, None)
+        (old.id, None, None)
     ]
 
 

@@ -852,14 +852,18 @@ def test_heartbeat_survives_a_store_error(runner, mocker, caplog):
 
 def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mocker):
     mock_store = patch_store(mocker)
-    mock_store.lost_turns.return_value = [("dead-worker", 4), ("before-the-table", None)]
-    mock_store.last_user_message_id.side_effect = {"dead-worker": 9, "before-the-table": 3}.get
+    mock_store.lost_turns.return_value = [
+        ("dead-worker", 4, "running"),
+        ("never-sent", 5, "opening"),
+        ("before-the-table", None, None),
+    ]
+    mock_store.last_user_message_id.side_effect = {"dead-worker": 9, "never-sent": 6, "before-the-table": 3}.get
     runner._running[7] = make_running("c-mine", 7)
     _, notify_done = patch_signals(mocker, runner)
 
     async def _run():
         sweep = asyncio.create_task(runner._sweep_loop())
-        await until(lambda: notify_done.await_count == 2)
+        await until(lambda: notify_done.await_count == 3)
         await stop(sweep)
 
     asyncio.run(_run())
@@ -867,14 +871,19 @@ def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mock
     assert mock_store.lost_turns.call_args.args[0] == [7]
     assert [call.args for call in mock_store.close_turn.call_args_list] == [
         ("dead-worker", LOST, 4, "*Interrompu (redémarrage serveur).*"),
+        ("never-sent", LOST, 5, "*Interrompu (la demande n'est pas partie).*"),
         ("before-the-table", LOST, None, "*Interrompu (tâche bloquée).*"),
     ]
-    assert [call.args for call in notify_done.await_args_list] == [("dead-worker", 9), ("before-the-table", 3)]
+    assert [call.args for call in notify_done.await_args_list] == [
+        ("dead-worker", 9),
+        ("never-sent", 6),
+        ("before-the-table", 3),
+    ]
 
 
 def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_lives(runner, mocker, fake_redis):
     mock_store = patch_store(mocker)
-    mock_store.lost_turns.return_value = [("played-by-old-code", None), ("old-worker-gone", None)]
+    mock_store.lost_turns.return_value = [("played-by-old-code", None, None), ("old-worker-gone", None, None)]
     mock_store.last_user_message_id.return_value = 3
     _, notify_done = patch_signals(mocker, runner)
 
@@ -893,7 +902,7 @@ def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_liv
 
 def test_sweep_signals_nothing_for_a_turn_someone_else_already_closed(runner, mocker):
     mock_store = patch_store(mocker)
-    mock_store.lost_turns.return_value = [("c1", 4)]
+    mock_store.lost_turns.return_value = [("c1", 4, "running")]
     mock_store.close_turn.return_value = None
     _, notify_done = patch_signals(mocker, runner)
 
