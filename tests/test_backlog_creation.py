@@ -21,7 +21,29 @@ def ticket(**fields):
 
 FIGMA = "https://www.figma.com/design/AbCdEfGhIjKlMnOpQrStUv/Maquette"
 STATUSES = ["Archivé", "Bac à sable 🏝️", "Métier", "Cadrage", "𝗗𝗘𝗩 Prêt à développer", "𝗗𝗘𝗩 Ce sprint", "𝗗𝗘𝗩 En prod"]
-SCHEMA = {"teams": "te-ams", "epics": "e-pics", "statuses": STATUSES, "types": ["Fonctionnalité", "Bug"]}
+BACKLOG_COLUMNS = {
+    "Nom": "title",
+    "Statut": "select",
+    "Priorité": "relation",
+    "Label ": "multi_select",
+    "POM": "people",
+    "Epic - feuille de route": "relation",
+    "Note": "rich_text",
+    "Estimation": "number",
+    "Période": "date",
+    "Figma": "url",
+    "Contact": "email",
+    "Téléphone": "phone_number",
+    "Documentation à maj": "checkbox",
+    "Vide": "multi_select",
+}
+SCHEMA = {
+    "teams": "te-ams",
+    "epics": "e-pics",
+    "statuses": STATUSES,
+    "types": ["Fonctionnalité", "Bug"],
+    "columns": BACKLOG_COLUMNS,
+}
 
 
 def schema(**fields):
@@ -488,14 +510,12 @@ ORDINARY_PROPERTIES = {
 }
 
 
-def test_dod_5_an_ordinary_page_gives_none_of_its_properties(mocker):
+def test_dod_5_an_ordinary_page_gives_none_of_its_properties_and_skips_those_the_backlog_lacks(mocker):
     setup_template(mocker, properties=ORDINARY_PROPERTIES)
     plan = creation.prepare_from_template(ticket(template="p", sections={"Solution": "Masquer"}))
     assert {
         name: value for name, value in plan.properties.items() if name not in creation.prepare(ticket())["properties"]
     } == {
-        "Priorité": {"select": None},
-        "Phase": {"status": None},
         "Label ": {"multi_select": []},
         "POM": {"people": []},
         "Epic - feuille de route": {"relation": []},

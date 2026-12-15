@@ -89,6 +89,7 @@ def backlog_schema() -> dict:
         "squads": [o["name"] for o in column["Squad(s) bizdev"]["multi_select"]["options"]],
         "labels": [o["name"] for o in column["Label"]["multi_select"]["options"]],
         "label_property": names["Label"],
+        "columns": {name: prop["type"] for name, prop in props.items()},
     }
 
 

@@ -55,7 +55,13 @@ def setup_create(mocker):
     mocker.patch.object(create.config, "agent_user_email", return_value="camille@exemple.fr")
     mocker.patch.object(create.backlog, "find_author", return_value=AUTHOR)
     mocker.patch.object(
-        create.backlog, "backlog_schema", return_value={"statuses": ["Cadrage"], "types": ["Fonctionnalité"]}
+        create.backlog,
+        "backlog_schema",
+        return_value={
+            "statuses": ["Cadrage"],
+            "types": ["Fonctionnalité"],
+            "columns": {"Epic - feuille de route": "relation", "POM": "people"},
+        },
     )
     mocker.patch.object(create.backlog_creation, "check_relations")
     mocker.patch.object(create.backlog_creation, "autometa_emoji", return_value="emoji-1")
@@ -646,12 +652,12 @@ def notion_answers(method, path, payload=None, version=None):
     return {
         ("GET", "databases/db"): {
             "properties": {
-                "Pizza team": {"relation": {"database_id": "teams-db"}},
-                "Epic - feuille de route": {"relation": {"database_id": "epics-db"}},
-                "Statut": {"select": {"options": [{"name": "Cadrage"}, {"name": "𝗗𝗘𝗩 En prod"}]}},
-                "Type": {"multi_select": {"options": [{"name": "Fonctionnalité"}]}},
-                "Squad(s) bizdev": {"multi_select": {"options": []}},
-                "Label ": {"multi_select": {"options": []}},
+                "Pizza team": {"type": "relation", "relation": {"database_id": "teams-db"}},
+                "Epic - feuille de route": {"type": "relation", "relation": {"database_id": "epics-db"}},
+                "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}, {"name": "𝗗𝗘𝗩 En prod"}]}},
+                "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Fonctionnalité"}]}},
+                "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": []}},
+                "Label ": {"type": "multi_select", "multi_select": {"options": []}},
             }
         },
         ("POST", "databases/teams-db/query"): {"results": [{"id": "e1", "properties": title}], "has_more": False},

@@ -210,9 +210,8 @@ def check_relations(ticket: Ticket, schema: dict) -> None:
                 raise ValueError("Relation refusée : l'épic n'appartient à aucune des équipes choisies")
 
 
-def check_ticket(ticket: Ticket) -> dict:
+def check_ticket(ticket: Ticket, schema: dict) -> dict:
     """Vérifie propriétés, relations et absence de doublon récent, et renvoie les propriétés."""
-    schema = backlog.backlog_schema()
     props = build_properties(ticket, schema)
     check_relations(ticket, schema)
     # Why: un nouvel essai après un délai dépassé ou une demande de correction ne doit pas créer un doublon.
@@ -238,7 +237,7 @@ def check_ticket(ticket: Ticket) -> dict:
 def prepare(ticket: Ticket) -> dict:
     """Vérifie le ticket et renvoie le payload exact de la création, sans rien écrire."""
     check_body(ticket)
-    props = check_ticket(ticket)
+    props = check_ticket(ticket, backlog.backlog_schema())
     blocks = place_marker(notion.markdown_to_blocks(ticket.body), autometa_emoji())
     return {"parent": {"database_id": config.NOTION_BACKLOG_DB}, "properties": props, "children": blocks}
 
@@ -261,7 +260,8 @@ def prepare_from_template(ticket: Ticket) -> Plan:
         raise ValueError(f"Rubrique vide : {blank}, la retirer du brouillon")
     drafts = {name: check_markdown(markdown) for name, markdown in ticket.sections.items()}
     tail = check_tail(ticket.tail)
-    props = check_ticket(ticket)
+    schema = backlog.backlog_schema()
+    props = check_ticket(ticket, schema)
     sections = backlog_templates.outline(ticket.template)
     fills = {}
     for name, blocks in drafts.items():
@@ -294,7 +294,14 @@ def prepare_from_template(ticket: Ticket) -> Plan:
     if not ticket.is_backlog_template:
         for name, value in page["properties"].items():
             kind = value["type"]
-            if name not in props and kind in EMPTY_VALUES and value[kind] != EMPTY_VALUES[kind]:
+            # Why: une page d'une autre base porte des colonnes que le Backlog n'a pas, ou d'un autre type ;
+            # les nommer à la création ferait refuser le ticket entier.
+            if (
+                name not in props
+                and schema["columns"].get(name) == kind
+                and kind in EMPTY_VALUES
+                and value[kind] != EMPTY_VALUES[kind]
+            ):
                 props[name] = {kind: EMPTY_VALUES[kind]}
     return Plan(
         properties=props,

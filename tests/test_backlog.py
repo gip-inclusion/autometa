@@ -62,24 +62,25 @@ def test_active_epics_reads_every_epic_when_the_complete_group_is_empty(mocker):
 def test_backlog_schema_finds_columns_whatever_their_edge_spaces(mocker, label):
     mocker.patch.object(backlog.config, "NOTION_BACKLOG_DB", "backlog")
     properties = {
-        "Pizza team ": {"relation": {"database_id": "teams"}},
-        "Epic - feuille de route": {"relation": {"database_id": "epics"}},
-        "Statut": {"select": {"options": [{"name": "Cadrage"}]}},
-        "Type": {"multi_select": {"options": [{"name": "Bug"}]}},
-        "Squad(s) bizdev": {"multi_select": {"options": []}},
-        label: {"multi_select": {"options": [{"name": "Urgent"}]}},
+        "Pizza team ": {"type": "relation", "relation": {"database_id": "teams"}},
+        "Epic - feuille de route": {"type": "relation", "relation": {"database_id": "epics"}},
+        "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}]}},
+        "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Bug"}]}},
+        "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": []}},
+        label: {"type": "multi_select", "multi_select": {"options": [{"name": "Urgent"}]}},
     }
     mocker.patch("lib.notion.notion_request", return_value={"properties": properties})
     schema = backlog.backlog_schema()
     assert (schema["teams"], schema["labels"], schema["label_property"]) == ("teams", ["Urgent"], label)
+    assert schema["columns"]["Pizza team "] == "relation"
 
 
 def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
     mocker.patch.object(backlog.config, "NOTION_BACKLOG_DB", "backlog")
     schema = {
         "properties": {
-            "Pizza team": {"relation": {"database_id": "teams"}},
-            "Epic - feuille de route": {"relation": {"database_id": "epics"}},
+            "Pizza team": {"type": "relation", "relation": {"database_id": "teams"}},
+            "Epic - feuille de route": {"type": "relation", "relation": {"database_id": "epics"}},
             "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}, {"name": "Annulé"}]}},
             "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Bug"}]}},
             "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": [{"name": "Inclusion"}]}},
