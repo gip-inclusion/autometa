@@ -573,14 +573,24 @@ def run_history(mocker, *argv: str, user: str, current: str | None = None) -> No
     history.main()
 
 
+def reread(mocker, command: str, cited: str, **who) -> None:
+    run_history(mocker, command, cited, *(["--at", "1"] if command == "--read" else []), **who)
+
+
+REREADS = ["--show", "--read"]
+
+
+@pytest.mark.parametrize("command", REREADS)
 @pytest.mark.parametrize("email", OUTSIDERS)
-def test_the_agent_finds_no_private_conversation_its_person_is_not_a_member_of_even_an_admin(mocker, capsys, email):
+def test_the_agent_finds_no_private_conversation_its_person_is_not_a_member_of_even_an_admin(
+    mocker, capsys, email, command
+):
     conv_id = conversation()
     errors = []
 
     for cited in (conv_id, new_conv_id()):
         with pytest.raises(SystemExit) as exit_:
-            run_history(mocker, "--show", cited, user=email)
+            reread(mocker, command, cited, user=email)
         assert exit_.value.code == 1
         out, err = capsys.readouterr()
         assert out == ""
@@ -589,10 +599,13 @@ def test_the_agent_finds_no_private_conversation_its_person_is_not_a_member_of_e
     assert errors[0] == errors[1] == "Error: conversation not found: <id>\n"
 
 
-def test_the_agent_rereads_a_private_conversation_in_a_private_conversation_its_person_reads_alone(mocker, capsys):
+@pytest.mark.parametrize("command", REREADS)
+def test_the_agent_rereads_a_private_conversation_in_a_private_conversation_its_person_reads_alone(
+    mocker, capsys, command
+):
     here = conversation(member=None, title="Ici")
 
-    run_history(mocker, "--show", conversation(), user=OWNER, current=here)
+    reread(mocker, command, conversation(), user=OWNER, current=here)
 
     out = capsys.readouterr().out
     assert TITLE in out
@@ -604,11 +617,14 @@ def test_the_agent_rereads_a_private_conversation_in_a_private_conversation_its_
     [(access.SHARED, None), (access.OPEN, None), (access.RESTRICTED, MEMBER), (None, None)],
     ids=["shared", "open", "private-with-a-member", "no-current-conversation"],
 )
-def test_the_agent_does_not_reread_a_private_conversation_where_others_would_read_it(mocker, capsys, level, member):
+@pytest.mark.parametrize("command", REREADS)
+def test_the_agent_does_not_reread_a_private_conversation_where_others_would_read_it(
+    mocker, capsys, level, member, command
+):
     here = conversation(level, member=member, title="Ici") if level else None
 
     with pytest.raises(SystemExit) as stopped:
-        run_history(mocker, "--show", conversation(), user=OWNER, current=here)
+        reread(mocker, command, conversation(), user=OWNER, current=here)
 
     out, err = capsys.readouterr()
     assert (stopped.value.code, out) == (1, "")
@@ -667,6 +683,29 @@ def test_the_agent_lists_its_persons_private_conversations_only_in_a_conversatio
     assert f"/c/{shared}" in out
     assert (f"/c/{private}" in out) is found
     assert (TITLE in out.replace(f"/c/{shared}  {TITLE}", "")) is found
+
+
+@pytest.mark.parametrize(
+    "level, owner, member, found",
+    [
+        (access.RESTRICTED, OWNER, None, True),
+        (access.RESTRICTED, OWNER, MEMBER, False),
+        (access.RESTRICTED, OTHER, OWNER, False),
+        (access.SHARED, OWNER, None, False),
+        (access.OPEN, OWNER, None, False),
+    ],
+    ids=["private-alone", "private-with-a-member", "private-of-another", "shared", "open"],
+)
+def test_the_prompt_names_its_persons_private_conversations_only_in_a_conversation_only_they_read(
+    level, owner, member, found
+):
+    private, shared = conversation(member=None), conversation(access.SHARED, member=None)
+    current = conversation(level, owner=owner, member=member, title="Ici")
+
+    listed = [cid for _, cid, _ in store.list_titles_before(OWNER, current, limit=15)]
+
+    assert shared in listed
+    assert (private in listed) is found
 
 
 # 13. Les copies

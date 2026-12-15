@@ -40,6 +40,11 @@ def can_read_as_anyone(conv, email: str | None) -> bool:
     return conv.access != RESTRICTED or is_member(conv, email)
 
 
+def alone(conv, email: str | None) -> bool:
+    """La conversation est privée, à cette personne, sans autre membre : rien de ce qu'on y écrit n'est lu par d'autres."""
+    return bool(conv) and conv.access == RESTRICTED and is_owner(conv, email) and not conv.members
+
+
 def can_read(conv, email: str | None) -> bool:
     return can_read_as_anyone(conv, email) or is_admin(email)
 
@@ -108,11 +113,6 @@ def reader_and_flagger_or_admin(conv, email: str | None) -> bool:
     return can_read(conv, email) and flagger_or_admin(conv, email)
 
 
-def agent_owner_or_admin(owned, email: str | None) -> bool:
-    """Qui décide d'un envoi d'agent : le propriétaire de l'agent, ou un admin."""
-    return owned.owner_email == email or is_admin(email)
-
-
 # Les règles qui ne regardent que la personne : aucun objet n'est lu pour elles.
 ABOUT_THE_PERSON = (everyone, signed_in, admin)
 
@@ -137,6 +137,7 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("flag", "conversation"): can_read,
     ("unflag", "conversation"): reader_and_flagger_or_admin,
     ("review", "conversation"): admin,
+    ("audit", "conversation"): admin,
     ("relaunch", "conversation"): admin,
     ("pin", "home"): admin,
     ("write", "favorite"): signed_in,
@@ -155,7 +156,8 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("write", "job"): signed_in,
     ("run", "job"): signed_in,
     ("read", "agent"): signed_in,
-    ("decide", "delivery"): agent_owner_or_admin,
+    # Why: toute personne décide d'un envoi ; celle dont ce n'est pas l'agent est avertie avant (agent_delivery.warning).
+    ("decide", "delivery"): signed_in,
     ("read", "source"): signed_in,
     ("read", "tag_manager"): signed_in,
     ("run", "query"): signed_in,
