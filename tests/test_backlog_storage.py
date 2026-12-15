@@ -9,7 +9,7 @@ from web.db import get_engine
 
 
 def context(age=timedelta(0), teams=None):
-    return {"generated_at": (datetime.now(UTC) - age).isoformat(), "teams": teams or []}
+    return {"generated_at": (datetime.now(UTC) - age).isoformat(), "squads": [], "teams": teams or []}
 
 
 def test_dod_2_current_context_reads_notion_and_stores_when_nothing_is_fresh(mocker):
@@ -67,6 +67,12 @@ class TestStorage:
 
     def test_read_without_table_returns_none(self):
         backlog_context.drop(get_engine(), checkfirst=True)
+        assert backlog_storage.read_context() is None
+
+    def test_read_returns_none_for_a_context_stored_before_squads_existed(self):
+        ctx = context(timedelta(hours=1))
+        del ctx["squads"]
+        backlog_storage.save_context(ctx)
         assert backlog_storage.read_context() is None
 
     def test_read_without_row_returns_none(self):
