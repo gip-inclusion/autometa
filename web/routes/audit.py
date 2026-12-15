@@ -9,8 +9,8 @@ from fastapi.responses import RedirectResponse
 from pydantic import StringConstraints
 from sqlalchemy import Text, case, cast, func, select
 
-from web import audit_notify, audit_ticket, audit_triage
-from web.config import ADMIN_USERS
+from web import access, audit_notify, audit_ticket, audit_triage
+from web.can import can
 from web.db import get_db
 from web.deps import get_current_user, templates
 from web.helpers import utcnow
@@ -48,13 +48,13 @@ FACETS = {
 
 def admin_only(user_email: str = Depends(get_current_user)) -> None:
     """Why: 404 and not 403, the page describes colleagues' errors and its existence is not everyone's business."""
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         raise HTTPException(status_code=404)
 
 
 # Why: checked before the parameters, so a stranger gets the same 404 whatever they send; only a body that is not
 # JSON at all is refused before, by FastAPI, with a 422 that says no more than the code of this public repository.
-router = APIRouter(dependencies=[Depends(admin_only)])
+router = APIRouter(dependencies=[Depends(admin_only), can("audit", "conversation")])
 
 
 def columns(row) -> dict:

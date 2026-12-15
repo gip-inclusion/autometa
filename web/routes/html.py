@@ -14,8 +14,8 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import audit_notify, conversation_html, helpers, slack_ask
-from web.config import ADMIN_USERS
+from web import access, audit_notify, conversation_html, helpers, slack_ask
+from web.can import can
 from web.database import store
 from web.deps import get_current_user, templates
 from web.helpers import (
@@ -92,7 +92,7 @@ def get_sidebar_data(user_email: str | None, request: Request):
     return {
         "conversations": conversations,
         "running_ids": running_ids,
-        "is_admin": user_email in ADMIN_USERS,
+        "is_admin": access.is_admin(user_email),
         "user_email": user_email,
         "pinned_conversations": pinned_conversations,
         "is_htmx_request": request.headers.get("HX-Request") == "true",
@@ -155,7 +155,7 @@ def resolve_item(
     }
 
 
-@router.get("/")
+@router.get("/", dependencies=[can("use", "site")])
 def index(request: Request, user_email: str = Depends(get_current_user)):
     """Home page — navigation, admin pins, and the user's own favorites."""
     data = get_sidebar_data(user_email, request)
@@ -273,14 +273,14 @@ def group_items_by_date(items):
     return OrderedDict((k, v) for k, v in groups.items() if v)
 
 
-@router.get("/rechercher")
+@router.get("/rechercher", dependencies=[can("use", "site")])
 def rechercher_redirect(request: Request):
     """Legacy alias — kept for old links / bookmarks. Redirects to /conversations preserving query string."""
     qs = f"?{request.url.query}" if request.url.query else ""
     return RedirectResponse(f"/conversations{qs}", status_code=301)
 
 
-@router.get("/conversations")
+@router.get("/conversations", dependencies=[can("list", "conversation")])
 def conversations(
     request: Request,
     user_email: str = Depends(get_current_user),
@@ -465,7 +465,7 @@ def conversations(
     )
 
 
-@router.get("/explorations")
+@router.get("/explorations", dependencies=[can("use", "site")])
 def explorations(
     conv: str | None = Query(default=None),
     mine: str | None = Query(default=None),
@@ -482,9 +482,9 @@ def explorations(
     return RedirectResponse(target, status_code=301)
 
 
-@router.get("/explorations/{conv_id}")
-@router.get("/explorations/{conv_id}/{message:message}")
-@router.get("/explorations/{conv_id}/{message:message}/{anchor}")
+@router.get("/explorations/{conv_id}", dependencies=[can("use", "site")])
+@router.get("/explorations/{conv_id}/{message:message}", dependencies=[can("use", "site")])
+@router.get("/explorations/{conv_id}/{message:message}/{anchor}", dependencies=[can("use", "site")])
 def explorations_redirect(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Les adresses d'avant /c/ mènent à leur équivalent, segments et paramètres conservés."""
     # Why: ne jamais retirer cette route : les anciennes adresses vivent sans date de fin dans Slack, Notion, les
@@ -503,7 +503,7 @@ def explorations_redirect(conv_id: str, request: Request, user_email: str = Depe
     return RedirectResponse(f"{address}?{query}" if query else address, status_code=302)
 
 
-@router.get("/c/new")
+@router.get("/c/new", dependencies=[can("create", "conversation")])
 def new_conversation_page(request: Request, user_email: str = Depends(get_current_user)):
     """Start a new conversation - empty chat UI."""
     data = get_sidebar_data(user_email, request)
@@ -520,9 +520,9 @@ def new_conversation_page(request: Request, user_email: str = Depends(get_curren
     )
 
 
-@router.get("/c/{conv_id}")
-@router.get("/c/{conv_id}/{message:message}")
-@router.get("/c/{conv_id}/{message:message}/{anchor}")
+@router.get("/c/{conv_id}", dependencies=[can("read", "conversation")])
+@router.get("/c/{conv_id}/{message:message}", dependencies=[can("read", "conversation")])
+@router.get("/c/{conv_id}/{message:message}/{anchor}", dependencies=[can("read", "conversation")])
 def conversation_page(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """View a specific conversation.
 
@@ -536,19 +536,19 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
         return RedirectResponse("/conversations?show=convos", status_code=302)
 
     # Check if this is a shared conversation (owned by someone else)
-    is_shared = current_conv.user_id and current_conv.user_id != user_email
+    is_shared = not access.is_owner(current_conv, user_email)
     owner_email = current_conv.user_id if is_shared else None
 
     if current_conv.title:
         current_conv.title = humanize_title(current_conv.title)
 
-    # Determine if file uploads are allowed for this conversation
-    can_upload = not is_shared and current_conv.conv_type in ("exploration", None)
+    can_write = access.can_write(current_conv, user_email)
+    can_upload = can_write and current_conv.conv_type in ("exploration", None)
 
     # Admin can relaunch shared conversations stuck on a user message
     can_relaunch = (
         is_shared
-        and user_email in ADMIN_USERS
+        and access.is_admin(user_email)
         and not current_conv.needs_response
         and store.get_last_message_role(conv_id) == "user"
     )
@@ -561,6 +561,8 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
             "section": "explorations",
             "current_conv": current_conv,
             "is_shared": is_shared,
+            "can_write": can_write,
+            "is_owner": access.is_owner(current_conv, user_email),
             "owner_email": owner_email,
             "user_email": user_email,
             "can_upload": can_upload,
@@ -580,18 +582,18 @@ def redirect_to_knowledge_file(path: str | None) -> RedirectResponse:
     return RedirectResponse("/knowledge", status_code=301)
 
 
-@router.get("/connaissances")
+@router.get("/connaissances", dependencies=[can("read", "knowledge")])
 def knowledge_legacy_redirect(request: Request, user_email: str = Depends(get_current_user)):
     """Ancienne URL française : des liens vivent dans les messages déjà enregistrés."""
     return RedirectResponse("/knowledge" + (f"?{request.url.query}" if request.url.query else ""), status_code=301)
 
 
-@router.get("/connaissances/{file_path:path}")
+@router.get("/connaissances/{file_path:path}", dependencies=[can("read", "knowledge")])
 def knowledge_file_legacy_redirect(file_path: str, user_email: str = Depends(get_current_user)):
     return redirect_to_knowledge_file(file_path)
 
 
-@router.get("/knowledge")
+@router.get("/knowledge", dependencies=[can("read", "knowledge")])
 def knowledge_page(
     request: Request,
     user_email: str = Depends(get_current_user),
@@ -622,7 +624,7 @@ def knowledge_page(
     )
 
 
-@router.get("/knowledge/{file_path:path}")
+@router.get("/knowledge/{file_path:path}", dependencies=[can("read", "knowledge")])
 def knowledge_file(
     file_path: str,
     request: Request,
@@ -654,7 +656,3 @@ def knowledge_file(
             **data,
         },
     )
-
-
-def is_admin(user_email: str | None) -> bool:
-    return user_email in ADMIN_USERS

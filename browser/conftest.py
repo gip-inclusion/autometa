@@ -4,9 +4,12 @@ import os
 import re
 import uuid
 from collections.abc import Callable, Iterator
+from functools import partial
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, BrowserContext, Page, expect
+
+from tests.identity import signed_in
 
 # La cible et les identifiants viennent de l'environnement du runner, pas de web/config.py :
 # la suite s'exécute hors du processus servi, et ne connaît de l'application que son URL.
@@ -50,15 +53,27 @@ def signed_in_state(browser: Browser) -> dict | None:
 @pytest.fixture(scope="session")
 def browser_context_args(browser_context_args, signed_in_state):
     """Le seul point d'entrée « connecté en tant que » des parcours : la session d'Autometa, ou le secret du proxy."""
-    # Why: le client de requêtes de Playwright (page.request) n'envoie ni Sec-Fetch-Site ni Origin ; il prépare
-    # et nettoie les données au nom de la page, donc sous son origine. Le navigateur, lui, pose déjà la sienne.
-    args = {**browser_context_args, "extra_http_headers": {"Origin": BASE_URL.rstrip("/")}}
     if signed_in_state:
-        return {**args, "storage_state": signed_in_state}
+        return {**browser_context_args, "storage_state": signed_in_state}
     if not HTTP_CREDENTIALS:
-        return args
+        return browser_context_args
     username, _, password = HTTP_CREDENTIALS.partition(":")
-    return {**args, "http_credentials": {"username": username, "password": password}}
+    return {**browser_context_args, "http_credentials": {"username": username, "password": password}}
+
+
+def writing_from_its_origin(context: BrowserContext) -> BrowserContext:
+    """Le contexte dont le client de requêtes (page.request) écrit sous l'origine de la cible."""
+    # Why: ce client n'envoie ni Sec-Fetch-Site ni Origin ; il prépare et nettoie les données au nom de la page,
+    # donc sous son origine. Le navigateur pose la sienne lui-même : ses requêtes ne sont pas touchées.
+    client = context.request
+    for verb in ("post", "put", "patch", "delete"):
+        setattr(client, verb, partial(getattr(client, verb), headers={"Origin": BASE_URL.rstrip("/")}))
+    return context
+
+
+@pytest.fixture
+def context(context: BrowserContext) -> BrowserContext:
+    return writing_from_its_origin(context)
 
 
 @pytest.fixture
@@ -69,6 +84,21 @@ def visit(page: Page) -> Callable[[str], None]:
         page.goto(path, wait_until="domcontentloaded")
 
     return _visit
+
+
+@pytest.fixture
+def page_as(browser: Browser, browser_context_args: dict) -> Iterator[Callable[[str], Page]]:
+    """Une page de plus, ouverte au nom d'une autre personne que celle du parcours."""
+    opened = []
+
+    def _page_as(email: str) -> Page:
+        person = browser_context_args | {"extra_http_headers": signed_in(email)["headers"]}
+        opened.append(writing_from_its_origin(browser.new_context(**person)))
+        return opened[-1].new_page()
+
+    yield _page_as
+    for context in opened:
+        context.close()
 
 
 @pytest.fixture

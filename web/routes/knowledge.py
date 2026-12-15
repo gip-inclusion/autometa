@@ -7,6 +7,7 @@ import shutil
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from web.can import can
 from web.database import store
 from web.deps import get_current_user, markdown_filter
 from web.helpers import (
@@ -21,13 +22,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/knowledge")
 
 
-@router.get("")
+@router.get("", dependencies=[can("read", "knowledge")])
 def list_knowledge():
     categories = list_knowledge_files()
     return {"categories": categories}
 
 
-@router.get("/files/{file_path:path}")
+@router.get("/files/{file_path:path}", dependencies=[can("read", "knowledge")])
 def get_knowledge_file(file_path: str):
     validated_path = validate_knowledge_path(file_path)
     if not validated_path:
@@ -40,7 +41,7 @@ def get_knowledge_file(file_path: str):
     }
 
 
-@router.post("/files/{file_path:path}/conversation")
+@router.post("/files/{file_path:path}/conversation", dependencies=[can("create", "conversation")])
 def start_knowledge_conversation(file_path: str, user_email: str = Depends(get_current_user)):
     """Start or resume a knowledge editing conversation."""
     validated_path = validate_knowledge_path(file_path)
@@ -85,7 +86,7 @@ def start_knowledge_conversation(file_path: str, user_email: str = Depends(get_c
     }
 
 
-@router.get("/conversations/{conv_id}/files")
+@router.get("/conversations/{conv_id}/files", dependencies=[can("read", "conversation")])
 def get_staged_files(conv_id: str):
     conv = store.get_conversation(conv_id, include_messages=True)
     if not conv or conv.conv_type != "knowledge":
@@ -104,12 +105,14 @@ def get_staged_files(conv_id: str):
     }
 
 
-@router.post("/conversations/{conv_id}/commit")
+@router.post("/conversations/{conv_id}/commit", dependencies=[can("write", "conversation")])
 async def commit_knowledge_changes(conv_id: str, request: Request):
+    if not store.get_conversation(conv_id, include_messages=False):
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     return JSONResponse({"error": "Feature disabled"}, status_code=501)
 
 
-@router.post("/conversations/{conv_id}/abandon")
+@router.post("/conversations/{conv_id}/abandon", dependencies=[can("write", "conversation")])
 def abandon_knowledge_changes(conv_id: str):
     """Abandon staged changes and close conversation."""
     conv = store.get_conversation(conv_id, include_messages=False)
@@ -129,7 +132,7 @@ def abandon_knowledge_changes(conv_id: str):
     }
 
 
-@router.get("/conversations/{conv_id}/preview/{file_path:path}")
+@router.get("/conversations/{conv_id}/preview/{file_path:path}", dependencies=[can("read", "conversation")])
 def preview_staged_file(conv_id: str, file_path: str):
     """Preview a staged file as rendered HTML."""
     conv = store.get_conversation(conv_id, include_messages=False)

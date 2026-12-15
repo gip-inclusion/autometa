@@ -12,7 +12,7 @@ NOTE = {"name": "note.txt", "mimeType": "text/plain", "buffer": b"contenu de la 
 
 
 def queue_through_the_api(page: Page, conversation: str, text: str) -> None:
-    response = page.request.post(f"/api/conversations/{conversation}/messages", data={"content": text, "queue": True})
+    response = page.request.post(f"/api/conversations/{conversation}/messages", data={"content": text})
     assert response.json()["status"] == "queued"
 
 

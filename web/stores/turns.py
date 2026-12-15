@@ -6,6 +6,7 @@ from datetime import timedelta
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import aliased
 
+from web import access
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
@@ -19,6 +20,8 @@ LIMIT = "limit"
 BUDGET = "budget"
 SHUTDOWN = "shutdown"
 LOST = "lost"
+# Why: l'auteur du tour a perdu le droit d'écrire avant qu'il ne se joue ; la file continue comme après une fin propre.
+REFUSED = "refused"
 
 
 @dataclass
@@ -32,6 +35,7 @@ class Turn:
     user: str | None
     from_slack: bool = False
     trace_headers: dict | None = None
+    refused: bool = False
 
 
 @dataclass
@@ -52,9 +56,7 @@ def open_turn(session, conv_id: str) -> TurnModel | None:
 
 
 class TurnsMixin:
-    def submit_turn(
-        self, conv_id: str, question_id: int, prompt: str, trace_headers: dict | None = None, asker: str | None = None
-    ) -> bool:
+    def submit_turn(self, conv_id: str, question_id: int, prompt: str, trace_headers: dict | None = None) -> bool:
         """Donne sa demande au tour ouvert pour cette question, qui devient prêt à jouer ; faux s'il n'attend plus."""
         with get_db() as session:
             turn = session.scalars(
@@ -69,8 +71,6 @@ class TurnsMixin:
             if turn is None:
                 return False
             turn.prompt, turn.trace_headers, turn.status = prompt, trace_headers, "pending"
-            # Why: une conversation sans propriétaire n'a personne au nom de qui jouer, sinon la personne qui demande.
-            turn.user_email = turn.user_email or asker
             return True
 
     def take_turn(self, worker: str, busy: list[str] | None = None) -> Turn | None:
@@ -103,6 +103,9 @@ class TurnsMixin:
                 return None
             turn.status, turn.worker = "running", worker
             turn.started_at = turn.heartbeat_at = utcnow()
+            # Why: le tour a pu attendre un créneau longtemps, et son auteur perdre entre-temps le droit d'écrire :
+            # il est pris, pour être clos par qui le prend, mais ne se joue pas.
+            conv = session.get(ConvModel, turn.conversation_id)
             return Turn(
                 turn.id,
                 turn.conversation_id,
@@ -110,6 +113,7 @@ class TurnsMixin:
                 turn.prompt,
                 turn.user_email,
                 trace_headers=turn.trace_headers,
+                refused=not access.can_write(conv, turn.user_email),
             )
 
     def hand_back(self, turn_id: int) -> None:

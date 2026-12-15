@@ -26,7 +26,7 @@ from lib.failure_detection import extract_snippet, find_failure_marker, record_f
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
 from web.engine_limits import limit_key
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
 from . import complexity, config, session_sync, uploads
 from .agents import get_agent
@@ -167,7 +167,7 @@ class TaskRunner:
         """Dit au consommateur qu'un tour est peut-être à prendre, sans attendre son prochain passage."""
         self._wake.set()
 
-    async def submit(self, conv_id: str, question_id: int, prompt: str, asker: str | None = None) -> bool:
+    async def submit(self, conv_id: str, question_id: int, prompt: str) -> bool:
         """Donne sa demande au tour ouvert pour cette question : il est prêt à jouer ; faux s'il n'attend plus."""
         try:
             # Why: a prior cancel/run leaves done:{conv} (TTL 600s); clear it so the new run's
@@ -175,9 +175,7 @@ class TaskRunner:
             await (await get_redis()).delete(f"{PREFIX}:done:{conv_id}")
         except (RedisError, OSError) as error:
             logger.warning("done marker of %s not cleared: %s", sanitize_for_log(conv_id), error)
-        submitted = await asyncio.to_thread(
-            store.submit_turn, conv_id, question_id, prompt, inject_trace_headers(), asker
-        )
+        submitted = await asyncio.to_thread(store.submit_turn, conv_id, question_id, prompt, inject_trace_headers())
         if not submitted:
             # Why: Arrêter est passé entre l'ouverture du tour et sa demande ; il n'y a plus rien à jouer.
             logger.info(
@@ -314,7 +312,11 @@ class TaskRunner:
                     continue
                 running = Running(turn)
                 self._running[turn.id] = running
-                running.task = asyncio.create_task(self._run_turn(running))
+                # Why: l'auteur d'un tour qui attendait son créneau a pu perdre le droit d'écrire ; son tour se clôt
+                # sans se jouer, et la file passe à la personne suivante.
+                refusal = "*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*"
+                play = self._finish(running, REFUSED, refusal) if turn.refused else self._run_turn(running)
+                running.task = asyncio.create_task(play)
             except Exception:
                 # Why: one bad pass (DB blip) must never kill the loop and strand every future
                 # conversation (silent consumer death, 2026-06-12 outage).

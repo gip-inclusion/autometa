@@ -17,7 +17,7 @@
   <main>
     <h1>{{ title }}</h1>
     <p>{{ text }}</p>
-    <a href="/login">{{ retry }}</a>
+    <a href="{{ href | default('/login') }}">{{ retry }}</a>
   </main>
 </body>
 </html>

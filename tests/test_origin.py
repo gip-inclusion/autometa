@@ -3,7 +3,7 @@
 import pytest
 from starlette.testclient import TestClient
 
-from tests.signed_in import signed_in_as
+from tests.identity import signed_in_as
 from web import config
 from web.app import app
 

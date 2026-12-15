@@ -575,9 +575,7 @@ def test_an_answer_gets_its_links_as_soon_as_a_waiting_message_follows_it(
 ):
     ask("[slow:2] Chiffres\n\n## Candidatures")
     expect(page.locator("#chatCancelBtn")).to_be_visible()
-    queued = page.request.post(
-        f"/api/conversations/{conversation}/messages", data={"content": "[slow:8] Suite", "queue": True}
-    )
+    queued = page.request.post(f"/api/conversations/{conversation}/messages", data={"content": "[slow:8] Suite"})
     assert queued.json()["status"] == "queued"
 
     expect(page.locator("#chatOutput .event-user").last).to_have_text("[slow:8] Suite", timeout=15_000)

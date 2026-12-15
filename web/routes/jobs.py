@@ -12,6 +12,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from lib import job_mentions, job_tags, jobs
+from web.can import can
 from web.deps import get_current_user, templates
 from web.helpers import format_relative_date, sanitize_for_log
 from web.routes.html import get_sidebar_data
@@ -31,7 +32,7 @@ def _unavailable(exc: httpx.HTTPError) -> JSONResponse:
     return JSONResponse({"error": "Service de jobs indisponible"}, status_code=502)
 
 
-@router.post("/api/jobs/pipelines")
+@router.post("/api/jobs/pipelines", dependencies=[can("write", "job")])
 async def create_pipeline(request: Request):
     body = await request.json()
     name = (body.get("name") or "").strip()
@@ -44,7 +45,7 @@ async def create_pipeline(request: Request):
         return _unavailable(exc)
 
 
-@router.get("/api/jobs/pipelines/names")
+@router.get("/api/jobs/pipelines/names", dependencies=[can("read", "job")])
 def pipeline_names(user_email: str = Depends(get_current_user)):
     """Pipeline names for the chat's `@` autocompletion."""
     try:
@@ -55,7 +56,7 @@ def pipeline_names(user_email: str = Depends(get_current_user)):
         return _unavailable(exc)
 
 
-@router.post("/api/jobs/pipelines/{pipeline_id}/runs")
+@router.post("/api/jobs/pipelines/{pipeline_id}/runs", dependencies=[can("run", "job")])
 async def trigger_run(pipeline_id: JobId, request: Request):
     raw = await request.body()
     data = (await request.json()) if raw else {}
@@ -84,7 +85,7 @@ def render_job_tags(request: Request, pipeline_id: str):
     return templates.TemplateResponse(request, "_job_tags.html", {**job_tags.editor_context(pipeline_id), "oob": True})
 
 
-@router.post("/api/jobs/pipelines/{pipeline_id}/tags")
+@router.post("/api/jobs/pipelines/{pipeline_id}/tags", dependencies=[can("write", "job")])
 async def toggle_pipeline_tag(pipeline_id: JobId, request: Request, user_email: str = Depends(get_current_user)):
     form = await request.form()
     name = (form.get("tag") or "").strip()
@@ -101,7 +102,7 @@ async def toggle_pipeline_tag(pipeline_id: JobId, request: Request, user_email: 
     return render_job_tags(request, pipeline_id)
 
 
-@router.post("/api/jobs/pipelines/{pipeline_id}/tags/new")
+@router.post("/api/jobs/pipelines/{pipeline_id}/tags/new", dependencies=[can("write", "job")])
 async def create_pipeline_tag(pipeline_id: JobId, request: Request, user_email: str = Depends(get_current_user)):
     form = await request.form()
     label = (form.get("label") or "").strip()[:80]
@@ -118,7 +119,7 @@ async def create_pipeline_tag(pipeline_id: JobId, request: Request, user_email: 
     return render_job_tags(request, pipeline_id)
 
 
-@router.get("/api/jobs/runs/{run_id}")
+@router.get("/api/jobs/runs/{run_id}", dependencies=[can("read", "job")])
 def run_status(run_id: JobId):
     try:
         return jobs.get_run(run_id)
@@ -126,7 +127,7 @@ def run_status(run_id: JobId):
         return _unavailable(exc)
 
 
-@router.get("/api/jobs/runs/{run_id}/events")
+@router.get("/api/jobs/runs/{run_id}/events", dependencies=[can("read", "job")])
 def run_events(run_id: JobId):
     try:
         return jobs.get_run_events(run_id)
@@ -134,7 +135,7 @@ def run_events(run_id: JobId):
         return _unavailable(exc)
 
 
-@router.post("/api/jobs/runs/{run_id}/cancel")
+@router.post("/api/jobs/runs/{run_id}/cancel", dependencies=[can("run", "job")])
 def cancel_run(run_id: JobId):
     try:
         return jobs.cancel_run(run_id)
@@ -142,7 +143,7 @@ def cancel_run(run_id: JobId):
         return _unavailable(exc)
 
 
-@router.get("/api/jobs/runs/{run_id}/output")
+@router.get("/api/jobs/runs/{run_id}/output", dependencies=[can("read", "job")])
 def run_output(run_id: JobId, download: bool = False):
     """Artifact content by default; with ?download=1, a short-lived download URL."""
     try:
@@ -265,7 +266,7 @@ def _render_jobs(request: Request, user_email: str, selected_id: str | None, tag
     )
 
 
-@router.get("/jobs")
+@router.get("/jobs", dependencies=[can("read", "job")])
 def jobs_page(
     request: Request,
     user_email: str = Depends(get_current_user),
@@ -275,7 +276,7 @@ def jobs_page(
     return _render_jobs(request, user_email, selected_id=None, tags=tag, sort=tri)
 
 
-@router.get("/jobs/pipelines/{pipeline_id}")
+@router.get("/jobs/pipelines/{pipeline_id}", dependencies=[can("read", "job")])
 def jobs_pipeline_page(
     pipeline_id: JobId,
     request: Request,
@@ -286,7 +287,7 @@ def jobs_pipeline_page(
     return _render_jobs(request, user_email, selected_id=pipeline_id, tags=tag, sort=tri)
 
 
-@router.get("/jobs/runs/{run_id}")
+@router.get("/jobs/runs/{run_id}", dependencies=[can("read", "job")])
 def job_run_page(run_id: JobId, request: Request, user_email: str = Depends(get_current_user)):
     data = get_sidebar_data(user_email, request)
     # Resolve the parent pipeline so "← Jobs" returns to it with that row selected.

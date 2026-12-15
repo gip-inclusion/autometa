@@ -18,6 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from lib import failure_detection
 from lib.variants import KEY_RE, list_variants
+from web.can import Refused, can, refuse, require_rule
 
 from . import config, csp, identity, memory_introspect, origin, slack_listener, sync_to_s3
 from . import s3 as s3_module
@@ -111,13 +112,14 @@ async def lifespan(app: FastAPI):
 # redéclarées plus bas comme des routes ordinaires, donc derrière la porte.
 app = FastAPI(
     lifespan=lifespan,
-    dependencies=[Depends(identity.require_user)],
+    dependencies=[Depends(require_rule)],
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
 )
 instrument_app(app)
 app.add_exception_handler(identity.LoginRequired, identity.refuse)
+app.add_exception_handler(Refused, refuse)
 
 # Why: un middleware, pas une dépendance : il couvre aussi les montages et les adresses sans route.
 app.middleware("http")(origin.middleware)
@@ -149,17 +151,17 @@ if config.COMMON_DIR.exists():
     app.mount("/common", identity.SessionOnly(StaticFiles(directory=str(config.COMMON_DIR))), name="common")
 
 
-@app.get("/openapi.json", include_in_schema=False)
+@app.get("/openapi.json", include_in_schema=False, dependencies=[can("use", "site")])
 def openapi_schema(user_email: str = Depends(get_current_user)):
     return app.openapi()
 
 
-@app.get("/docs", include_in_schema=False)
+@app.get("/docs", include_in_schema=False, dependencies=[can("use", "site")])
 def swagger_ui(user_email: str = Depends(get_current_user)):
     return get_swagger_ui_html(openapi_url="/openapi.json", title=app.title)
 
 
-@app.get("/redoc", include_in_schema=False)
+@app.get("/redoc", include_in_schema=False, dependencies=[can("use", "site")])
 def redoc(user_email: str = Depends(get_current_user)):
     return get_redoc_html(openapi_url="/openapi.json", title=app.title)
 
@@ -191,8 +193,8 @@ def declared_variants(slug: str) -> list[dict]:
         return []
 
 
-@app.get("/interactive/{filename:path}")
-@app.get("/interactive/")
+@app.get("/interactive/{filename:path}", dependencies=[can("read", "dashboard")])
+@app.get("/interactive/", dependencies=[can("read", "dashboard")])
 def serve_interactive(request: Request, filename: str = ""):
     if filename.endswith(".py"):
         raise HTTPException(status_code=404)

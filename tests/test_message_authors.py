@@ -55,10 +55,9 @@ def test_a_request_from_slack_is_written_by_who_asked_whether_it_starts_a_turn_o
     alice, bob = someone("alice"), someone("bob")
     conv_id, _ = store.slack_thread_conversation("C0AUTHORS", f"{uuid.uuid4().int % 10**10}.000100", alice)
 
-    store.start_turn(conv_id, "d'Alice", alice)
+    store.start_turn(conv_id, "d'Alice", alice, from_slack=True)
     store.queue_message(conv_id, "de Bob", slack="{}", author=bob, slack_user="U2")
     store.close_turn(conv_id, CLEAN)
-    store.next_turn(conv_id)
 
     assert [a for a in authors(conv_id) if a[1]] == [("d'Alice", alice), ("de Bob", bob)]
 
@@ -122,7 +121,7 @@ def test_the_thread_details_give_each_shown_message_its_time_its_author_and_thei
     users.noted.clear()
     users.seen(alice, "Alice Martin")
     conv_id, _ = store.slack_thread_conversation("C0AUTHORS", f"{uuid.uuid4().int % 10**10}.000100", alice)
-    store.start_turn(conv_id, "d'Alice", alice)
+    store.start_turn(conv_id, "d'Alice", alice, from_slack=True)
     store.add_message(conv_id, "tool_use", "{}")
     answer = store.add_message(conv_id, "assistant", "répo")
     store.close_turn(conv_id, FAILED)

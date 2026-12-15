@@ -28,10 +28,11 @@ def started(mocker, world, event=EVENT, replies=()):
 
 
 def answered(world, conv_id, *messages, flush=False):
-    """L'agent écrit ces messages, puis le tour se clôt."""
+    """L'agent écrit ces messages, puis le tour se clôt ; rend le tour que sa fin a ouvert, s'il y en a un."""
     for kind, content in messages:
         world.store.add_message(conv_id, kind, content)
-    world.store.close_turn(conv_id, CLEAN if flush else FAILED)
+    closed = world.store.close_turn(conv_id, CLEAN if flush else FAILED)
+    return closed and closed.next
 
 
 def followed(world, web, conv_id, *heard):
@@ -406,6 +407,33 @@ def test_a_restart_without_slack_still_follows_what_it_can(mocker, world, caplog
     assert "Espace Slack non lu" in caplog.text
 
 
+def test_a_follower_started_after_the_queue_opened_someone_else_s_turn_answers_each_turn_in_its_own_message(
+    mocker, world
+):
+    web, conv_id, _ = started(mocker, world)
+    slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
+    answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True)
+    end = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
+
+    followed(world, web, conv_id, end)
+
+    assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
+        (LIVE, "Réponse à Camille."),
+        ("1700000902.0", "Réponse à Louis."),
+    ]
+
+
+def test_a_follower_started_after_a_page_message_left_the_queue_keeps_its_answer_out_of_the_thread(mocker, world):
+    web, conv_id, _ = started(mocker, world)
+    world.store.queue_message(conv_id, "de la page")
+    answered(world, conv_id, ("assistant", "Réponse à Slack."), flush=True)
+    end = lambda: answered(world, conv_id, ("assistant", "Réponse à la page.")) or "done:9"  # noqa: E731
+
+    followed(world, web, conv_id, end)
+
+    assert texts(web) == ["Réponse à Slack."]
+
+
 def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity_and_its_own_message(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
@@ -414,11 +442,11 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
 
     followed(world, web, conv_id, first, second)
 
-    assert [(turn.conversation_id, turn.prompt, turn.user) for turn in world.store.turns[1:]] == [
-        (conv_id, "Louis D. (louis@inclusion.gouv.fr) : et par région ?", "louis@inclusion.gouv.fr")
+    assert [(turn.conversation_id, turn.user) for turn in world.store.turns[1:]] == [
+        (conv_id, "louis@inclusion.gouv.fr")
     ]
-    assert world.store.turns[-1].from_slack is True
-    world.runner.wake.assert_called_once_with()
+    assert world.store.turns[-1].prompt == "Louis D. (louis@inclusion.gouv.fr) : et par région ?"
+    world.runner.wake.assert_not_called()
     assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
         (LIVE, "Réponse à Camille."),
         ("1700000902.0", "Réponse à Louis."),
@@ -427,27 +455,51 @@ def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity
     assert world.store.get_conversation(conv_id).turn_user == "louis@inclusion.gouv.fr"
 
 
-def test_queued_requests_leave_one_person_at_a_time_in_order_of_arrival(mocker, world):
+def test_a_mention_left_waiting_while_nothing_runs_gets_its_turn_and_its_own_message(mocker, world):
     web, conv_id, _ = started(mocker, world)
-    for user, ts, text in (("U2", "401", "Louis 1"), ("U5", "402", "Noa"), ("U2", "403", "Louis 2")):
+    slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
+    world.store.add_message(conv_id, "assistant", "Réponse à Camille.")
+    world.store.update_conversation(conv_id, needs_response=False)
+    end = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
+
+    followed(world, web, conv_id, end)
+
+    assert [turn.user for turn in world.store.turns[1:]] == ["louis@inclusion.gouv.fr"]
+    world.runner.wake.assert_called_once_with()
+    assert [(call.kwargs["ts"], call.kwargs["text"]) for call in web.chat_update.call_args_list] == [
+        (LIVE, "Réponse à Camille."),
+        ("1700000902.0", "Réponse à Louis."),
+    ]
+    assert world.store.pending_messages(conv_id) == []
+
+
+def test_queued_requests_leave_in_the_order_they_came_one_turn_per_person(mocker, world):
+    web, conv_id, _ = started(mocker, world)
+    for user, ts, text in (
+        ("U2", "401", "Louis 1"),
+        ("U2", "402", "Louis 2"),
+        ("U5", "403", "Noa"),
+        ("U2", "404", "Louis 3"),
+    ):
         slack_ask.begin(web, EVENT | {"user": user, "ts": f"1700000{ts}.000100", "text": text})
-    ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(3)]  # noqa: E731
+    ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(4)]  # noqa: E731
 
     followed(world, web, conv_id, *ends)
 
     assert [(turn.prompt, turn.user) for turn in world.store.turns[1:]] == [
         ("Louis D. (louis@inclusion.gouv.fr) : Louis 2", "louis@inclusion.gouv.fr"),
         ("Noa (noa@inclusion.gouv.fr) : Noa", "noa@inclusion.gouv.fr"),
+        ("Louis D. (louis@inclusion.gouv.fr) : Louis 3", "louis@inclusion.gouv.fr"),
     ]
     asked = [content for _, kind, content in world.store.messages[conv_id] if kind == "user"]
-    assert [text.rsplit(" : ", 1)[-1] for text in asked[1:]] == ["Louis 1", "Louis 2", "Noa"]
+    assert [text.rsplit(" : ", 1)[-1] for text in asked[1:]] == ["Louis 1", "Louis 2", "Noa", "Louis 3"]
 
 
 def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are_turned_away(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
     slack_ask.begin(web, EVENT | {"ts": "1700000402.000100", "text": "de Camille, par Slack"})
-    world.store.update_conversation(conv_id, slack_locked=True)
+    world.store.update_conversation(conv_id, slack_locked=True, access="shared")
     world.store.queue_message(conv_id, "de Camille, sur le site")
     web.chat_postEphemeral.reset_mock()
     ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(2)]  # noqa: E731
@@ -464,18 +516,18 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
     world.runner.wake.assert_not_called()
 
 
-def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker, world, caplog):
+def test_a_failure_while_taking_up_the_next_turn_does_not_stop_the_follower(mocker, world, caplog):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
-    real, calls = world.store.next_turn, []
+    real, calls = world.store.last_user_message_id, []
 
     def flaky(conv):
         calls.append(conv)
-        if len(calls) == 1:
+        if len(calls) == 2:
             raise slack_ask.SQLAlchemyError("base")
         return real(conv)
 
-    mocker.patch.object(world.store, "next_turn", side_effect=flaky)
+    mocker.patch.object(world.store, "last_user_message_id", side_effect=flaky)
     first = lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None  # noqa: E731
     second = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) and None  # noqa: E731
 
@@ -484,7 +536,6 @@ def test_a_failure_while_opening_the_next_turn_does_not_stop_the_follower(mocker
     assert "panne, nouvel essai dans 10 s" in caplog.text
     assert texts(web)[-1] == "Réponse à Louis."
     assert [turn.user for turn in world.store.turns[1:]] == ["louis@inclusion.gouv.fr"]
-    world.runner.wake.assert_called_once_with()
 
 
 def test_the_final_answer_waits_in_the_coroutine_and_keeps_the_followers_lock_alive(mocker, world):

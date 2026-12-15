@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse, Response
 from joserfc.errors import JoseError
 
 from web import config, identity, users
+from web.can import can
 from web.deps import templates
 from web.helpers import sanitize_for_log
 
@@ -57,8 +58,7 @@ def unreachable(request: Request) -> Response:
     )
 
 
-@router.get("/login")
-@identity.public
+@router.get("/login", dependencies=[can("enter", "site")])
 async def login(request: Request, wanted: str = Query("/", alias="next")):
     # Why: seule une adresse de ce site est suivie au retour ; « //hôte », « /\hôte » ou un caractère
     # de contrôle, que le navigateur retire, en sortiraient. Bornée à 1 Ko : le cookie de session qui la garde
@@ -72,8 +72,7 @@ async def login(request: Request, wanted: str = Query("/", alias="next")):
         return unreachable(request)
 
 
-@router.get("/oauth2/callback")
-@identity.public
+@router.get("/oauth2/callback", dependencies=[can("enter", "site")])
 async def callback(request: Request):
     wanted = request.session.pop("next", "/")
     try:
@@ -116,15 +115,13 @@ async def callback(request: Request):
     return RedirectResponse(wanted, status_code=303)
 
 
-@router.post("/logout")
-@identity.public
+@router.post("/logout", dependencies=[can("enter", "site")])
 def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/logout", status_code=303)
 
 
-@router.get("/logout")
-@identity.public
+@router.get("/logout", dependencies=[can("enter", "site")])
 def logged_out(request: Request):
     return message(
         request, 200, "Vous êtes déconnecté", "Votre session Autometa est fermée sur ce navigateur.", "Se reconnecter"

@@ -14,8 +14,7 @@ ADMIN = "admin@example.org"
 
 @pytest.fixture
 def get(client, mocker):
-    mocker.patch("web.routes.audit.ADMIN_USERS", [ADMIN])
-    mocker.patch("web.routes.html.ADMIN_USERS", [ADMIN])
+    mocker.patch("web.config.ADMIN_USERS", [ADMIN])
 
     def page(url: str, user: str = ADMIN):
         return client.get(url, headers={"X-Forwarded-Email": user})

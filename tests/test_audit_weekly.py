@@ -354,7 +354,7 @@ def test_a_second_look_that_fails_does_not_stop_the_week(mocker):
 
 
 def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_found(client, mocker):
-    mocker.patch("web.routes.audit.ADMIN_USERS", ["admin@example.org"])
+    mocker.patch("web.config.ADMIN_USERS", ["admin@example.org"])
     stats = {
         "grouping": {"grouped": 14, "new_issues": 2},
         "second_look": {"random": ["a", "b"], "aimed": ["c"], "random_with_a_serious_miss": 1},

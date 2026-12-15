@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from lib.query import CallerType, execute_matomo_query
 from lib.sources import get_tag_manager_sites
+from web.can import can
 from web.deps import get_current_user, templates
 from web.routes.html import get_sidebar_data
 
@@ -124,17 +125,17 @@ def _respond(
     )
 
 
-@router.get("/tag-manager")
+@router.get("/tag-manager", dependencies=[can("read", "tag_manager")])
 def tag_manager_page(request: Request, user_email: str = Depends(get_current_user)):
     return _respond(request, user_email)
 
 
-@router.get("/tag-manager/sites/{matomo_id}")
+@router.get("/tag-manager/sites/{matomo_id}", dependencies=[can("read", "tag_manager")])
 def tag_manager_site(request: Request, matomo_id: int, user_email: str = Depends(get_current_user)):
     return _respond(request, user_email, matomo_id=matomo_id)
 
 
-@router.get("/tag-manager/sites/{matomo_id}/triggers/{trigger_id}")
+@router.get("/tag-manager/sites/{matomo_id}/triggers/{trigger_id}", dependencies=[can("read", "tag_manager")])
 def tag_manager_trigger(
     request: Request,
     matomo_id: int,

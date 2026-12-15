@@ -174,9 +174,9 @@ def test_submit_hands_the_prompt_to_the_store_and_says_whether_the_turn_took_it(
     mock_store.submit_turn.return_value = accepted
     mocker.patch("web.runner.inject_trace_headers", return_value={"traceparent": "t1"})
 
-    assert asyncio.run(runner.submit("c1", 3, "bonjour", asker="alice@example.com")) is accepted
+    assert asyncio.run(runner.submit("c1", 3, "bonjour")) is accepted
 
-    mock_store.submit_turn.assert_called_once_with("c1", 3, "bonjour", {"traceparent": "t1"}, "alice@example.com")
+    mock_store.submit_turn.assert_called_once_with("c1", 3, "bonjour", {"traceparent": "t1"})
 
 
 def test_submit_clears_stale_done_key_from_previous_cancel(runner, mocker):

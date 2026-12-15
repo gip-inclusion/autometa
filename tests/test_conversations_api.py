@@ -49,7 +49,7 @@ def test_list_conversations_only_own(client):
     [
         (ALICE, ALICE, True),
         (ALICE, BOB, False),
-        (None, BOB, True),
+        (None, BOB, False),
     ],
 )
 def test_get_conversation_shared_read_with_is_owner_flag(client, owner, viewer, is_owner):
@@ -58,7 +58,7 @@ def test_get_conversation_shared_read_with_is_owner_flag(client, owner, viewer, 
     r = client.get(f"/api/conversations/{conv.id}", headers=headers(viewer))
 
     assert r.status_code == 200
-    assert r.json()["is_owner"] is is_owner
+    assert (r.json()["is_owner"], r.json()["can_write"]) == (is_owner, is_owner)
 
 
 def test_get_conversation_not_found(client):
@@ -214,17 +214,15 @@ def test_send_message_requires_content(client, submit_mock):
     assert r.status_code == 400
 
 
-def test_send_message_conflict_while_running(client, submit_mock):
+def test_a_message_sent_while_a_turn_runs_waits_for_its_end_whatever_the_page_knew(client, submit_mock, mocker):
+    mocker.patch("web.routes.conversations.runner.notify", new=mocker.AsyncMock())
     conv = store.create_conversation(user_id=ALICE)
     store.update_conversation(conv.id, needs_response=True)
 
     r = client.post(f"/api/conversations/{conv.id}/messages", headers=headers(), json={"content": "hi"})
 
-    assert r.status_code == 409
-    assert r.json() == {
-        "error": "Une réponse est déjà en cours dans cette conversation.",
-        "code": "conversation_running",
-    }
+    assert (r.status_code, r.json()["status"]) == (200, "queued")
+    assert [e["content"] for e in store.pending_messages(conv.id)] == ["hi"]
     assert store.get_conversation(conv.id).messages == []
     submit_mock.assert_not_called()
 
@@ -250,7 +248,7 @@ def test_send_message_persists_and_submits(client, submit_mock):
     assert r.json()["status"] == "started"
 
     updated = store.get_conversation(conv.id, include_messages=True)
-    submit_mock.assert_awaited_once_with(conv.id, updated.messages[0].id, "salut", ALICE)
+    submit_mock.assert_awaited_once_with(conv.id, updated.messages[0].id, "salut")
     assert updated.needs_response
     assert updated.session_id
     assert [m.content for m in updated.messages] == ["salut"]

@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from lib.prompts import prompt
+from web.can import can
 
 from . import config
 from .sources_registry import all_sources, check_source
@@ -375,7 +376,7 @@ async def _run_checks_streaming():
             yield _render_snapshot(names, results)
 
 
-@router.get("/selftest")
+@router.get("/selftest", dependencies=[can("use", "site")])
 async def selftest(request: Request):
     if _first_accept(request.headers.get("accept", "")) == "text/html":
         return HTMLResponse(_selftest_page_html())

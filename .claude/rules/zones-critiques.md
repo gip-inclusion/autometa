@@ -16,6 +16,9 @@ Zones :
 - `web/uploads.py` — Gestion des fichiers uploadés, scan antivirus. Surface de sécurité.
 - `.claude/settings.json` — Permissions et skills de l'agent. Impact sur les capacités en production.
 - `config/sources.yaml` — Credentials et URLs des sources de données.
+- `web/access.py` — Table d'accès : qui peut faire quoi, lue par chaque route, par le magasin et par Slack. Une ligne trop large ouvre un geste à tout le monde.
+- `web/can.py` — Comment une route nomme sa ligne de la table et ce qui répond à un refus. Une route qui n'en nomme aucune ne répond à personne.
+- `web/identity.py` — Qui est la personne connectée et qui est admis à entrer. Un bug ici donne une identité à la mauvaise personne.
 
 ## Zones de criticité secondaire — intégrations externes
 

@@ -1,7 +1,6 @@
 """Qui fait la requête : l'en-tête posé par oauth2-proxy ou la session ouverte à la connexion, selon AUTH_MODE."""
 
 import time
-from collections.abc import Callable
 from urllib.parse import quote
 
 from fastapi import Request
@@ -13,12 +12,6 @@ from web import config
 
 class LoginRequired(Exception):
     """Une requête sans personne connectée a demandé autre chose qu'une route publique."""
-
-
-def public(endpoint: Callable) -> Callable:
-    """Ouvre une route à tout le monde ; sans cette marque, une route exige une personne connectée."""
-    endpoint.public = True
-    return endpoint
 
 
 def well_formed(email: str) -> bool:
@@ -49,14 +42,6 @@ def log_user(request: Request) -> str | None:
         return email(request)
     # Why: X-Forwarded-User n'est fiable que parce qu'oauth2-proxy le pose.
     return request.headers.get("X-Forwarded-User")
-
-
-def require_user(request: Request) -> None:
-    """La porte de toutes les routes de l'application : fermée en mode app, sauf route marquée `public`."""
-    if config.AUTH_MODE != "app" or getattr(request.scope.get("endpoint"), "public", False):
-        return
-    if not signed_in(request.session):
-        raise LoginRequired
 
 
 def refuse(request: Request, exc: LoginRequired) -> Response:

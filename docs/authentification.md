@@ -16,12 +16,12 @@ Toute lecture d'identité passe par `web/identity.py`.
 
 ## Mode `app`
 
-- **Porte fermée par défaut.** Chaque route de l'application exige une session, sauf celles que leur
-  fonction marque `@identity.public` : aujourd'hui les routes de connexion (`/login`,
-  `/oauth2/callback`, `/logout`) et le contrôle préalable CORS de `/api/query` (`OPTIONS`, que le
-  navigateur envoie sans cookie ; la requête elle-même exige la session). Les montages (`/static`, `/common`) demandent la session eux aussi.
-  `tests/test_login.py` parcourt toutes les routes de l'application réelle et échoue quand une route
-  publique apparaît sans y être inscrite.
+- **Porte fermée par défaut.** Chaque route nomme une ligne de la table d'accès (`web/access.py`, voir
+  `docs/utilisateurs.md`) ; toutes exigent une session, sauf celles dont la ligne dit « tout le monde » : les
+  routes de connexion (`/login`, `/oauth2/callback`, `/logout`) et le contrôle préalable CORS de `/api/query`
+  (`OPTIONS`, que le navigateur envoie sans cookie ; la requête elle-même exige la session). Les montages
+  (`/static`, `/common`) demandent la session eux aussi. `tests/test_login.py` parcourt toutes les routes de
+  l'application réelle et échoue quand une route ouverte à tous apparaît sans y être inscrite.
 - **Connexion.** Authlib : découverte, `state`, `nonce`, PKCE S256, vérification de la signature, de
   `iss`, `aud` et de l'expiration du jeton d'identité. L'adresse de retour est lue dans la
   configuration, jamais déduite de la requête.
@@ -142,6 +142,6 @@ session (`E2E_SESSION_SECONDS`, avec un serveur lancé sous le même `SESSION_SE
 
 ## Dans les tests
 
-Un seul point d'entrée pour « connecté en tant que » : `tests.signed_in.signed_in_as(adresse)` rend
+Un seul point d'entrée pour « connecté en tant que » : `tests.identity.signed_in_as(adresse)` rend
 les en-têtes d'une requête faite par cette personne, dans le mode en cours. Un test n'écrit ni
 l'en-tête du proxy ni le cookie de session à la main.
