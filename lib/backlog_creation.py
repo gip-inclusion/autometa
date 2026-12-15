@@ -21,6 +21,7 @@ TAIL_HEADINGS = ("## À trancher", "## Pistes techniques évoquées", "## Source
 # Why: Notion recalcule ces propriétés sur la page créée ; la page modèle ne les pose pas.
 COMPUTED_TYPES = ("created_time", "last_edited_time", "formula", "unique_id")
 TAIL = "fin de ticket"
+CLEARED = "propriétés recopiées de la page, à vider"
 EMPTY_VALUES = {
     "select": None,
     "status": None,
@@ -396,7 +397,9 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
     )
     logger.info("Ticket créé dans le backlog à partir d'une page : %s", page["id"])
     fills = {section.key: (section.title, blocks) for section, blocks in plan.fills}
-    missing = [title for title, _ in fills.values()] + ([TAIL] if plan.tail else [])
+    # Why: Notion ignore une valeur nulle à la création et garde celle de la page choisie ; vider après coup.
+    cleared = {name: value for name, value in plan.properties.items() if None in value.values()}
+    missing = [title for title, _ in fills.values()] + ([TAIL] if plan.tail else []) + ([CLEARED] if cleared else [])
     try:
         blocks = applied_blocks(page["id"])
         if not blocks:
@@ -418,6 +421,9 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
         if plan.tail:
             write("PATCH", f"blocks/{page['id']}/children", {"children": plan.tail})
             missing.remove(TAIL)
+        if cleared:
+            write("PATCH", f"pages/{page['id']}", {"properties": cleared})
+            missing.remove(CLEARED)
     # Why: après la création, une page illisible ou sans titre doit rendre le lien, pas « rien n'est créé ».
     except (httpx.HTTPError, notion.NotionRateLimitError, ValueError) as error:
         logger.warning("Remplissage du ticket %s interrompu : %s", page["id"], error)

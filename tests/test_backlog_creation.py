@@ -553,9 +553,9 @@ def fake_notion(mocker, pages, fail=None):
     return writes
 
 
-def setup_creation(mocker, fills, tail=()):
+def setup_creation(mocker, fills, tail=(), properties=None):
     plan = creation.Plan(
-        properties={"Nom": {"title": [{"text": {"content": "Masquer"}}]}},
+        properties={"Nom": {"title": [{"text": {"content": "Masquer"}}]}, **(properties or {})},
         fills=[(section(title), paragraphs) for title, paragraphs in fills.items()],
         tail=list(tail),
         presets={},
@@ -733,6 +733,28 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
         ("DELETE", "blocks/r3", None),
         ("DELETE", "blocks/bug", None),
     ]
+
+
+EMPTIED = {"Estimation": {"select": None}, "Date MEP": {"date": None}, "Label ": {"multi_select": []}}
+
+
+def test_dod_4_properties_emptied_to_null_are_cleared_once_the_page_is_applied(mocker):
+    setup_creation(mocker, {"Solution": FILLED}, properties=EMPTIED)
+    writes = fake_notion(mocker, {"new": [heading("h1", "Solution")]})
+    creation.create_from_template(ticket(template="p", is_backlog_template=False))
+    assert writes[-1][:3] == (
+        "PATCH",
+        "pages/new",
+        {"properties": {"Estimation": {"select": None}, "Date MEP": {"date": None}}},
+    )
+
+
+def test_dod_7_failed_clearing_lists_the_properties_to_empty(mocker):
+    setup_creation(mocker, {"Solution": FILLED}, properties=EMPTIED)
+    fake_notion(mocker, {"new": [heading("h1", "Solution")]}, fail="pages/new")
+    with pytest.raises(creation.PartialTicket) as raised:
+        creation.create_from_template(ticket(template="p", is_backlog_template=False))
+    assert raised.value.missing == [creation.CLEARED]
 
 
 def test_applied_blocks_waits_until_two_reads_agree(mocker):
