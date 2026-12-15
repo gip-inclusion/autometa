@@ -70,14 +70,12 @@ def build_properties(ticket: Ticket, schema: dict) -> dict:
     return props
 
 
-def check_body(ticket: Ticket) -> None:
-    """Refuse un corps que Notion tronquerait ou n'accepterait pas, un lien non http(s) ou un lien Figma invalide."""
-    if len(ticket.title) >= MAX_TEXT_LENGTH:
-        raise ValueError(f"Titre refusé : {MAX_TEXT_LENGTH} caractères ou plus")
-    first_line = next((row for row in ticket.body.splitlines() if row.strip()), "")
+def check_markdown(markdown: str) -> list[dict]:
+    """Refuse un Markdown que Notion tronquerait ou n'accepterait pas, ou un lien non http(s), et renvoie ses blocs."""
+    first_line = next((row for row in markdown.splitlines() if row.strip()), "")
     if first_line.startswith("# "):
         raise ValueError("Corps refusé : le titre ne va pas dans le corps")
-    blocks = notion.markdown_to_blocks(ticket.body)
+    blocks = notion.markdown_to_blocks(markdown)
     # Why: au-delà de 100 blocs il faudrait un second appel, et un échec laisserait un ticket écrit à moitié ;
     # le marqueur peut ajouter un paragraphe.
     if len(blocks) >= MAX_BLOCKS:
@@ -96,9 +94,17 @@ def check_body(ticket: Ticket) -> None:
             f"Corps refusé : paragraphe, cellule ou bloc de code de {MAX_TEXT_LENGTH} caractères ou plus, "
             "le découper avec des lignes vides"
         )
-    for url in re.findall(r"\]\(([^)]+)\)", ticket.body):
+    for url in re.findall(r"\]\(([^)]+)\)", markdown):
         if not url.strip().startswith(("http://", "https://")):
             raise ValueError(f"Lien refusé : {url}")
+    return blocks
+
+
+def check_body(ticket: Ticket) -> None:
+    """Refuse un titre ou un corps que Notion n'accepterait pas, ou un lien Figma invalide."""
+    if len(ticket.title) >= MAX_TEXT_LENGTH:
+        raise ValueError(f"Titre refusé : {MAX_TEXT_LENGTH} caractères ou plus")
+    check_markdown(ticket.body)
     if ticket.figma and not figma.parse_link(ticket.figma):
         raise ValueError(f"Ce n'est pas un lien Figma : {ticket.figma}")
 

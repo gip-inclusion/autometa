@@ -198,19 +198,25 @@ def test_check_relations_without_epic_does_not_read_epics(mocker):
     epics.assert_not_called()
 
 
+MARKDOWN_REFUSALS = [
+    ("x" * 2000, "2000 caractères ou plus"),
+    ("| A | B |\n|---|---|\n| court | " + "c" * 2000 + " |", "cellule ou bloc de code de 2000"),
+    ("a" * 1500 + "\n" + "b" * 1500, "2000 caractères ou plus"),
+    ("```\n" + "\n".join("c" * 50 for _ in range(60)) + "\n```", "2000 caractères ou plus"),
+    ("\n".join(f"- point {i}" for i in range(101)), "Ticket trop long"),
+    ("voir [lien](javascript:alert)", "Lien refusé"),
+    ("voir [lien](/relatif)", "Lien refusé"),
+    ("voir [x](javascript:x y)", "Lien refusé"),
+    ("voir [x]( javascript:x)", "Lien refusé"),
+    ("\n# Un titre\n\nTexte", "le titre ne va pas dans le corps"),
+]
+
+
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
-        ({"body": "x" * 2000}, "2000 caractères ou plus"),
-        ({"body": "| A | B |\n|---|---|\n| court | " + "c" * 2000 + " |"}, "cellule ou bloc de code de 2000"),
+        *[({"body": markdown}, message) for markdown, message in MARKDOWN_REFUSALS],
         ({"title": "t" * 2000}, "Titre refusé : 2000 caractères ou plus"),
-        ({"body": "a" * 1500 + "\n" + "b" * 1500}, "2000 caractères ou plus"),
-        ({"body": "```\n" + "\n".join("c" * 50 for _ in range(60)) + "\n```"}, "2000 caractères ou plus"),
-        ({"body": "\n".join(f"- point {i}" for i in range(101))}, "Ticket trop long"),
-        ({"body": "voir [lien](javascript:alert)"}, "Lien refusé"),
-        ({"body": "voir [lien](/relatif)"}, "Lien refusé"),
-        ({"body": "voir [x](javascript:x y)"}, "Lien refusé"),
-        ({"body": "voir [x]( javascript:x)"}, "Lien refusé"),
         ({"figma": "https://exemple.fr/design"}, "lien Figma"),
         ({"figma": "https://evil.example/?u=figma.com/design/AbCdEfGhIjKlMnOpQrStUv"}, "lien Figma"),
     ],
@@ -242,6 +248,16 @@ def test_dod_4_check_body_keeps_room_for_the_marker_under_100_blocks(count, refu
             creation.check_body(ticket(body=body))
     else:
         creation.check_body(ticket(body=body))
+
+
+@pytest.mark.parametrize(("markdown", "message"), MARKDOWN_REFUSALS)
+def test_check_markdown_refuses_what_check_body_refuses(markdown, message):
+    with pytest.raises(ValueError, match=message):
+        creation.check_markdown(markdown)
+
+
+def test_check_markdown_returns_the_blocks_it_checked():
+    assert creation.check_markdown("## Contexte\n\n- un\n- deux") == notion_blocks("## Contexte\n\n- un\n- deux")
 
 
 def test_dod_4_create_ticket_sends_a_single_creation(mocker):
