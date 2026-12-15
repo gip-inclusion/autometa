@@ -133,9 +133,14 @@ def run(args: argparse.Namespace) -> str:
             *details,
             *warnings,
         ])
-    if ticket.template:
-        raise ValueError("Création au modèle pas encore disponible : relancer sans --go")
-    _, url = backlog_creation.create_ticket(ticket)
+    try:
+        _, url = (backlog_creation.create_from_template if ticket.template else backlog_creation.create_ticket)(ticket)
+    except backlog_creation.PartialTicket as partial:
+        return "\n".join([
+            f"Ticket créé mais incomplet : {partial.url}. Manque : {', '.join(partial.missing)}. "
+            "Compléter dans Notion, ne pas relancer --go.",
+            *warnings,
+        ])
     path.unlink(missing_ok=True)
     return "\n".join([f"Ticket créé : {url}", *warnings])
 

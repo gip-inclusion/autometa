@@ -834,8 +834,25 @@ def test_create_refuses_a_malformed_template_draft(mocker, tmp_path, fields, mes
     creation.assert_not_called()
 
 
-def test_create_with_go_refuses_a_template_draft_for_now(mocker, tmp_path):
+def test_dod_2_create_with_go_creates_from_the_chosen_page(mocker, tmp_path):
     create, creation = setup_template_create(mocker)
-    with pytest.raises(ValueError, match="Création au modèle pas encore disponible"):
-        create.run(Namespace(draft=template_draft(tmp_path), go=True))
+    from_template = mocker.patch.object(
+        create.backlog_creation, "create_from_template", return_value=("p", "https://notion/p")
+    )
+    path = template_draft(tmp_path)
+    assert create.run(Namespace(draft=path, go=True)) == "Ticket créé : https://notion/p"
+    assert from_template.call_args.args[0].template == TEMPLATE_ID
+    creation.assert_not_called()
+    assert not Path(path).exists()
+
+
+def test_dod_7_error_while_filling_lists_the_missing_sections(mocker, tmp_path, capsys):
+    create, creation = setup_template_create(mocker)
+    partial = create.backlog_creation.PartialTicket("https://notion/p", ["Solution", "fin de ticket"])
+    mocker.patch.object(create.backlog_creation, "create_from_template", side_effect=partial)
+    call_main(mocker, create, template_draft(tmp_path), "--go")
+    assert capsys.readouterr().out == (
+        "Ticket créé mais incomplet : https://notion/p. Manque : Solution, fin de ticket. "
+        "Compléter dans Notion, ne pas relancer --go.\n"
+    )
     creation.assert_not_called()

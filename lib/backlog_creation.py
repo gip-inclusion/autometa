@@ -2,8 +2,12 @@
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import takewhile
+
+import httpx
 
 from lib import backlog, backlog_templates, figma, notion
 from web import config
@@ -16,6 +20,7 @@ MAX_BLOCKS = 100
 TAIL_HEADINGS = ("## À trancher", "## Pistes techniques évoquées", "## Sources")
 # Why: Notion recalcule ces propriétés sur la page créée ; la page modèle ne les pose pas.
 COMPUTED_TYPES = ("created_time", "last_edited_time", "formula", "unique_id")
+TAIL = "fin de ticket"
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,15 @@ class Ticket:
     sections: dict[str, str] = field(default_factory=dict)
     tail: str = ""
     is_backlog_template: bool = False
+
+
+class PartialTicket(RuntimeError):
+    """Ticket créé dans Notion mais pas entièrement rempli : son lien et ce qui manque."""
+
+    def __init__(self, url: str, missing: list[str]):
+        super().__init__(f"{url} : manque {', '.join(missing)}")
+        self.url = url
+        self.missing = missing
 
 
 @dataclass(frozen=True)
@@ -270,4 +284,88 @@ def create_ticket(ticket: Ticket) -> tuple[str, str]:
     payload = prepare(ticket)
     page = notion.notion_request("POST", "pages", payload)
     logger.info("Ticket créé dans le backlog : %s", page["id"])
+    return page["id"], page["url"]
+
+
+def write(method: str, endpoint: str, payload: dict | None = None) -> dict:
+    """Écriture dans Notion en version récente, celle qui crée une page à partir d'une autre."""
+    return notion.notion_request(method, endpoint, payload, version=notion.DATA_SOURCES_VERSION)
+
+
+def applied_blocks(page_id: str) -> list[dict]:
+    """Blocs de la page créée une fois la page choisie appliquée ; aucun après 10 essais."""
+    # Why: Notion applique la page choisie après avoir répondu à la création, en 1 s environ.
+    for _ in range(10):
+        blocks = backlog_templates.children(page_id)
+        if blocks:
+            return blocks
+        time.sleep(1)
+    return []
+
+
+def fill(page_id: str, section: backlog_templates.Section, blocks: list[dict]) -> str | None:
+    """Écrit les blocs dans l'encadré vide de la rubrique, sinon sous son titre, et renvoie l'encadré rempli."""
+    callout = next(
+        (b["id"] for b in section.blocks if b["type"] == "callout" and not notion.extract_block_text(b).strip()),
+        None,
+    )
+    if callout or section.toggle:
+        write("PATCH", f"blocks/{callout or section.block_id}/children", {"children": blocks})
+    else:
+        position = {"type": "after_block", "after_block": {"id": section.block_id}}
+        write("PATCH", f"blocks/{page_id}/children", {"children": blocks, "position": position})
+    return callout
+
+
+def clean(blocks: list[dict], keep: str | None = None) -> None:
+    """Retire le texte d'aide et décoche les cases, en gardant titres, cases, vues liées et l'encadré `keep`."""
+    kept = (*backlog_templates.HEADINGS, "to_do", *backlog_templates.FOLLOW_UP_BLOCKS)
+    for block in blocks:
+        opened = block["has_children"] and block["type"] in ("callout", *backlog_templates.HEADINGS)
+        inner = backlog_templates.children(block["id"]) if opened and block["id"] != keep else []
+        if block["type"] in kept or block["id"] == keep or any(c["type"] == "to_do" for c in inner):
+            for todo in [block, *inner]:
+                if todo["type"] == "to_do" and todo["to_do"].get("checked"):
+                    write("PATCH", f"blocks/{todo['id']}", {"to_do": {"checked": False}})
+        else:
+            write("DELETE", f"blocks/{block['id']}")
+
+
+def create_from_template(ticket: Ticket) -> tuple[str, str]:
+    """Crée le ticket à partir de la page choisie puis remplit ses rubriques ; après la création, un échec rend le lien."""
+    plan = prepare_from_template(ticket)
+    page = write(
+        "POST",
+        "pages",
+        {
+            "parent": {"type": "data_source_id", "data_source_id": plan.data_source_id},
+            "properties": plan.properties,
+            "template": {"type": "template_id", "template_id": ticket.template},
+        },
+    )
+    logger.info("Ticket créé dans le backlog à partir d'une page : %s", page["id"])
+    fills = {section.key: (section.title, blocks) for section, blocks in plan.fills}
+    missing = [title for title, _ in fills.values()] + ([TAIL] if plan.tail else [])
+    try:
+        blocks = applied_blocks(page["id"])
+        if not blocks:
+            raise PartialTicket(page["url"], ["modèle non appliqué"])
+        if not ticket.is_backlog_template:
+            clean(list(takewhile(lambda b: b["type"] not in backlog_templates.HEADINGS, blocks)))
+        for section in backlog_templates.outline(page["id"]):
+            if section.key in fills:
+                title, content = fills[section.key]
+                callout = fill(page["id"], section, content)
+                missing.remove(title)
+                clean(section.blocks, keep=callout)
+            elif not ticket.is_backlog_template:
+                clean(section.blocks)
+        if plan.tail:
+            write("PATCH", f"blocks/{page['id']}/children", {"children": plan.tail})
+            missing.remove(TAIL)
+    except (httpx.HTTPError, notion.NotionRateLimitError) as error:
+        logger.warning("Remplissage du ticket %s interrompu : %s", page["id"], error)
+        raise PartialTicket(page["url"], missing) from error
+    if missing:
+        raise PartialTicket(page["url"], missing)
     return page["id"], page["url"]

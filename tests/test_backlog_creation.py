@@ -1,5 +1,6 @@
 import re
 
+import httpx
 import pytest
 
 from lib import backlog_creation as creation
@@ -463,3 +464,212 @@ def test_dod_8_prepare_from_template_and_prepare_send_the_same_properties(mocker
     setup_template(mocker)
     plan = creation.prepare_from_template(ticket(template="p", sections={"Solution": "Masquer"}))
     assert plan.properties == creation.prepare(ticket())["properties"]
+
+
+def block(id_, kind, text="", has_children=False, **fields):
+    rich_text = [{"plain_text": text}] if text else []
+    return {"id": id_, "type": kind, "has_children": has_children, kind: {"rich_text": rich_text, **fields}}
+
+
+def heading(id_, text, level=3, toggle=False):
+    return block(id_, f"heading_{level}", text, has_children=toggle, is_toggleable=toggle)
+
+
+def fake_notion(mocker, pages, fail=None):
+    """Notion en mémoire : sert les enfants des blocs, enregistre les écritures et échoue sur l'endpoint `fail`."""
+    writes = []
+
+    def answer(method, endpoint, payload=None, version=creation.notion.API_VERSION):
+        if method == "GET":
+            return {"results": pages.get(endpoint.split("/")[1], [])}
+        writes.append((method, endpoint, payload, version))
+        if endpoint == fail:
+            raise httpx.HTTPStatusError(
+                "500", request=httpx.Request(method, "https://notion"), response=httpx.Response(500)
+            )
+        return {"id": "new", "url": "https://notion/new"} if endpoint == "pages" else {}
+
+    mocker.patch("lib.notion.notion_request", side_effect=answer)
+    mocker.patch.object(creation.time, "sleep")
+    return writes
+
+
+def setup_creation(mocker, fills, tail=()):
+    plan = creation.Plan(
+        properties={"Nom": {"title": [{"text": {"content": "Masquer"}}]}},
+        fills=[(section(title), paragraphs) for title, paragraphs in fills.items()],
+        tail=list(tail),
+        presets={},
+        follow_up=[],
+        data_source_id="ds",
+    )
+    return mocker.patch.object(creation, "prepare_from_template", return_value=plan)
+
+
+FILLED = [paragraph("Masquer après 2 ans")]
+
+
+def test_dod_2_create_from_template_sends_the_page_as_template(mocker):
+    prepare = setup_creation(mocker, {"Solution": FILLED})
+    writes = fake_notion(mocker, {"new": [heading("h1", "Solution")]})
+    draft = ticket(template="p", sections={"Solution": "Masquer"}, is_backlog_template=True)
+    assert creation.create_from_template(draft) == ("new", "https://notion/new")
+    prepare.assert_called_once_with(draft)
+    assert writes[0] == (
+        "POST",
+        "pages",
+        {
+            "parent": {"type": "data_source_id", "data_source_id": "ds"},
+            "properties": {"Nom": {"title": [{"text": {"content": "Masquer"}}]}},
+            "template": {"type": "template_id", "template_id": "p"},
+        },
+        creation.notion.DATA_SOURCES_VERSION,
+    )
+    assert {version for *_, version in writes} == {creation.notion.DATA_SOURCES_VERSION}
+
+
+def create(mocker, pages, fills, backlog_template=True, tail=(), fail=None):
+    setup_creation(mocker, fills, tail)
+    writes = fake_notion(mocker, pages, fail)
+    creation.create_from_template(ticket(template="p", is_backlog_template=backlog_template))
+    return [w[:3] for w in writes[1:]]
+
+
+def test_dod_3_fills_an_empty_callout_under_the_heading(mocker):
+    page = [heading("h1", "🌎 Contexte et besoin*"), block("c1", "callout"), block("aide", "paragraph", "Décrire")]
+    assert create(mocker, {"new": page}, {"🌎 Contexte et besoin*": FILLED}) == [
+        ("PATCH", "blocks/c1/children", {"children": FILLED}),
+        ("DELETE", "blocks/aide", None),
+    ]
+
+
+def test_dod_3_inserts_after_a_flat_heading_and_removes_the_help_text(mocker):
+    page = [
+        heading("h1", "Solution"),
+        block("aide", "paragraph", "Décrire la solution"),
+        block("t1", "to_do", "Maquette validée", checked=False),
+        block("c1", "callout", "Critères", has_children=True),
+        block("c2", "callout", "Conseil"),
+        heading("h2", "Contexte"),
+        block("aide2", "paragraph", "Décrire le contexte"),
+    ]
+    pages = {"new": page, "c1": [block("t2", "to_do", "Testé", checked=False)]}
+    assert create(mocker, pages, {"Solution": FILLED}) == [
+        (
+            "PATCH",
+            "blocks/new/children",
+            {"children": FILLED, "position": {"type": "after_block", "after_block": {"id": "h1"}}},
+        ),
+        ("DELETE", "blocks/aide", None),
+        ("DELETE", "blocks/c2", None),
+    ]
+
+
+def test_dod_3_appends_inside_a_toggle_heading(mocker):
+    pages = {"new": [heading("h1", "Détails", level=2, toggle=True)], "h1": [block("aide", "paragraph", "Préciser")]}
+    assert create(mocker, pages, {"Détails": FILLED}) == [
+        ("PATCH", "blocks/h1/children", {"children": FILLED}),
+        ("DELETE", "blocks/aide", None),
+    ]
+
+
+def test_dod_3_never_touches_follow_up_sections(mocker):
+    page = [
+        heading("h1", "Solution"),
+        heading("h2", "💬 Espace recette"),
+        block("v1", "child_database", title="Recette"),
+        block("note", "paragraph", "Noter les retours"),
+        block("t1", "to_do", "Recetté", checked=True),
+        heading("h3", "Contexte"),
+        block("aide", "paragraph", "Décrire le contexte"),
+    ]
+    assert create(mocker, {"new": page}, {"Solution": FILLED}) == [
+        (
+            "PATCH",
+            "blocks/new/children",
+            {"children": FILLED, "position": {"type": "after_block", "after_block": {"id": "h1"}}},
+        )
+    ]
+
+
+def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_views(mocker):
+    page = [
+        block("intro", "paragraph", "Ticket exemplaire"),
+        heading("h1", "Solution"),
+        block("ancien", "paragraph", "Ancienne solution"),
+        block("t1", "to_do", "Maquette validée", checked=True),
+        heading("h2", "Contexte"),
+        block("c1", "callout", "Critères", has_children=True),
+        block("ancien2", "paragraph", "Ancien contexte"),
+        heading("h3", "Détails", toggle=True),
+        heading("h4", "📆 Espace réunions"),
+        block("v1", "unsupported"),
+        block("note", "paragraph", "Compte rendu du 3 mars"),
+    ]
+    pages = {
+        "new": page,
+        "c1": [block("t2", "to_do", "Testé", checked=True), block("t3", "to_do", "Relu", checked=False)],
+        "h3": [heading("h5", "Cas limites", level=3, toggle=True), block("ancien3", "paragraph", "Détail")],
+        "h5": [block("t4", "to_do", "Vérifié", checked=True)],
+    }
+    uncheck = {"to_do": {"checked": False}}
+    assert create(mocker, pages, {"Solution": FILLED}, backlog_template=False) == [
+        ("DELETE", "blocks/intro", None),
+        (
+            "PATCH",
+            "blocks/new/children",
+            {"children": FILLED, "position": {"type": "after_block", "after_block": {"id": "h1"}}},
+        ),
+        ("DELETE", "blocks/ancien", None),
+        ("PATCH", "blocks/t1", uncheck),
+        ("PATCH", "blocks/t2", uncheck),
+        ("DELETE", "blocks/ancien2", None),
+        ("PATCH", "blocks/t4", uncheck),
+        ("DELETE", "blocks/ancien3", None),
+        ("DELETE", "blocks/note", None),
+    ]
+
+
+def test_dod_3_tail_goes_at_the_end_of_the_page(mocker):
+    tail = notion_blocks("## Sources\n- Atelier")
+    writes = create(mocker, {"new": [heading("h1", "Solution")]}, {"Solution": FILLED}, tail=tail)
+    assert writes[-1] == ("PATCH", "blocks/new/children", {"children": tail})
+
+
+def test_dod_7_template_not_applied_gives_the_link_without_a_second_creation(mocker):
+    setup_creation(mocker, {"Solution": FILLED})
+    writes = fake_notion(mocker, {})
+    with pytest.raises(creation.PartialTicket) as raised:
+        creation.create_from_template(ticket(template="p", is_backlog_template=True))
+    assert (raised.value.url, raised.value.missing) == ("https://notion/new", ["modèle non appliqué"])
+    assert [w[:2] for w in writes] == [("POST", "pages")]
+    assert creation.notion.notion_request.call_count == 11
+
+
+@pytest.mark.parametrize(
+    ("fail", "missing"),
+    [
+        ("blocks/c1/children", ["Contexte", "Solution", "fin de ticket"]),
+        ("blocks/aide", ["Solution", "fin de ticket"]),
+        ("blocks/new/children", ["Solution", "fin de ticket"]),
+        (None, ["Absente"]),
+    ],
+)
+def test_dod_7_error_while_filling_keeps_the_link_and_the_unwritten_sections(mocker, fail, missing):
+    page = [
+        heading("h1", "Contexte"),
+        block("c1", "callout"),
+        block("aide", "paragraph", "Aide"),
+        heading("h2", "Solution"),
+    ]
+    fills = (
+        {"Contexte": FILLED, "Solution": FILLED, "Absente": FILLED}
+        if fail is None
+        else {"Contexte": FILLED, "Solution": FILLED}
+    )
+    setup_creation(mocker, fills, tail=notion_blocks("## Sources\n- Atelier") if fail else ())
+    writes = fake_notion(mocker, {"new": page}, fail)
+    with pytest.raises(creation.PartialTicket) as raised:
+        creation.create_from_template(ticket(template="p", is_backlog_template=True))
+    assert (raised.value.url, raised.value.missing) == ("https://notion/new", missing)
+    assert [w[:2] for w in writes].count(("POST", "pages")) == 1
