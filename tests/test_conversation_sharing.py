@@ -216,7 +216,7 @@ def proposed(call, *args, **kwargs) -> dict:
     """Ce qu'une commande propose, après avoir vérifié qu'elle n'a rien changé."""
     shown = call(*args, **kwargs)
     assert shown["status"] == "proposed"
-    store.add_message(config.agent_conversation_id(), "assistant", "Voici ce que je propose. Confirmez-vous ?")
+    store.add_message(config.agent_conversation_id(), "assistant", f"Voici ce que je propose. {shown['question']}")
     return shown
 
 

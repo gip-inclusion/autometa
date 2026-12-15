@@ -136,7 +136,11 @@ def propose(asked: dict) -> dict:
             author_of(here, entry) == actor() for entry in with_status(here.pending_messages or [], "waiting")
         )
         proposal = agents.propose(
-            session, f"conversation:{asked['conversation']}", "share", asked | {"while_waiting": waiting}
+            session,
+            f"conversation:{asked['conversation']}",
+            "share",
+            asked | {"while_waiting": waiting},
+            "Je fais ce changement ?",
         )
         # Why: l'adresse d'une personne qu'Autometa ne connaît pas vient de Slack ; elle sert à l'ajout, pas à la liste.
         people = [
@@ -147,8 +151,10 @@ def propose(asked: dict) -> dict:
             "proposal": proposal.id,
             **{k: v for k, v in asked.items() if k not in ("level", "people")},
             "people": people,
-            "next": "Rien n'est changé. Montrer ce changement à la personne, chaque nom compris, et lui demander si "
-            "elle confirme ; à son oui dans un message ultérieur, et seulement alors, `confirm` avec cette proposition.",
+            **agents.ask(proposal),
+            "next": "Rien n'est changé. Montrer ce changement à la personne, chaque nom compris, et finir sur la "
+            "question, telle quelle ; à son oui dans un message ultérieur, et seulement alors, `confirm` avec cette "
+            "proposition.",
         }
 
 
