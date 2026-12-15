@@ -5,12 +5,13 @@ from collections import Counter
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from lib import failure_detection, tag_suggestions
 from lib.ascii_text import fold
 from lib.job_mentions import job_names, mentioned_names
 from web import access
-from web.db import get_db
+from web.db import get_db, within
 from web.helpers import utcnow
 from web.models import Conversation, ConversationMember, User
 from web.stores.conversations import join, lock_conversation, member_line
@@ -96,12 +97,12 @@ def members(conv_id: str, actor: str | None) -> list[dict] | None:
         ]
 
 
-def set_access(conv_id: str, actor: str | None, level: str) -> bool:
+def set_access(conv_id: str, actor: str | None, level: str, session: Session | None = None) -> bool:
     """Sa propriétaire règle qui lit et qui écrit ; faux si la conversation n'existe pas."""
     if level not in LEVELS:
         raise ValueError(level)
-    with get_db() as session:
-        conv = judged(session, conv_id, "share", actor)
+    with within(session) as db:
+        conv = judged(db, conv_id, "share", actor)
         if not conv:
             return False
         conv.access = level
@@ -109,7 +110,9 @@ def set_access(conv_id: str, actor: str | None, level: str) -> bool:
         if conv.origin == "slack":
             conv.slack_locked = True
         conv.updated_at = utcnow()
-    if level == access.RESTRICTED:
+    # Why: les traces se retirent une fois le réglage écrit, sinon une tâche de suivi qui passe entre les deux la
+    # lirait encore ouverte ; qui donne sa session les retire après son propre commit.
+    if level == access.RESTRICTED and session is None:
         forget_elsewhere(conv_id)
     return True
 
@@ -129,9 +132,9 @@ def forget_elsewhere(conv_id: str) -> None:
                 logger.warning("Traces de la conversation %s restées dans une table de suivi", conv_id, exc_info=True)
 
 
-def add_member(conv_id: str, actor: str | None, email: str) -> bool:
+def add_member(conv_id: str, actor: str | None, email: str, session: Session | None = None) -> bool:
     """Sa propriétaire ajoute une personne connue ; faux si la conversation n'existe pas."""
-    with get_db() as session:
+    with within(session) as session:
         conv = judged(session, conv_id, "invite", actor)
         if not conv:
             return False
@@ -148,18 +151,18 @@ def drop(session, conv: Conversation, email: str) -> None:
         member_line(session, conv, "member_left", email.lower())
 
 
-def remove_member(conv_id: str, actor: str | None, email: str) -> bool:
+def remove_member(conv_id: str, actor: str | None, email: str, session: Session | None = None) -> bool:
     """Sa propriétaire retire un membre ; faux si la conversation n'existe pas."""
-    with get_db() as session:
+    with within(session) as session:
         conv = judged(session, conv_id, "uninvite", actor)
         if conv:
             drop(session, conv, email)
         return conv is not None
 
 
-def leave(conv_id: str, actor: str | None) -> bool:
+def leave(conv_id: str, actor: str | None, session: Session | None = None) -> bool:
     """Un membre se retire lui-même ; faux si la conversation n'existe pas."""
-    with get_db() as session:
+    with within(session) as session:
         conv = judged(session, conv_id, "leave", actor)
         if conv:
             drop(session, conv, actor)

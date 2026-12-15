@@ -323,6 +323,32 @@ def test_a_member_who_leaves_a_restricted_conversation_is_told_to_reload_the_pag
     assert client.get(API.format(conv_id) + "/sharing", **signed_in(GUEST)).status_code == 403
 
 
+def test_gestures_given_a_session_are_undone_together_when_its_transaction_is():
+    conv_id = conversation(access.SHARED, GUEST, OTHER)
+
+    with get_db() as session:
+        sharing.add_member(conv_id, OWNER, NEWCOMER, session=session)
+        sharing.remove_member(conv_id, OWNER, GUEST, session=session)
+        sharing.leave(conv_id, OTHER, session=session)
+        sharing.set_access(conv_id, OWNER, access.OPEN, session=session)
+        session.rollback()
+
+    assert state(conv_id) == (access.SHARED, {GUEST, OTHER})
+    assert [kind for kind, _ in lines(conv_id) if kind in ("member_joined", "member_left")] == ["member_joined"] * 2
+
+
+def test_a_conversation_made_private_in_a_given_session_leaves_the_purge_to_whoever_commits_it(mocker):
+    conv_id = conversation(access.SHARED)
+    forget = mocker.patch.object(sharing, "forget_elsewhere")
+
+    with get_db() as session:
+        sharing.set_access(conv_id, OWNER, access.RESTRICTED, session=session)
+        session.rollback()
+    sharing.set_access(conv_id, OWNER, access.RESTRICTED)
+
+    forget.assert_called_once_with(conv_id)
+
+
 def test_a_copy_takes_no_member_with_it_and_leaves_those_of_the_original(client):
     conv_id = conversation(access.OPEN, GUEST)
     send(client, conv_id, NEWCOMER)

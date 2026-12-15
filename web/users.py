@@ -9,9 +9,9 @@ import time
 
 from sqlalchemy import Column, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Session, aliased
 
-from web.db import get_db
+from web.db import get_db, within
 from web.helpers import utcnow
 from web.models import Base, Conversation, ConversationMember, User, UserFavorite
 
@@ -49,11 +49,13 @@ def seen(email: str | None, name: str | None = None, slack_id: str | None = None
     noted[known] = time.monotonic() + 3600
 
 
-def heard_of(email: str, name: str | None = None, slack_id: str | None = None) -> None:
+def heard_of(email: str, name: str | None = None, slack_id: str | None = None, session: Session | None = None) -> None:
     """Note une personne qu'on apprend sans qu'elle soit venue : sans date de visite, et sans rien changer à qui est déjà là."""
     email = email.lower()
     if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        with get_db() as session:
+        with within(session) as session:
+            # Why: une adresse ou un compte Slack déjà connus, même d'un autre processus à l'instant, ne font pas une
+            # seconde personne : sous une autre adresse, c'est la même.
             session.execute(insert(User).values(email=email, name=name, slack_id=slack_id).on_conflict_do_nothing())
 
 

@@ -90,6 +90,16 @@ def get_db() -> Session:
 
 
 @contextmanager
+def within(session: Optional[Session]) -> Session:
+    """The given session, to take part in its transaction; a transaction of its own when there is none."""
+    if session is not None:
+        yield session
+        return
+    with get_db() as own:
+        yield own
+
+
+@contextmanager
 def test_transaction():
     """Hold one session for a test; rolls back on exit so tests leave no durable DB state."""
     factory = get_session_factory()

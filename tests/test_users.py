@@ -3,15 +3,17 @@
 import hashlib
 import json
 import re
+import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from web import users
 from web.database import store
-from web.db import get_db
+from web.db import get_db, get_engine
 from web.helpers import utcnow
 from web.models import Base, Conversation, ConversationMember, Message, User, UserFavorite
 from web.stores.conversations import join
@@ -19,12 +21,19 @@ from web.stores.conversations import join
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
-@pytest.fixture(autouse=True)
-def fresh():
+def empty() -> None:
     users.noted.clear()
     with get_db() as session:
         session.query(User).delete()
         session.query(UserFavorite).delete()
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    empty()
+    yield
+    # Why: les fichiers suivants lisent la table users entière ; une ligne laissée ici y deviendrait une personne.
+    empty()
 
 
 def known(email: str):
@@ -113,6 +122,36 @@ def test_hearing_of_a_person_or_a_slack_account_already_there_changes_nothing(em
 
     assert known("ana@example.com") == before
     assert known("other@example.com") is None
+
+
+def done_or_held(future: Future) -> None:
+    """Attend que cet appel ait fini, ou qu'il attende un verrou de la base."""
+    held = text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+    while not future.done():
+        with get_engine().connect() as conn:
+            if conn.scalar(held):
+                return
+        time.sleep(0.01)
+
+
+def test_a_slack_account_heard_of_at_once_under_two_addresses_is_kept_once_without_an_error():
+    with ThreadPoolExecutor(1) as pool:
+        with get_db() as session:
+            users.heard_of("ana@example.com", "Ana Lima", "U1", session=session)
+            later = pool.submit(users.heard_of, "ana.lima@example.com", "Ana Lima", "U1")
+            done_or_held(later)
+        later.result()
+
+    assert known("ana@example.com") == ("Ana Lima", "U1", None, None)
+    assert known("ana.lima@example.com") is None
+
+
+def test_a_person_heard_of_within_a_transaction_that_is_undone_is_not_kept():
+    with get_db() as session:
+        users.heard_of("noa@example.com", "Noa Bernard", "U9", session=session)
+        session.rollback()
+
+    assert known("noa@example.com") is None
 
 
 def test_a_system_identity_heard_of_never_becomes_a_person():
