@@ -85,10 +85,10 @@ def test_pin_api_pin_uses_title_when_no_label(client, conversation):
 def test_pin_database_pin_and_list(app, conversation):
 
     store.pin_conversation(conversation.id, "My label")
-    pinned = store.list_pinned_conversations()
+    pinned = store.list_pinned_items("conversation")
     assert len(pinned) == 1
-    assert pinned[0].id == conversation.id
-    assert pinned[0].pinned_label == "My label"
+    assert pinned[0].item_id == conversation.id
+    assert pinned[0].label == "My label"
     assert pinned[0].pinned_at is not None
 
 
@@ -96,7 +96,7 @@ def test_pin_database_unpin(app, conversation):
 
     store.pin_conversation(conversation.id, "Label")
     store.unpin_conversation(conversation.id)
-    pinned = store.list_pinned_conversations()
+    pinned = store.list_pinned_items("conversation")
     assert len(pinned) == 0
 
 
@@ -106,10 +106,10 @@ def test_pin_database_multiple_pins(app):
     c2 = store.create_conversation(user_id="a@b.com")
     store.pin_conversation(c1.id, "First")
     store.pin_conversation(c2.id, "Second")
-    pinned = store.list_pinned_conversations()
+    pinned = store.list_pinned_items("conversation")
     assert len(pinned) == 2
-    assert pinned[0].pinned_label == "First"
-    assert pinned[1].pinned_label == "Second"
+    assert pinned[0].label == "First"
+    assert pinned[1].label == "Second"
 
 
 def test_pin_database_pinned_at_in_get_conversation(app, conversation):

@@ -42,8 +42,18 @@ class Environment(StrEnum):
         return self is Environment.PROD
 
     @property
+    def audits_conversations(self) -> bool:
+        """True only for prod: the nightly audit reads real conversations and spends the shared model quota."""
+        return self is Environment.PROD
+
+    @property
     def posts_alerts(self) -> bool:
         """True only for prod: the shared Slack alert channel must not carry staging or review noise."""
+        return self is Environment.PROD
+
+    @property
+    def messages_people(self) -> bool:
+        """True only for prod: nobody gets a Slack message about a conversation of a staging, review or local instance."""
         return self is Environment.PROD
 
     @property

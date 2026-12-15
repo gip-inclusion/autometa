@@ -26,6 +26,17 @@ def test_app_name_reads_scalingo_app_or_falls_back_to_the_environment(monkeypatc
     importlib.reload(c)
 
 
+def test_an_admin_written_with_capitals_is_read_in_lowercase_like_every_identity(monkeypatch):
+    monkeypatch.setenv("ADMIN_USERS", " Alice.Martin@Example.org ,bob@example.org,")
+
+    importlib.reload(config)
+    admins = config.ADMIN_USERS
+    monkeypatch.undo()
+    importlib.reload(config)
+
+    assert admins[:2] == ["alice.martin@example.org", "bob@example.org"]
+
+
 def test_public_dashboards_buckets_read_deployment_env_var_names():
     # Why: the public buckets are provisioned under PUBLIC_DASHBOARDS_BUCKET_<ENV>
     # (conftest sets those names); a divergent key silently resolves to None and
@@ -71,6 +82,16 @@ def test_the_api_key_is_what_sends_conversations_off_premises(monkeypatch, api_k
     finally:
         monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
         monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+        importlib.reload(config)
+
+
+@pytest.mark.parametrize(("value", "expected"), [("30", 30), ("0", 0), ("", 0)])
+def test_emptying_the_relay_threshold_switches_it_off(monkeypatch, value, expected):
+    monkeypatch.setenv("CONTEXT_RELAY_PCT", value)
+    try:
+        assert importlib.reload(config).CONTEXT_RELAY_PCT == expected
+    finally:
+        monkeypatch.undo()
         importlib.reload(config)
 
 

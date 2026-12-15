@@ -56,7 +56,7 @@ W=data/audit/runs/<run>/work
    (`verify_NN.json`).
 5. **Contre-vérification** : un sous-agent par fichier `verify_NN.json`, modèle **fable**, en parallèle :
 
-   > Vérification adverse d'incidents d'audit. Lis `plugins/retrospect/skills/conversations/auditeur.md` (barème). Incidents :
+   > Vérification adverse d'incidents d'audit. Lis `prompts/audit_auditor.md` (barème). Incidents :
    > `$W/verify_NN.json`. Sources : `$W/tx/<conversation_id>.md` et `$A show --run N <ids>`. Ne fais confiance à rien :
    > recalcule, relis les messages cités, cherche si le chiffre ou la conclusion est sorti de la conversation. En cas de
    > doute, infirmé. Écris dans `$W/verdict_NN.json` (seul fichier autorisé) une liste de
@@ -100,7 +100,7 @@ problème et le lien vers la conversation.
 
 ## Grille
 
-La grille partagée est `plugins/retrospect/skills/conversations/grille.json`, versionnée : la changer passe par une PR.
+La grille partagée est `config/audit_grid.json`, versionnée et livrée avec l'application : la changer passe par une PR.
 Les critères proposés, activés ou retirés en local vivent dans `data/audit/criteria.json` et priment sur la grille.
 `$A criteria` liste les critères actifs (`--all` pour tous). Un critère actif doté d'une expression est appliqué à
 l'extraction ; les autres demandent la lecture des auditeurs.

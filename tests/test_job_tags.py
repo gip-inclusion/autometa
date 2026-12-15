@@ -377,10 +377,10 @@ def test_dod_6_tagging_log_strips_line_breaks_from_user_email(client, mocker, ca
     caplog.set_level("INFO", logger="web.routes.jobs")
 
     resp = client.post(
-        f"/api/jobs/pipelines/{ALPHA}{path}", data=data, headers={"X-Forwarded-Email": "a@b.fr\r\nFAUX journal"}
+        f"/api/jobs/pipelines/{ALPHA}{path}", data=data, headers={"X-Forwarded-Email": "a@b.fr\r\nfaux journal"}
     )
 
     assert resp.status_code == 200
-    assert [r.getMessage() for r in caplog.records if "FAUX" in r.getMessage()] == [
-        f"job {ALPHA} : {'tag agent basculé' if path == '/tags' else 'terme proposé veille'} par a@b.frFAUX journal"
+    assert [r.getMessage() for r in caplog.records if "faux" in r.getMessage()] == [
+        f"job {ALPHA} : {'tag agent basculé' if path == '/tags' else 'terme proposé veille'} par a@b.frfaux journal"
     ]

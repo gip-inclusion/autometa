@@ -7,7 +7,7 @@ let actionsFilterMode = localStorage.getItem('actionsFilterMode') || 'data';
 
 // TOC (table of contents) state
 let tocEntries = []; // Array of {headingElement, text, element}
-let currentSidebarTab = localStorage.getItem('sidebarTab') || 'toc';
+let currentSidebarTab = localStorage.getItem('sidebarTab') === 'actions' ? 'actions' : 'toc';
 
 // =============================================================================
 // Filter
@@ -411,14 +411,6 @@ function scrollActionsToBottom() {
     actionsContent.scrollTop = actionsContent.scrollHeight;
   }
 }
-
-// Hide public warning banner if previously dismissed - runs on every htmx load
-document.body.addEventListener('htmx:afterSettle', () => {
-  if (localStorage.getItem('publicWarningDismissed') === 'true') {
-    const warning = document.getElementById('publicWarning');
-    if (warning) warning.style.display = 'none';
-  }
-});
 
 function toggleFavorite(btn) {
   const { itemType, itemId } = btn.dataset;

@@ -43,6 +43,8 @@ def person(web: WebClient, user_id: str) -> dict:
         {
             "name": one_line(profile.get("display_name") or user.get("real_name") or profile.get("real_name"))
             or "Quelqu'un",
+            # Why: le nom d'état civil, pas le surnom choisi : c'est lui que la table users garde d'une personne.
+            "real_name": one_line(user.get("real_name") or profile.get("real_name")) or None,
             "email": (profile.get("email") or "").lower(),
             "guest": guest,
             "member": ours and not (guest or user.get("is_bot") or user.get("deleted")),

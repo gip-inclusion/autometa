@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from tests.identity import signed_in
 from web.benchmark import (
     PromptResult,
     _history_for_prompt,
@@ -164,50 +165,46 @@ def test_yield_summary_table_includes_totals():
 
 @pytest.fixture
 def benchmark_app_and_client(mocker):
-    mocker.patch("web.benchmark.config")
     mocker.patch("web.benchmark.store")
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from web.benchmark import router
+    from web.can import Refused, refuse
     from web.deps import get_current_user
 
     app = FastAPI()
+    app.add_exception_handler(Refused, refuse)
     app.include_router(router)
     return app, TestClient(app), get_current_user
 
 
-def test_benchmark_route_403_for_non_admin(benchmark_app_and_client):
+def test_benchmark_route_403_for_non_admin(benchmark_app_and_client, mocker):
     app, client, dep = benchmark_app_and_client
-    from web.benchmark import config
-
-    config.ADMIN_USERS = ["boss@test.com"]
-    app.dependency_overrides[dep] = lambda: "nobody@test.com"
-    resp = client.get("/benchmark/some-id")
+    mocker.patch("web.config.ADMIN_USERS", ["boss@test.com"])
+    resp = client.get("/benchmark/some-id", **signed_in("nobody@test.com"))
     assert resp.status_code == 403
 
 
-def test_benchmark_route_404_for_missing_conversation(benchmark_app_and_client):
+def test_benchmark_route_404_for_missing_conversation(benchmark_app_and_client, mocker):
     app, client, dep = benchmark_app_and_client
-    from web.benchmark import config, store
+    from web.benchmark import store
 
-    config.ADMIN_USERS = ["admin@test.com"]
-    app.dependency_overrides[dep] = lambda: "admin@test.com"
+    mocker.patch("web.config.ADMIN_USERS", ["admin@test.com"])
     store.get_conversation.return_value = None
-    resp = client.get("/benchmark/nonexistent")
+    resp = client.get("/benchmark/nonexistent", **signed_in("admin@test.com"))
     assert resp.status_code == 404
 
 
-def test_benchmark_route_400_for_no_user_messages(benchmark_app_and_client):
+def test_benchmark_route_400_for_no_user_messages(benchmark_app_and_client, mocker):
     app, client, dep = benchmark_app_and_client
-    from web.benchmark import config, store
+    from web.benchmark import store
 
-    config.ADMIN_USERS = ["admin@test.com"]
-    app.dependency_overrides[dep] = lambda: "admin@test.com"
+    mocker.patch("web.config.ADMIN_USERS", ["admin@test.com"])
     conv = Conversation(id="c1", messages=[_msg("assistant", "hi", T0)])
     store.get_conversation.return_value = conv
-    resp = client.get("/benchmark/c1")
+    resp = client.get("/benchmark/c1", **signed_in("admin@test.com"))
     assert resp.status_code == 400
 
 

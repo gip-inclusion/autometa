@@ -3,12 +3,14 @@
 import re
 from typing import Optional
 
-from sqlalchemy import and_, case, distinct, func, or_, select
+from sqlalchemy import ColumnElement, Float, and_, case, cast, distinct, func, or_, select
 
 from lib.taxonomy import expand_implications, invert_implications, load_implications
+from web import access, config
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
+from web.models import ConversationMessageEmbedding as EmbeddingModel
 from web.models import ConversationTag as ConvTagModel
 from web.models import Message as MsgModel
 from web.models import Report as ReportModel
@@ -61,14 +63,21 @@ class TagsMixin:
         return result
 
     def get_used_conversation_tags_by_type(
-        self, active_tag_names: Optional[list[str]] = None, user_id: Optional[str] = None, origin: Optional[str] = None
+        self,
+        readable: ColumnElement[bool],
+        active_tag_names: Optional[list[str]] = None,
+        user_id: Optional[str] = None,
+        origin: Optional[str] = None,
+        member: Optional[str] = None,
     ) -> dict[str, list[Tag]]:
-        """Get tags actually used by conversations, grouped by type with counts."""
+        """Tags used by the conversations `readable` lets through, grouped by type with counts."""
         with get_db() as session:
             conv_match = [or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None))]
 
             if user_id:
                 conv_match.append(ConvModel.user_id == user_id)
+            if member:
+                conv_match.append(access.member_is(member))
             if origin:
                 conv_match.append(ConvModel.origin == origin)
 
@@ -84,7 +93,7 @@ class TagsMixin:
                 select(TagModel, count_expr)
                 .join(ConvTagModel, TagModel.id == ConvTagModel.tag_id)
                 .join(ConvModel, ConvTagModel.conversation_id == ConvModel.id)
-                .where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)))
+                .where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)), readable)
                 .group_by(TagModel.id, TagModel.name, TagModel.type, TagModel.label)
                 .having(func.count(distinct(ConvModel.id)) > 0)
                 .order_by(TagModel.type, TagModel.label)
@@ -208,19 +217,25 @@ class TagsMixin:
 
     def list_conversations_with_tags(
         self,
+        readable: ColumnElement[bool],
         user_id: Optional[str] = None,
         tag_names: Optional[list[str]] = None,
         limit: int = 100,
         authors: Optional[list[str]] = None,
         origin: Optional[str] = None,
+        member: Optional[str] = None,
     ) -> list[tuple[Conversation, list[Tag]]]:
         with get_db() as session:
-            stmt = select(ConvModel).where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)))
+            stmt = select(ConvModel).where(
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)), readable
+            )
             if origin:
                 stmt = stmt.where(ConvModel.origin == origin)
 
             if user_id:
                 stmt = stmt.where(ConvModel.user_id == user_id)
+            if member:
+                stmt = stmt.where(access.member_is(member))
 
             if authors:
                 stmt = stmt.where(ConvModel.user_id.in_(authors))
@@ -238,11 +253,47 @@ class TagsMixin:
             # Why: the legacy SQL joined reports with `AND r.id IS NULL`, which never matches — kept as no report.
             return [(conv_with_report_row(c, None, None), tags_by_conv.get(c.id, [])) for c in convs]
 
-    def search_conversation_ids_by_keyword(
-        self, query: str, user_id: Optional[str] = None, limit: int = 100
+    def search_conversation_ids_by_embedding(
+        self,
+        query_embedding: list[float],
+        max_distance: float,
+        exclude_id: str,
+        limit: int,
+        readable: ColumnElement[bool],
     ) -> list[str]:
-        """Ids de conversations dont le titre, l'auteur ou les échanges contiennent chacun des mots."""
-        stmt = select(ConvModel.id).where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)))
+        """Ids des conversations que `readable` laisse passer les plus proches du sens de la requête, les plus proches d'abord."""
+        distance = func.min(
+            EmbeddingModel.embedding.op("<=>", return_type=Float)(cast(query_embedding, EmbeddingModel.embedding.type))
+        ).label("distance")
+        stmt = (
+            select(EmbeddingModel.conversation_id.label("cid"), distance)
+            .join(ConvModel, ConvModel.id == EmbeddingModel.conversation_id)
+            .where(
+                EmbeddingModel.embedding_model == config.EMBEDDING_MODEL,
+                EmbeddingModel.conversation_id != exclude_id,
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+                readable,
+            )
+            .group_by(EmbeddingModel.conversation_id)
+            .order_by(distance)
+            .limit(limit)
+        )
+        with get_db() as session:
+            rows = session.execute(stmt).all()
+        return [row.cid for row in rows if row.distance <= max_distance]
+
+    def search_conversation_ids_by_keyword(
+        self,
+        query: str,
+        readable: ColumnElement[bool],
+        user_id: Optional[str] = None,
+        limit: int = 100,
+        member: Optional[str] = None,
+    ) -> list[str]:
+        """Ids des conversations que `readable` laisse passer dont le titre, l'auteur ou les échanges contiennent chacun des mots."""
+        stmt = select(ConvModel.id).where(
+            or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)), readable
+        )
         # Why: le domaine commun des adresses ferait remonter toutes les conversations sur « gouv ».
         author = func.replace(ConvModel.user_id, "@inclusion.gouv.fr", "")
         for like in like_patterns(query):
@@ -259,16 +310,20 @@ class TagsMixin:
             )
         if user_id:
             stmt = stmt.where(ConvModel.user_id == user_id)
+        if member:
+            stmt = stmt.where(access.member_is(member))
         with get_db() as session:
             return list(session.scalars(stmt.order_by(ConvModel.updated_at.desc()).limit(limit)))
 
     def list_ranked_conversations_with_tags(
         self,
         order_ids: list[str],
+        readable: ColumnElement[bool],
         user_id: Optional[str] = None,
         tag_names: Optional[list[str]] = None,
         authors: Optional[list[str]] = None,
         origin: Optional[str] = None,
+        member: Optional[str] = None,
     ) -> list[tuple[Conversation, list[Tag]]]:
         """Conversations parmi `order_ids`, filtrées par tags et origine, rendues dans l'ordre donné, avec leurs tags."""
         if not order_ids:
@@ -277,9 +332,12 @@ class TagsMixin:
             stmt = select(ConvModel).where(
                 ConvModel.id.in_(order_ids),
                 or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+                readable,
             )
             if user_id:
                 stmt = stmt.where(ConvModel.user_id == user_id)
+            if member:
+                stmt = stmt.where(access.member_is(member))
             if origin:
                 stmt = stmt.where(ConvModel.origin == origin)
             if authors:

@@ -8,6 +8,8 @@ from contextvars import ContextVar, Token
 import sentry_sdk
 from fastapi import Request
 
+from web import identity
+
 REQUEST_ID_HEADER = "X-Request-ID"
 
 logger = logging.getLogger(__name__)
@@ -34,9 +36,9 @@ async def request_id_middleware(request: Request, call_next):
     """Bind request context and emit a structured OTel semconv access log per response."""
     request_id = request.headers.get(REQUEST_ID_HEADER) or uuid.uuid4().hex
     req_tok = current_request_id.set(request_id)
-    # Why: X-Forwarded-User / X-Forwarded-For are trusted only because the reverse proxy
-    # (Scalingo router) terminates/sets them. Used for log correlation only — never for authz.
-    user_tok = current_user_id.set(request.headers.get("X-Forwarded-User"))
+    # Why: X-Forwarded-For is trusted only because the reverse proxy (Scalingo router) sets it.
+    # Used for log correlation only — never for authz.
+    user_tok = current_user_id.set(identity.log_user(request))
     forwarded = request.headers.get("X-Forwarded-For")
     client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
     ip_tok = current_client_ip.set(client_ip)

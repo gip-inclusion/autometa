@@ -1,10 +1,12 @@
 """CLI backend - spawns claude CLI process."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import time
@@ -15,14 +17,19 @@ from typing import AsyncIterator
 import sentry_sdk
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
+from sqlalchemy.exc import SQLAlchemyError
 
 from web import config, memory_introspect, process_tree, session_sync
+from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
 
 from .base import AgentBackend, AgentMessage, build_system_prompt
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
+
+# Le temps laissé au CLI pour sortir après SIGTERM, puis à sa sortie d'erreur pour se fermer.
+STOP_GRACE_SECONDS = 5.0
 
 # Le CLI émet les erreurs API Anthropic comme texte assistant « API Error: <status> {json} » sur stdout.
 # On retente sur 429 (rate limit) et 5xx (dont 529 overloaded). On matche aussi le `error.type` du corps
@@ -166,7 +173,18 @@ class CLIBackend(AgentBackend):
 
     def _extra_cmd_args(self) -> list[str]:
         """Extra CLI arguments appended before -p. Override in subclasses."""
-        return []
+        # Why: le hook est donné ici et non dans .claude/settings.json, qui vaut aussi pour les sessions de
+        # développement du dépôt. Le moteur de secours remplace ces arguments : sa fenêtre est différente.
+        instructions = shlex.quote(str(Path(__file__).with_name("relay_instructions.md")))
+        settings = {
+            "env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(config.CONTEXT_RELAY_PCT)}
+            if config.CONTEXT_RELAY_PCT
+            else {},
+            "hooks": {
+                "PreCompact": [{"matcher": "auto", "hooks": [{"type": "command", "command": f"cat {instructions}"}]}]
+            },
+        }
+        return ["--settings", json.dumps(settings)]
 
     def _tool_permission_args(self) -> list[str]:
         """Permission/tool flags for the CLI (allow-list + always-blocked tools)."""
@@ -218,10 +236,12 @@ class CLIBackend(AgentBackend):
                 "killed": None,
                 "memory_kill": None,
             }
-            async for agent_msg in self._run_attempt(
-                conversation_id, message, history, session_id, user_email, outcome
-            ):
-                yield agent_msg
+            # Why: fermer ce flux doit fermer la tentative, dont le `finally` arrête le processus et dépose la
+            # session ; un `async for` nu la laisserait à une tâche du ramasse-miettes, après la fin du tour.
+            attempt_events = self._run_attempt(conversation_id, message, history, session_id, user_email, outcome)
+            async with contextlib.aclosing(attempt_events):
+                async for agent_msg in attempt_events:
+                    yield agent_msg
 
             if outcome["exit_code"] == 0:
                 return
@@ -293,6 +313,16 @@ class CLIBackend(AgentBackend):
         if user_email:
             # Why: sans elle, l'agent prend l'auteur des messages pour un tiers et refuse de toucher à ses propres objets.
             context.append(f"Utilisateur courant, auteur des messages : {user_email}")
+            # Why: seules les conversations ouvertes avant celle-ci — la liste ne change pas d'un tour à l'autre, et
+            # le cache du prompt tient.
+            try:
+                titles = await asyncio.to_thread(store.list_titles_before, user_email, conversation_id, limit=15)
+            except SQLAlchemyError:
+                logger.warning("Titres des conversations récentes illisibles", exc_info=True)
+                titles = []
+            if titles:
+                context.append("\nConversations récentes de l'utilisateur (date, lien, titre) :")
+                context += [f"- {opened:%Y-%m-%d}  /c/{cid}  {title or 'Sans titre'}" for opened, cid, title in titles]
         if context:
             cmd.extend(["--append-system-prompt", "\n".join(context)])
 
@@ -429,7 +459,12 @@ class CLIBackend(AgentBackend):
                 if process.returncode is None:
                     await self._stop(process)
                 try:
-                    stderr_bytes = await stderr_task
+                    stderr_bytes = await asyncio.wait_for(stderr_task, timeout=STOP_GRACE_SECONDS)
+                except TimeoutError:
+                    # Why: un petit-fils du CLI (un serveur MCP, par exemple) peut garder la sortie d'erreur ouverte
+                    # après sa mort ; attendre sa fin retiendrait le tour, et le suivant, sans limite.
+                    logger.warning("stderr of the CLI still open after it exited, left unread")
+                    stderr_bytes = b""
                 except Exception:
                     # Why: cleanup must complete so span.finish() and the error capture below still run.
                     logger.exception("stderr drain failed during cleanup")
@@ -584,6 +619,7 @@ class CLIBackend(AgentBackend):
                             type="tool_use",
                             content={
                                 "tool": block.get("name"),
+                                "id": block.get("id"),
                                 "input": block.get("input"),
                             },
                             raw=event,
@@ -619,6 +655,9 @@ class CLIBackend(AgentBackend):
         if event_type == "user":
             msg_payload = event.get("message", {})
             content_blocks = msg_payload.get("content", [])
+            # Why: le CLI rend en texte, et non en blocs, le résumé d'une conversation demandé par /compact.
+            if isinstance(content_blocks, str):
+                return []
 
             for block in content_blocks:
                 if block.get("type") == "tool_result":
@@ -626,8 +665,11 @@ class CLIBackend(AgentBackend):
                     return [
                         AgentMessage(
                             type="tool_result",
+                            # Why: l'appel et l'issue se lisent avant la sortie, que l'historique ne lit qu'en partie.
                             content={
                                 "tool": block.get("tool_use_id", "")[:8],
+                                "tool_use_id": block.get("tool_use_id"),
+                                "is_error": block.get("is_error"),
                                 "output": result_content,
                             },
                             raw=event,
@@ -674,15 +716,18 @@ class CLIBackend(AgentBackend):
 
         self._cancelled.add(conversation_id)
         await self._stop(process)
-        self._processes.pop(conversation_id, None)
+
+        # Why: pendant l'attente, le tour suivant de la conversation a pu lancer son propre processus.
+        if self._processes.get(conversation_id) is process:
+            del self._processes[conversation_id]
         return True
 
     @staticmethod
     async def _stop(process: asyncio.subprocess.Process) -> None:
-        """Arrête le CLI et ses descendants : SIGTERM, puis SIGKILL après 5 s."""
+        """Arrête le CLI et ses descendants : SIGTERM, puis SIGKILL passé le délai de grâce."""
         process_tree.kill_tree(process.pid, signal.SIGTERM)
         try:
-            await asyncio.wait_for(process.wait(), timeout=5.0)
+            await asyncio.wait_for(process.wait(), timeout=STOP_GRACE_SECONDS)
         except TimeoutError:
             process_tree.kill_tree(process.pid, signal.SIGKILL)
 

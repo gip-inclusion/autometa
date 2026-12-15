@@ -2,11 +2,14 @@
 
 import json
 from dataclasses import replace
+from itertools import count, takewhile
 
 from slack_sdk.errors import SlackApiError
 
-from web import config, slack_ask, slack_context, slack_people
-from web.stores.records import Conversation
+from tests.module_copy import module_copy
+from web import access, config, slack_ask, slack_context, slack_people
+from web.stores.records import Conversation, Message
+from web.stores.turns import CLEAN, Closed, Turn
 
 BASE = "https://autometa.example"
 BOT = "U0BOT"
@@ -14,12 +17,14 @@ CHANNEL = "C0TEST"
 OWNER = "camille.martin@inclusion.gouv.fr"
 PEOPLE = {
     "U1": {"real_name": "Camille Martin", "profile": {"email": "Camille.Martin@inclusion.gouv.fr", "display_name": ""}},
-    "U2": {"real_name": "Louis", "profile": {"email": "louis@ailleurs.example", "display_name": "Louis D."}},
+    "U2": {"real_name": "Louis", "profile": {"email": "louis@inclusion.gouv.fr", "display_name": "Louis D."}},
     "U3": {"real_name": "Invitée", "is_restricted": True, "profile": {"email": "x@inclusion.gouv.fr"}},
     "U4": {"real_name": "Externe", "is_stranger": True, "profile": {}},
     "U5": {"real_name": "Noa", "profile": {"email": "noa@inclusion.gouv.fr", "display_name": "Noa"}},
     "U6": {"real_name": "Admin", "profile": {"email": "admin@inclusion.gouv.fr", "display_name": "Admin"}},
     "U7": {"real_name": "Voisine", "team_id": "T0OTHER", "profile": {"email": "voisine@inclusion.gouv.fr"}},
+    "U8": {"real_name": "Partie", "deleted": True, "profile": {"email": "partie@inclusion.gouv.fr"}},
+    "U10": {"real_name": "Partenaire", "profile": {"email": "x@partenaire.example", "display_name": "Partenaire"}},
     BOT: {"real_name": "Autometa", "is_bot": True, "profile": {}},
 }
 
@@ -47,6 +52,7 @@ def slack(mocker, replies=(), info=None):
     web.users_info.side_effect = users_info
     web.conversations_replies.return_value = {"messages": list(replies)}
     web.conversations_info.return_value = {"channel": info or {"is_channel": True, "is_private": False}}
+    web.conversations_members.return_value = {"members": []}
     web.chat_postMessage.side_effect = lambda **given: {
         "channel": given["channel"],
         "ts": f"17000009{next(posted):02d}.0",
@@ -57,27 +63,35 @@ def slack(mocker, replies=(), info=None):
 class Store:
     """Le magasin en mémoire : une conversation par fil, ses messages, sa file, son tour, comme le vrai."""
 
-    def __init__(self, owners=()):
-        self.convs, self.messages, self.owners, self.ids = {}, {}, set(owners), iter(range(1, 1000))
-        self.spellings = {}
-
-    def owns_conversations(self, user_id):
-        return user_id in self.owners
+    def __init__(self):
+        self.convs, self.messages, self.ids = {}, {}, iter(range(1, 1000))
+        self.opening, self.turns, self.turn_ids = {}, [], count(1)
 
     def slack_conversation(self, channel, thread_ts):
         found = [c.id for c in self.convs.values() if (c.slack_channel, c.slack_thread_ts) == (channel, thread_ts)]
         return found[0] if found else None
 
-    def slack_thread_conversation(self, channel, thread_ts, user_id):
+    def slack_thread_conversation(self, channel, thread_ts, user_id, private=False):
         existing = self.slack_conversation(channel, thread_ts)
         if existing:
             return existing, False
         conv_id = f"conv{len(self.convs) + 1:04d}"
         self.convs[conv_id] = Conversation(
-            id=conv_id, user_id=user_id, origin="slack", slack_channel=channel, slack_thread_ts=thread_ts
+            id=conv_id,
+            user_id=user_id,
+            origin="slack",
+            slack_channel=channel,
+            slack_thread_ts=thread_ts,
+            access=access.RESTRICTED if private else access.OPEN,
         )
         self.messages[conv_id] = []
         return conv_id, True
+
+    def invite_at_creation(self, conv_id, emails, added_by):
+        conv = self.convs[conv_id]
+        self.update_conversation(
+            conv_id, members=[*conv.members, *(e for e in emails if not access.is_member(conv, e))]
+        )
 
     def get_conversation(self, conv_id, include_messages=True):
         return self.convs.get(conv_id)
@@ -98,33 +112,60 @@ class Store:
 
     def shut_out(self, conv_id, author):
         conv = self.convs[conv_id]
-        return bool(conv.slack_locked and author and author.lower() != (conv.user_id or "").lower())
+        return not access.can_write(conv, author or conv.user_id)
 
-    def owner_spelling(self, email):
-        return self.spellings.get(email.lower(), email)
+    def take_back(self, conv_id, author, from_slack):
+        conv = self.convs[conv_id]
+        owner = access.is_owner(conv, author or conv.user_id)
+        if conv.origin == "slack" and not from_slack and not conv.slack_locked and owner:
+            self.update_conversation(conv_id, slack_locked=True, access=access.SHARED)
 
-    def start_turn(self, conv_id, content, author=None):
+    def start_turn(self, conv_id, content, author=None, from_slack=False):
         conv = self.convs[conv_id]
         if conv.needs_response or self.shut_out(conv_id, author):
             return None
-        locked = conv.slack_locked or (conv.origin == "slack" and author is None)
-        self.update_conversation(conv_id, needs_response=True, turn_user=author, slack_locked=locked)
-        return self.add_message(conv_id, "user", content)
+        self.take_back(conv_id, author, from_slack)
+        self.update_conversation(conv_id, needs_response=True, turn_user=author)
+        question = Message(id=self.add_message(conv_id, "user", content), conversation_id=conv_id, content=content)
+        self.opening[conv_id] = (question.id, author or conv.user_id)
+        return question
 
-    def queue_message(self, conv_id, content, **slack):
+    def submit_turn(self, conv_id, question_id, prompt, trace_headers=None):
+        question, user = self.opening.get(conv_id, (None, None))
+        if question != question_id:
+            return False
+        del self.opening[conv_id]
+        self.turns.append(Turn(next(self.turn_ids), conv_id, question_id, prompt, user))
+        return True
+
+    def depart(self, conv_id, group):
+        """Le tour, prêt à jouer, des messages en attente qui partent."""
+        sent, asked, from_slack = self.leave(conv_id, group)
+        user = group[0].get("author") or self.convs[conv_id].user_id
+        self.turns.append(Turn(next(self.turn_ids), conv_id, sent[-1], asked, user, from_slack))
+        return self.turns[-1]
+
+    def queue_message(self, conv_id, content, author=None, **slack):
         conv = self.convs[conv_id]
-        waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
-        if not (conv.needs_response or (slack and waiting)) or self.shut_out(conv_id, slack.get("author")):
+        if not conv.needs_response or self.shut_out(conv_id, author):
             return None
-        entry = {"id": f"e{next(self.ids)}", "content": content, "status": "waiting", **slack}
-        locked = conv.slack_locked or (conv.origin == "slack" and not slack)
-        self.update_conversation(conv_id, pending_messages=[*conv.pending_messages, entry], slack_locked=locked)
+        self.take_back(conv_id, author, bool(slack))
+        mention = {"author": author, **slack} if author else slack
+        entry = {"id": f"e{next(self.ids)}", "content": content, "status": "waiting", **mention}
+        self.update_conversation(conv_id, pending_messages=[*conv.pending_messages, entry])
         return [e for e in self.convs[conv_id].pending_messages if not e.get("slack")]
 
-    def first_group(self, conv_id):
+    def head_run(self, conv_id):
         pending = self.convs[conv_id].pending_messages
         waiting = [e for e in pending if e["status"] == "waiting" and not self.shut_out(conv_id, e.get("author"))]
-        return [e for e in waiting if self.author_of(conv_id, e) == self.author_of(conv_id, waiting[0])]
+        return list(takewhile(lambda e: self.author_of(conv_id, e) == self.author_of(conv_id, waiting[0]), waiting))
+
+    def next_turn(self, conv_id):
+        group = self.head_run(conv_id)
+        if not group or self.convs[conv_id].needs_response:
+            return None
+        self.update_conversation(conv_id, needs_response=True, turn_user=group[0].get("author"))
+        return self.depart(conv_id, group)
 
     def leave(self, conv_id, group):
         kept = [e for e in self.convs[conv_id].pending_messages if e not in group]
@@ -136,37 +177,33 @@ class Store:
         self.add_message(conv_id, "slack_context", slack_context.merged(threads))
         return sent, slack_context.prompt(slack_context.merged(threads), group[-1]["content"]), True
 
-    def end_turn(self, conv_id, flush):
+    def close_turn(self, conv_id, outcome, turn_id=None, note=None, question_id=None):
         conv = self.convs[conv_id]
-        group = self.first_group(conv_id)
-        if flush and group and self.author_of(conv_id, group[0]) == self.author_of(conv_id):
-            return self.leave(conv_id, group)[0]
-        if not (flush and group):
+        if not conv.needs_response or (question_id is not None and question_id != self.last_user_message_id(conv_id)):
+            return None
+        self.opening.pop(conv_id, None)
+        group = self.head_run(conv_id) if outcome == CLEAN else []
+        if group:
+            self.update_conversation(conv_id, turn_user=group[0].get("author"))
+            return Closed(None, self.depart(conv_id, group))
+        if not group:
             returned = [{**e, "status": "returned"} for e in conv.pending_messages]
             self.update_conversation(conv_id, pending_messages=returned)
         self.update_conversation(conv_id, needs_response=False)
-        return []
-
-    def next_turn(self, conv_id):
-        group = self.first_group(conv_id) if conv_id in self.convs else []
-        if not group or self.convs[conv_id].needs_response:
-            return None
-        self.update_conversation(conv_id, needs_response=True, turn_user=group[0].get("author"))
-        sent, asked, from_slack = self.leave(conv_id, group)
-        return sent[-1], asked, group[0].get("author") or self.convs[conv_id].user_id, from_slack
+        if note:
+            self.add_message(conv_id, "assistant", note)
+        return Closed(None)
 
     def turned_away(self, conv_id):
         conv = self.convs[conv_id]
-        if not conv.slack_locked:
-            return []
-        others = [e for e in conv.pending_messages if e.get("slack") and e.get("author") != conv.user_id]
+        others = [e for e in conv.pending_messages if e.get("slack") and self.shut_out(conv_id, e.get("author"))]
         self.update_conversation(conv_id, pending_messages=[e for e in conv.pending_messages if e not in others])
         return others
 
     def pending_messages(self, conv_id):
         return self.convs[conv_id].pending_messages
 
-    def take_queued(self, conv_id, entry_id, slack=False):
+    def take_queued(self, conv_id, entry_id, reader=None):
         kept = [e for e in self.convs[conv_id].pending_messages if e["id"] != entry_id]
         self.update_conversation(conv_id, pending_messages=kept)
 
@@ -177,7 +214,7 @@ class Store:
 
     def clear_slack_message(self, conv_id, message_ts):
         if conv_id in self.convs and self.convs[conv_id].slack_message_ts == message_ts:
-            self.update_conversation(conv_id, slack_message_ts=None)
+            self.update_conversation(conv_id, slack_message_ts=None, slack_question_id=None)
             return True
         return False
 
@@ -251,13 +288,14 @@ def instance(mocker, monkeypatch):
     monkeypatch.setattr(slack_people, "people", {})
     monkeypatch.setattr(slack_people, "home", {"team": "T0HOME"})
     monkeypatch.setattr(slack_ask, "following", {})
-    mocker.patch.object(slack_ask.time, "sleep")
-    mocker.patch.object(slack_ask.asyncio, "sleep", mocker.AsyncMock(return_value=None))
+    # Why: remplacée sur le module asyncio lui-même, l'attente le serait pour tous les fils du processus de tests.
+    module_copy(mocker, slack_ask, "time", sleep=mocker.MagicMock())
+    module_copy(mocker, slack_ask, "asyncio", sleep=mocker.AsyncMock(return_value=None))
     mocker.patch.object(slack_ask, "generate_conversation_title")
     mocker.patch.object(slack_ask, "generate_conversation_tags")
     store = mocker.patch.object(slack_ask, "store", Store())
     runner = mocker.patch.object(slack_ask, "runner")
-    runner.submit, runner.notify = mocker.AsyncMock(), mocker.AsyncMock()
+    runner.notify = mocker.AsyncMock()
     runner.subscribe, runner.is_done = mocker.AsyncMock(return_value=Signals()), mocker.AsyncMock(return_value=False)
     redis = Redis()
     mocker.patch.object(slack_ask, "get_redis", mocker.AsyncMock(return_value=redis))

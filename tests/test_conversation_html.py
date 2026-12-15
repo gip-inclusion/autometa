@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from lib import permalinks
 from web import conversation_html
 from web.conversation_html import Live, answer_block, file_blocks, file_size, output, progress, thread, user_html
+from web.stores.conversations import FROM_CHANNEL
 
 CONV = "abcd2345"
 TEMPLATES = Environment(
@@ -414,10 +416,37 @@ def test_an_answer_no_longer_growing_is_whole(messages, question):
             [(1, U, "Q"), (2, "system", '{"subtype": "api_retry", "error": "surcharge"}')],
             "Appel API · tentative ?/? · surcharge",
         ),
+        (
+            [
+                (1, U, "Q"),
+                (2, CALL, '{"tool": "Bash"}'),
+                (3, "system", '{"subtype": "status", "status": "compacting"}'),
+            ],
+            "Votre conversation est longue : Autometa fait le point pour mieux vous répondre, "
+            "cela prend un peu plus de temps.",
+        ),
+        (
+            [
+                (1, U, "Q"),
+                (2, "system", '{"subtype": "status", "status": "compacting"}'),
+                (3, "system", '{"subtype": "status", "status": null}'),
+            ],
+            "Appel modèle · génération de la réponse",
+        ),
         ([(1, A, "Avant"), (2, U, "Question"), (3, "system", '{"subtype": "init"}')], ""),
         ([(1, U, "Q"), (2, CALL, '{"tool": "Bash"}'), (3, CALL, "[" * 100_000 + "]" * 100_000)], "Outil · Bash"),
     ],
-    ids=["rien-encore", "réponse", "outil", "nouvel-essai", "essai-sans-détail", "tour-d-avant-ignoré", "trop-profond"],
+    ids=[
+        "rien-encore",
+        "réponse",
+        "outil",
+        "nouvel-essai",
+        "essai-sans-détail",
+        "résumé-en-cours",
+        "résumé-fini",
+        "tour-d-avant-ignoré",
+        "trop-profond",
+    ],
 )
 def test_progress_says_what_the_agent_is_doing_from_its_last_telling_message(messages, expected):
     assert progress(messages) == expected
@@ -433,6 +462,7 @@ def live(mocker, messages: list, after: int) -> Live:
         "get_thread_messages",
         side_effect=lambda conv, since: [message for message in messages if message[0] >= since],
     )
+    mocker.patch.object(conversation_html.store, "get_thread_details", return_value={})
     return Live(CONV, after)
 
 
@@ -555,6 +585,7 @@ def test_the_output_holds_the_finished_turns_and_the_message_the_stream_resumes_
     mocker, messages, running, expected
 ):
     read = mocker.patch.object(conversation_html.store, "get_thread_messages", return_value=messages)
+    mocker.patch.object(conversation_html.store, "get_thread_details", return_value={})
 
     found = output(CONV, running)
 
@@ -639,7 +670,10 @@ def test_a_question_block_carries_its_text_as_sent_for_the_page_to_ask_it_again(
 
     assert [b.get("question") for b in found] == [asked, None]
     assert html.count("data-question=") == 1
-    assert 'data-question="[Uploaded file: a.txt]\n- Size: 2 bytes\n\n---\n\n**Encore** &#34;ça&#34; ?\nligne">' in html
+    assert (
+        'data-question="[Uploaded file: a.txt]\n- Size: 2 bytes\n\n---\n\n**Encore** &#34;ça&#34; ?\nligne" data-author="Vous">'
+        in html
+    )
 
 
 def test_the_thread_is_grouped_for_excerpts_exactly_as_for_the_page():
@@ -659,8 +693,8 @@ def test_the_thread_is_grouped_for_excerpts_exactly_as_for_the_page():
 
     page = [b["ids"] for b in blocks(CONV, messages) if b["kind"] == "assistant"]
     assert [[i for i, _ in parts] for kind, parts in grouped if kind == "assistant"] == page == [[2, 4], [7], [9]]
-    assert joining is True
-    assert conversation_html.grouping(messages[:6])[1] is False
+    assert joining == 4
+    assert conversation_html.grouping(messages[:6])[1] is None
 
 
 def test_the_finished_turns_leave_out_the_one_still_running(mocker):
@@ -677,3 +711,125 @@ def test_the_elements_of_an_answer_are_those_of_each_message_at_its_line_once_jo
     assert [(holder, line, a.title) for holder, line, a in found] == [(2, 0, "A"), (3, 3, "B")]
     assert conversation_html.answer_anchors([(2, "## A\rB\n")]) == []
     assert conversation_html.answer_anchors([(2, "début "), (3, "## pas un titre\n")]) == []
+
+
+def utc(day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
+
+
+WRITTEN = {
+    1: (utc(11, 8, 5), "alice@example.com", "Alice Martin"),
+    2: (utc(11, 8, 6), None, None),
+    3: (utc(11, 22, 59), "bob@example.com", None),
+    4: (utc(11, 23, 1), None, None),
+    5: (utc(12, 7), None, None),
+    6: (utc(12, 7, 1), "moi@example.com", "Moi Même"),
+}
+DATED = [(1, U, "Q1"), (2, A, "R1"), (3, U, "Q2"), (4, A, "R2"), (5, U, "Q3"), (6, U, "Q4")]
+
+
+def test_a_block_says_when_it_was_written_whether_it_opens_a_day_and_a_question_who_asked_it():
+    found = blocks(CONV, DATED, details=WRITTEN, reader="Moi@Example.com")
+
+    assert [(b.get("who"), b["time"], b.get("day")) for b in found] == [
+        ("Alice Martin", "09:05", "vendredi 11 décembre 2026"),
+        (None, "09:06", None),
+        ("bob", "23:59", None),
+        (None, "00:01", "samedi 12 décembre 2026"),
+        ("Auteur inconnu", "08:00", None),
+        ("Vous", "08:01", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("since", "known", "day"),
+    [(3, WRITTEN, None), (4, WRITTEN, "samedi 12 décembre 2026"), (5, {5: WRITTEN[5]}, "samedi 12 décembre 2026")],
+    ids=["même-jour-que-le-tour-d-avant", "jour-nouveau", "premier-message-connu"],
+)
+def test_a_thread_read_from_a_turn_opens_a_day_only_if_the_message_before_was_of_another(since, known, day):
+    found = blocks(CONV, [m for m in DATED if m[0] >= since], details=known)
+
+    assert found[0].get("day") == day
+
+
+def test_a_question_without_a_known_time_is_the_reader_s_as_the_page_drew_it_before():
+    assert [(b.get("who"), b.get("time"), b.get("day")) for b in blocks(CONV, DATED[:2])] == [
+        ("Vous", None, None),
+        (None, None, None),
+    ]
+
+
+def test_the_page_carries_the_author_and_time_on_each_block_and_a_line_before_the_first_of_a_day():
+    names = WRITTEN | {1: (utc(11, 8, 5), "eve@example.com", 'Eve "<b>" Martin')}
+
+    html = TEMPLATES.get_template("_conversation_blocks.html").render(blocks=blocks(CONV, DATED[:4], details=names))
+
+    assert html.count('<div class="event-day"') == 2
+    assert '<div class="event-day" data-msg-id="day-1"><span>vendredi 11 décembre 2026</span></div>' in html
+    assert 'data-author="Eve &#34;&lt;b&gt;&#34; Martin" data-time="09:05">' in html
+    assert '<div class="event-block event-assistant event-final-answer" data-msg-id="2" data-time="09:06">' in html
+
+
+def test_a_stream_reads_times_and_authors_again_only_when_a_message_comes_without_them(mocker):
+    messages = [(1, U, "Question")]
+    stream = live(mocker, messages, 0)
+    stream.reader = "moi@example.com"
+    read = mocker.patch.object(conversation_html.store, "get_thread_details", return_value={1: WRITTEN[1]})
+
+    first = stream.look(True)
+    stream.look(True)
+    assert (first["blocks"][0]["who"], read.call_count) == ("Alice Martin", 1)
+
+    read.return_value = WRITTEN
+    messages += [(2, A, "Réponse"), (3, CALL, "{}")]
+    assert stream.look(True)["blocks"][0]["time"] == "09:06"
+    assert read.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "kind, known, said",
+    [
+        ("member_joined", ("noa.b@example.org", "Noa Bernard"), "Noa Bernard a rejoint la conversation."),
+        ("member_left", ("noa.b@example.org", "Noa Bernard"), "Noa Bernard ne fait plus partie de la conversation."),
+        ("member_joined", ("noa.b@example.org", None), "noa.b a rejoint la conversation."),
+        pytest.param("member_left", None, "noa.b ne fait plus partie de la conversation.", id="read without details"),
+    ],
+)
+def test_a_member_s_line_names_them_or_else_the_start_of_their_address_after_the_answer_it_does_not_cut(
+    kind, known, said
+):
+    messages = [(1, U, "Question"), (2, A, "Début,"), (3, kind, "noa.b@example.org"), (4, A, " et fin.")]
+    details = {3: (datetime(2026, 5, 4, 9, 0, tzinfo=timezone.utc), *known)} if known else {}
+
+    found = blocks(CONV, messages, details=details)
+
+    assert shape(found) == [(U, [1], False, False), (A, [2, 4], False, True), (kind, [3], False, False)]
+    assert "<p>Début, et fin.</p>" in found[1]["html"]
+    assert found[2]["html"] == f"<span>{said}</span>"
+
+
+@pytest.mark.parametrize(
+    "kind, said",
+    [
+        ("member_joined", "Les membres du canal Slack ont rejoint la conversation."),
+        ("member_left", "slack-channel ne fait plus partie de la conversation."),
+        (U, "slack-channel"),
+        (A, "slack-channel"),
+    ],
+)
+def test_only_the_line_of_the_members_of_a_slack_channel_reads_its_marker_as_that_line(kind, said):
+    [found] = blocks(CONV, [(1, kind, FROM_CHANNEL)])
+
+    assert found["kind"] == kind
+    assert said in found["html"]
+    assert ("Les membres du canal" in found["html"]) is (kind == "member_joined")
+
+
+def test_an_answer_still_growing_after_a_member_s_line_stays_partial():
+    messages = [(1, U, "Question"), (2, A, "Début,"), (3, "member_joined", "noa.b@example.org")]
+
+    first = blocks(CONV, messages, question=1)
+    later = blocks(CONV, [*messages, (4, A, " et fin.")], question=1)
+
+    assert [(b["ids"], b["partial"]) for b in first] == [([1], False), ([2], True), ([3], False)]
+    assert [(b["ids"], b["partial"]) for b in later] == [([1], False), ([2, 4], True), ([3], False)]

@@ -3,7 +3,6 @@
 import json
 import logging
 import re
-import unicodedata
 
 import httpx
 import markdown as md
@@ -12,8 +11,9 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from markupsafe import Markup
 
-from lib import notion
-from web.config import ADMIN_USERS
+from lib import ascii_text, notion
+from web import access
+from web.can import Refused, can
 from web.database import get_db, store
 from web.deps import get_current_user, templates
 from web.models import Report
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 html_router = APIRouter()
 
 
-@html_router.get("/rapports")
+@html_router.get("/rapports", dependencies=[can("read", "report")])
 def rapports_list(report_id: int | None = Query(default=None, alias="id")):
     """Legacy rapports list — redirects to /rechercher."""
     if report_id is not None:
@@ -35,7 +35,7 @@ def rapports_list(report_id: int | None = Query(default=None, alias="id")):
     return RedirectResponse("/rechercher?show=reports", status_code=301)
 
 
-@html_router.get("/rapports/{report_id}.txt")
+@html_router.get("/rapports/{report_id}.txt", dependencies=[can("read", "report")])
 def rapport_txt(report_id: int):
     """Ancienne « version exportable » — les liens déjà partagés doivent continuer de mener au rapport."""
     # Why: `int()` est redondant — FastAPI a déjà converti le paramètre — mais l'analyse statique ne
@@ -45,12 +45,11 @@ def rapport_txt(report_id: int):
 
 def download_filename(report: Report) -> str:
     """Nom du fichier téléchargé, tiré du titre et replié sur le numéro quand le titre ne donne rien."""
-    ascii_title = unicodedata.normalize("NFKD", report.title or "").encode("ascii", "ignore").decode()
-    slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
+    slug = ascii_text.slug(report.title or "")
     return f"{slug}.md" if slug else f"rapport-{report.id}.md"
 
 
-@html_router.get("/rapports/{report_id}.md")
+@html_router.get("/rapports/{report_id}.md", dependencies=[can("read", "report")])
 def rapport_markdown(report_id: int, user_email: str = Depends(get_current_user)):
     report = store.get_report(report_id)
     if not report:
@@ -62,7 +61,7 @@ def rapport_markdown(report_id: int, user_email: str = Depends(get_current_user)
     )
 
 
-@html_router.get("/rapports/{report_id}")
+@html_router.get("/rapports/{report_id}", dependencies=[can("read", "report")])
 def rapport_detail(report_id: int, request: Request, user_email: str = Depends(get_current_user)):
     data = get_sidebar_data(user_email, request)
 
@@ -117,11 +116,8 @@ def render_report_content(raw_content: str) -> tuple[dict, Markup]:
 # --- Apps pin/unpin ---
 
 
-@html_router.post("/api/apps/{slug}/pin")
+@html_router.post("/api/apps/{slug}/pin", dependencies=[can("pin", "home")])
 async def pin_app(slug: str, request: Request, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     apps = {a["slug"]: a for a in store.list_dashboards()}
     app = apps.get(slug)
     if not app:
@@ -134,11 +130,8 @@ async def pin_app(slug: str, request: Request, user_email: str = Depends(get_cur
     return {"ok": True, "label": label}
 
 
-@html_router.delete("/api/apps/{slug}/pin")
+@html_router.delete("/api/apps/{slug}/pin", dependencies=[can("pin", "home")])
 def unpin_app(slug: str, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     store.unpin_item("app", slug)
     return {"ok": True}
 
@@ -148,7 +141,7 @@ def unpin_app(slug: str, user_email: str = Depends(get_current_user)):
 api_router = APIRouter(prefix="/api/reports")
 
 
-@api_router.get("/tags")
+@api_router.get("/tags", dependencies=[can("read", "report")])
 def list_tags(type: str | None = Query(default=None, alias="type")):
     if type:
         tags = store.get_all_tags(tag_type=type)
@@ -158,7 +151,7 @@ def list_tags(type: str | None = Query(default=None, alias="type")):
     return {"tags": [{"name": t.name, "type": t.type, "label": t.label} for t in tags]}
 
 
-@api_router.get("")
+@api_router.get("", dependencies=[can("read", "report")])
 def list_reports(
     website: str | None = Query(default=None),
     category: str | None = Query(default=None),
@@ -185,7 +178,7 @@ def list_reports(
     }
 
 
-@api_router.get("/{report_id}")
+@api_router.get("/{report_id}", dependencies=[can("read", "report")])
 def get_report(report_id: int):
     report = store.get_report(report_id)
     if not report:
@@ -210,25 +203,33 @@ def get_report(report_id: int):
     }
 
 
-@api_router.delete("/{report_id}")
+@api_router.delete("/{report_id}", dependencies=[can("delete", "report")])
 def delete_report(report_id: int):
     if store.delete_report(report_id):
         return Response(status_code=200)
     return JSONResponse({"error": "Report not found"}, status_code=404)
 
 
-@api_router.post("/{report_id}/archive")
+@api_router.post("/{report_id}/archive", dependencies=[can("write", "report")])
 def archive_report(report_id: int):
     if store.archive_report(report_id):
         return Response(status_code=200)
     return JSONResponse({"error": "Report not found"}, status_code=404)
 
 
-@api_router.post("")
+@api_router.post("", dependencies=[can("create", "report")])
 async def create_report(request: Request, user_email: str = Depends(get_current_user)):
     data = await request.json()
     if not data or "title" not in data or "content" not in data:
         return JSONResponse({"error": "Missing title or content"}, status_code=400)
+    # Why: un rapport rattaché à une conversation y ajoute un message : c'est une écriture dans cette conversation.
+    source = data.get("source_conversation_id")
+    if source:
+        conv = store.get_conversation(source, include_messages=False)
+        if not conv:
+            return JSONResponse({"error": "Conversation not found"}, status_code=404)
+        if not access.can_write(conv, user_email):
+            raise Refused
 
     report = store.create_report(
         title=data["title"],
@@ -265,7 +266,7 @@ async def create_report(request: Request, user_email: str = Depends(get_current_
     )
 
 
-@api_router.post("/{report_id}/publish-notion")
+@api_router.post("/{report_id}/publish-notion", dependencies=[can("write", "report")])
 def publish_to_notion(report_id: int):
     if not notion.is_configured():
         return JSONResponse({"error": "Notion not configured"}, status_code=503)
@@ -302,11 +303,8 @@ def publish_to_notion(report_id: int):
     return {"url": url}
 
 
-@api_router.post("/{report_id}/pin")
+@api_router.post("/{report_id}/pin", dependencies=[can("pin", "home")])
 async def pin_report(report_id: int, request: Request, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     report = store.get_report(report_id)
     if not report:
         return JSONResponse({"error": "Report not found"}, status_code=404)
@@ -318,22 +316,19 @@ async def pin_report(report_id: int, request: Request, user_email: str = Depends
     return {"ok": True, "label": label}
 
 
-@api_router.delete("/{report_id}/pin")
+@api_router.delete("/{report_id}/pin", dependencies=[can("pin", "home")])
 def unpin_report(report_id: int, user_email: str = Depends(get_current_user)):
-    if user_email not in ADMIN_USERS:
-        return JSONResponse({"error": "Permission denied"}, status_code=403)
-
     store.unpin_item("report", str(report_id))
     return {"ok": True}
 
 
-@api_router.get("/{report_id}/tags")
+@api_router.get("/{report_id}/tags", dependencies=[can("read", "report")])
 def get_report_tags(report_id: int):
     tags = store.get_report_tags(report_id)
     return {"tags": [{"name": t.name, "type": t.type, "label": t.label} for t in tags]}
 
 
-@api_router.put("/{report_id}/tags")
+@api_router.put("/{report_id}/tags", dependencies=[can("write", "report")])
 async def set_report_tags(report_id: int, request: Request):
     data = await request.json()
     if not data or "tags" not in data:

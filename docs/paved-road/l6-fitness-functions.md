@@ -34,7 +34,8 @@ qu'un appel littéral sans timeout ; un `httpx.Client()` construit sans timeout 
 
 **Scripts des tableaux de bord** — `lib/script_hosts.py`. Voir ci-dessous.
 
-**Protection des routes** — `scripts/check_route_auth.py`, baseline gelée dans `gates.toml`. Posée
+**Protection des routes** — la table d'accès (`web/access.py`) et l'inventaire des routes de
+`tests/test_login.py`, qui ont remplacé `scripts/check_route_auth.py` et sa baseline gelée. Posée
 dès le milestone 0 : le ratchet suppose qu'un premier incident soit rattrapable, or une exposition de
 données de demandeurs d'emploi ne l'est pas.
 

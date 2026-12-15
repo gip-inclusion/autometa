@@ -6,6 +6,7 @@ import pytest
 
 from tests.slack_ask_fakes import CHANNEL, OWNER, instance, refused, reply, slack
 from web import slack_ask
+from web.stores.turns import FAILED
 
 THREAD = "1700000000.000100"
 CHOSEN = {"user": "U2", "ts": "1700000200.000100", "text": "Le message choisi", "cut": False}
@@ -85,7 +86,7 @@ def test_a_mention_after_a_shortcut_request_takes_the_thread_from_that_request_o
     web = slack(mocker, [reply("U2", CHOSEN["text"], CHOSEN["ts"])])
     mocker.patch.object(slack_ask.time, "time", return_value=1700000300.0)
     conv_id, _, _ = slack_ask.begin(web, event())
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     later = [reply("U2", CHOSEN["text"], CHOSEN["ts"]), reply("U2", "depuis le raccourci", "1700000350.000100")]
     web.conversations_replies.return_value = {"messages": later}
 
@@ -129,7 +130,7 @@ def test_where_the_bot_is_not_the_request_is_answered_to_the_asker_alone_and_say
 def test_a_thread_that_already_has_its_conversation_keeps_it_when_the_bot_can_no_longer_write_there(mocker, world):
     web = slack(mocker)
     conv_id, _, _ = slack_ask.begin(web, event())
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     web.chat_postMessage.side_effect = [refused(mocker, "not_in_channel"), {"channel": "D0ASKER", "ts": "1.0"}]
 
     with pytest.raises(slack_ask.SlackApiError):
@@ -157,10 +158,10 @@ def test_someone_not_admitted_is_refused_in_direct_where_the_bot_cannot_whisper(
     web = slack(mocker)
     web.chat_postEphemeral.side_effect = refused(mocker, "no_permission")
 
-    assert slack_ask.begin(web, event(user="U2")) is None
+    assert slack_ask.begin(web, event(user="U3")) is None
 
     direct = web.chat_postMessage.call_args.kwargs
-    assert direct["channel"] == "U2" and "ouvrez Autometa une première fois" in direct["text"]
+    assert direct["channel"] == "U3" and "adresse est en inclusion.gouv.fr" in direct["text"]
 
 
 def test_every_validation_of_the_window_is_a_request_even_about_the_same_message(mocker, world):
@@ -171,7 +172,7 @@ def test_every_validation_of_the_window_is_a_request_even_about_the_same_message
     asyncio.run(slack_ask.asked(web, event(text="Et encore ?")))
 
     conv_id = next(iter(world.store.convs))
-    assert world.runner.submit.await_count == 1
+    assert len(world.store.turns) == 1
     assert [e["content"] for e in world.store.pending_messages(conv_id)] == ["Et encore ?"]
 
 
@@ -203,7 +204,7 @@ def test_the_bot_message_says_who_asked_what_by_the_shortcut_while_it_works_and_
     first = web.chat_postMessage.call_args.kwargs["blocks"][0]
     assert first["type"] == "context" and first["elements"][0]["text"].endswith(" a demandé : Qu'en penser ?")
     world.store.add_message(conv_id, "assistant", "Du bien.")
-    world.store.end_turn(conv_id, False)
+    world.store.close_turn(conv_id, FAILED)
     _, blocks = slack_ask.answer(conv_id, world.store.last_user_message_id(conv_id))
     assert [block["type"] for block in blocks] == ["context", "rich_text", "context"]
     assert blocks[0] == first

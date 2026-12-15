@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from tests.identity import signed_in
+
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
@@ -603,7 +605,7 @@ def test_a_turn_ending_just_before_the_stream_subscribes_closes_it_at_once(app, 
     assert time.monotonic() - started < 2
 
 
-def _end_turn(conv_id, flush, delay=0.3):
+def _end_turn(conv_id, outcome, delay=0.3):
     """Le runner qui clôt un tour : la file part dans un tour de plus, ou revient à la page."""
 
     def _run():
@@ -614,11 +616,12 @@ def _end_turn(conv_id, flush, delay=0.3):
         from web.database import store
 
         r = sync_redis.from_url(config.REDIS_URL, decode_responses=True)
-        if store.end_turn(conv_id, flush=flush):
+        closed = store.close_turn(conv_id, outcome)
+        if closed.next:
             r.publish(f"autometa:conv:{conv_id}", "queue")
             time.sleep(0.2)
             store.add_message(conv_id, "assistant", "Réponse groupée")
-            store.end_turn(conv_id, flush=False)
+            store.close_turn(conv_id, "clean")
         question_id = store.last_user_message_id(conv_id)
         r.set(f"autometa:done:{conv_id}", str(question_id), ex=600)
         r.publish(f"autometa:conv:{conv_id}", f"done:{question_id}")
@@ -629,17 +632,17 @@ def _end_turn(conv_id, flush, delay=0.3):
     return t
 
 
-def _queued_stream(client, conv_id, *queued, flush, email="test@example.com"):
+def _queued_stream(client, conv_id, *queued, outcome, email="test@example.com"):
     """Le flux d'un tour pendant lequel des messages attendaient, résumé en (événement, contenu)."""
     from web.database import store
 
     for text in queued:
         store.queue_message(conv_id, text)
-    thread = _end_turn(conv_id, flush=flush)
-    response = client.get(f"/api/conversations/{conv_id}/stream", headers={"X-Forwarded-Email": email})
+    thread = _end_turn(conv_id, outcome)
+    response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
     thread.join()
     summary = {
-        "queue": lambda data: [e["content"] for e in data["queue"]],
+        "queue": lambda data: [*(e["content"] for e in data["queue"]), *data["others"]],
         "returned": lambda data: [e["content"] for e in data["returned"]],
         "done": lambda data: None,
         "blocks": lambda data: _texts(data["blocks"]),
@@ -652,7 +655,7 @@ def _queued_stream(client, conv_id, *queued, flush, email="test@example.com"):
 
 
 def test_a_sent_queue_arrives_as_questions_in_the_same_stream(app, client, conversation):
-    events = _queued_stream(client, conversation.id, "q1", "q2", flush=True)
+    events = _queued_stream(client, conversation.id, "q1", "q2", outcome="clean")
 
     assert events == [
         ("blocks", ["Hello agent"]),
@@ -665,7 +668,7 @@ def test_a_sent_queue_arrives_as_questions_in_the_same_stream(app, client, conve
 
 
 def test_a_returned_queue_arrives_before_the_end_of_the_turn(app, client, conversation):
-    events = _queued_stream(client, conversation.id, "q1", flush=False)
+    events = _queued_stream(client, conversation.id, "q1", outcome="failed")
 
     assert events == [
         ("blocks", ["Hello agent"]),
@@ -676,10 +679,61 @@ def test_a_returned_queue_arrives_before_the_end_of_the_turn(app, client, conver
     ]
 
 
-def test_a_reader_never_sees_the_queue(app, client, conversation):
-    events = _queued_stream(client, conversation.id, "q1", flush=False, email="reader@example.com")
+def test_a_reader_learns_that_someone_has_messages_waiting_never_their_text(app, client, conversation):
+    events = _queued_stream(client, conversation.id, "q1", "q2", outcome="failed", email="reader@example.com")
+
+    assert events == [
+        ("blocks", ["Hello agent"]),
+        ("queue", [{"name": "test", "count": 2}]),
+        ("queue", []),
+        ("done", None),
+    ]
+
+
+def test_a_reader_with_nobody_waiting_gets_no_queue(app, client, conversation):
+    events = _queued_stream(client, conversation.id, outcome="failed", email="reader@example.com")
 
     assert events == [("blocks", ["Hello agent"]), ("done", None)]
+
+
+def test_someone_who_can_no_longer_write_is_shown_the_message_handed_back_and_keeps_it(app, client, conversation):
+    from web import sharing
+    from web.database import store
+
+    store.update_conversation(conversation.id, access="open")
+    store.queue_message(conversation.id, "de quelqu'un d'autre", "writer@example.com")
+    store.update_conversation(conversation.id, access="shared")
+    sharing.remove_member(conversation.id, "test@example.com", "writer@example.com")
+
+    events = _queued_stream(client, conversation.id, outcome="clean", email="writer@example.com")
+
+    assert events == [
+        (
+            "blocks",
+            ["Hello agent", "writer a rejoint la conversation.", "writer ne fait plus partie de la conversation."],
+        ),
+        ("queue", ["de quelqu'un d'autre"]),
+        ("queue", ["de quelqu'un d'autre"]),
+        ("done", None),
+    ]
+    assert [e["status"] for e in store.pending_messages(conversation.id)] == ["returned"]
+
+
+def test_someone_else_who_writes_sees_their_own_waiting_message_and_never_the_owner_s(app, client, conversation):
+    from web.database import store
+
+    store.update_conversation(conversation.id, access="open")
+    store.queue_message(conversation.id, "de quelqu'un d'autre", "writer@example.com")
+
+    events = _queued_stream(client, conversation.id, "q1", outcome="failed", email="writer@example.com")
+
+    assert events == [
+        ("blocks", ["Hello agent", "writer a rejoint la conversation."]),
+        ("queue", ["de quelqu'un d'autre", {"name": "test", "count": 1}]),
+        ("queue", []),
+        ("returned", ["de quelqu'un d'autre"]),
+        ("done", None),
+    ]
 
 
 def test_a_waiting_message_comes_with_the_html_of_its_bubble(app, client, conversation, monkeypatch):

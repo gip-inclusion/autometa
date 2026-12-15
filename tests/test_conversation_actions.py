@@ -277,6 +277,7 @@ RESULT = json.dumps({"output": SIGNAL + "  sortie  ", "api_calls": [{"sql": "\\n
     [
         (CALL, "texte", None, LONG),
         (CALL, "n", None, '{"a":1}'),
+        ('{"tool":"T","input":[[[]]]}', "", None, "[[[]]]"),
         (CALL, "absente", None, None),
         ("pas du json", "texte", None, None),
         ("pas du json", "", None, "pas du json"),
@@ -292,6 +293,7 @@ RESULT = json.dumps({"output": SIGNAL + "  sortie  ", "api_calls": [{"sql": "\\n
     ids=[
         "entrée",
         "entrée-objet",
+        "entrée-liste",
         "entrée-inconnue",
         "appel-illisible",
         "appel-illisible-entier",

@@ -14,6 +14,9 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
+from lib.prompts import prompt
+from web.can import can
+
 from . import config
 from .sources_registry import all_sources, check_source
 
@@ -258,14 +261,6 @@ def _check_claude_code_ping() -> tuple[bool, str]:
     return (False, "no pong in output")
 
 
-_INVENTORY_PROMPT = """\
-Liste TOUTES les ressources auxquelles tu as accès, en tableau Markdown avec les colonnes : Catégorie | Nom | Chemin.
-Catégories : Source de données, Knowledge, Skill, Cache.
-Pas d'appels HTTP, utilise uniquement ton system prompt et le contenu des répertoires skills/, knowledge/, data/cache/ et config/sources.yaml.
-Trie par nom alphabétique à l'intérieur de chaque catégorie.
-Aucune explication, juste le tableau."""
-
-
 def _parse_inventory_rows(output: str) -> list[tuple[str, str, str]]:
     rows = []
     for line in output.splitlines():
@@ -291,7 +286,7 @@ def _format_inventory_table(rows: list[tuple[str, str, str]]) -> str:
 
 def _check_claude_code_inventory() -> tuple[bool, str]:
     result = subprocess.run(
-        [config.CLAUDE_CLI, "--print", "-p", _INVENTORY_PROMPT],
+        [config.CLAUDE_CLI, "--print", "-p", prompt("selftest_inventory")],
         capture_output=True,
         text=True,
         timeout=60,
@@ -381,7 +376,7 @@ async def _run_checks_streaming():
             yield _render_snapshot(names, results)
 
 
-@router.get("/selftest")
+@router.get("/selftest", dependencies=[can("use", "site")])
 async def selftest(request: Request):
     if _first_accept(request.headers.get("accept", "")) == "text/html":
         return HTMLResponse(_selftest_page_html())

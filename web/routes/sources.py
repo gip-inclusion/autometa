@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from redis.exceptions import RedisError
 
 from web import config
+from web.can import can
 from web.deps import get_current_user, markdown_filter, templates
 from web.helpers import format_relative_date
 from web.redaction import redact
@@ -104,7 +105,7 @@ def strip_front_matter(text: str) -> str:
     return after if sep else text
 
 
-@router.get("/sources")
+@router.get("/sources", dependencies=[can("read", "source")])
 def sources_page(request: Request, user_email: str = Depends(get_current_user)):
     groups = grouped_sources()
     return templates.TemplateResponse(
@@ -121,7 +122,7 @@ def sources_page(request: Request, user_email: str = Depends(get_current_user)):
     )
 
 
-@router.get("/sources/{slug}/access", response_class=HTMLResponse)
+@router.get("/sources/{slug}/access", response_class=HTMLResponse, dependencies=[can("read", "source")])
 async def source_access(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     source = find_source(slug)
     if not source:
@@ -133,7 +134,7 @@ async def source_access(slug: Slug, request: Request, user_email: str = Depends(
     )
 
 
-@router.get("/sources/{slug}")
+@router.get("/sources/{slug}", dependencies=[can("read", "source")])
 def source_detail(
     slug: Slug,
     request: Request,

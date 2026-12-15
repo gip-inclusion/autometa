@@ -67,19 +67,7 @@ def test_build_update_clause_empty_updates_produces_empty_clause():
     assert values == []
 
 
-def test_clear_all_needs_response_clears_stuck_conversations(client):
-    conv = store.create_conversation(user_id="test@test.com")
-    store.update_conversation(conv.id, needs_response=True)
-
-    cleared_ids = store.clear_all_needs_response()
-
-    assert cleared_ids == [conv.id]
-    updated = store.get_conversation(conv.id, include_messages=False)
-    assert not updated.needs_response
-
-
-def test_get_running_conversation_ids_filters_by_age(client):
-    """The periodic sweep must skip freshly-queued convs — only ones stuck past the threshold."""
+def test_a_running_conversation_without_a_turn_is_lost_only_past_the_threshold(client):
     old = store.create_conversation(user_id="u@test.com")
     fresh = store.create_conversation(user_id="u@test.com")
     store.update_conversation(old.id, needs_response=True)
@@ -87,13 +75,11 @@ def test_get_running_conversation_ids_filters_by_age(client):
     with get_db() as session:
         session.get(ConvModel, old.id).updated_at = datetime.now(timezone.utc) - timedelta(seconds=600)
 
-    assert set(store.get_running_conversation_ids()) == {old.id, fresh.id}
-    assert store.get_running_conversation_ids(older_than_seconds=300) == [old.id]
-
-
-def test_clear_all_needs_response_noop_when_nothing_stuck(client):
-    store.create_conversation(user_id="test@test.com")
-    assert store.clear_all_needs_response() == []
+    mine = {old.id, fresh.id}
+    assert mine <= set(store.get_running_conversation_ids())
+    assert [lost for lost in store.lost_turns([], silent=300, unsubmitted=300, legacy=300) if lost[0] in mine] == [
+        (old.id, None, None)
+    ]
 
 
 def test_cancel_unstick_zombie_conversation(client):

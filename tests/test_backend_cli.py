@@ -2,6 +2,8 @@
 
 import asyncio
 import concurrent.futures
+import json
+import subprocess
 
 import pytest
 
@@ -62,9 +64,32 @@ def test_build_env_removes_api_key(mocker):
     assert env["HOME"] == "/x"
 
 
-def test_extra_cmd_args_empty():
-    backend = CLIBackend()
-    assert backend._extra_cmd_args() == []
+def relay_settings(mocker, pct: int) -> dict:
+    """The settings the primary engine gives the CLI when the relay threshold is `pct`."""
+    mocker.patch.object(config, "CONTEXT_RELAY_PCT", pct)
+    option, settings = CLIBackend()._extra_cmd_args()
+    assert option == "--settings"
+    return json.loads(settings)
+
+
+@pytest.mark.parametrize(
+    ("pct", "expected"),
+    [(30, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "30"}), (0, {})],
+    ids=["seuil", "éteint"],
+)
+def test_the_relay_threshold_is_given_to_the_cli_only_when_set(mocker, pct, expected):
+    assert relay_settings(mocker, pct)["env"] == expected
+
+
+def test_the_summary_hook_prints_what_a_resumed_conversation_must_keep(mocker):
+    hook = relay_settings(mocker, 30)["hooks"]["PreCompact"][0]
+
+    said = subprocess.run(hook["hooks"][0]["command"], shell=True, capture_output=True, text=True, check=True).stdout
+
+    assert hook["matcher"] == "auto"
+    assert "requêtes SQL" in said
+    # Au-delà, le CLI coupe les consignes d'un hook.
+    assert len(said) < 10_000
 
 
 def test_dash_prompt_is_passed_after_double_dash_on_resume(mocker, tmp_path):
@@ -136,3 +161,24 @@ def test_session_upload_leaves_the_event_loop_free(mocker, tmp_path):
 
 def test_turn_ends_only_after_its_session_is_uploaded(mocker, tmp_path):
     assert run_turn_watching_the_upload(mocker, tmp_path)["events"] == ["session uploaded", "turn ended"]
+
+
+class OpenStream:
+    """Une sortie d'erreur que garde ouverte un petit-fils du CLI : la lecture n'en finit jamais."""
+
+    async def readline(self):
+        await asyncio.Event().wait()
+
+
+def test_a_turn_ends_even_when_a_child_of_the_cli_keeps_its_stderr_open(mocker, tmp_path):
+    patch_cli(mocker, tmp_path)
+    process = FakeProc()
+    process.stderr = OpenStream()
+    mocker.patch("web.agents.cli.asyncio.create_subprocess_exec", return_value=process)
+    mocker.patch("web.agents.cli.STOP_GRACE_SECONDS", 0.05)
+
+    async def turn():
+        async with asyncio.timeout(5):
+            return [event async for event in CLIBackend().send_message("c1", "hello", [], session_id="sess")]
+
+    assert asyncio.run(turn()) == []

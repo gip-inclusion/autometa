@@ -65,4 +65,5 @@ La relance réutilise le pipeline et sa consigne, sans en créer un nouveau. Ren
 ## Limites
 
 - Un job coûte du quota et un conteneur Scaleway (concurrence 1). Ne lancez pas de job pour un travail trivial.
+- Un job lancé ici n'a pas de propriétaire enregistré et ne se supprime pas depuis Autometa. Les jobs d'un agent retiré se suppriment par le skill `agents` (`propose-delete-jobs`).
 - Gardez le prompt autosuffisant et la connaissance ciblée — le superflu coûte des tokens et de l'argent. Si le contexte est volumineux, embarquez-le comme `context.md` à côté des données (via `publish_dataset`) et demandez au worker de le lire d'abord.

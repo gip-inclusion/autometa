@@ -1,4 +1,4 @@
-"""Tests for web/runner.py — Redis-based TaskRunner."""
+"""Tests for web/runner.py — the TaskRunner plays the turns the store hands out."""
 
 import asyncio
 import json
@@ -7,15 +7,17 @@ import socket
 
 import fakeredis.aioredis
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import SQLAlchemyError
 
 from web import complexity
 from web.agents.base import AgentMessage
 from web.database import Message
-from web.redis_conn import get_redis
 from web.runner import (
     EngineTurn,
+    Running,
     RunUsage,
+    StreamEnd,
     TaskRunner,
     _check_failure,
     _persist_failure,
@@ -23,12 +25,12 @@ from web.runner import (
     _record_thinking_tail,
     _record_usage,
     _serialize_tool_event,
+    is_limited,
+    turn_outcome,
 )
+from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Closed, Turn
 
-
-async def _noop_stream(*args, **kwargs):
-    return
-    yield  # noqa: F841
+LIMIT_RESET = "2099-01-01T00:00:00+00:00"
 
 
 @pytest.fixture
@@ -38,42 +40,118 @@ def fake_redis():
 
 @pytest.fixture(autouse=True)
 def _no_fallback_backend(mocker):
-    # Why: _run_agent rejoue le tour sur le moteur de secours ; ces tests supposent une passe unique
+    # Why: _run_turn rejoue le tour sur le moteur de secours ; ces tests supposent une passe unique
     # et ne doivent pas dépendre d'un AGENT_FALLBACK_BACKEND exporté dans l'environnement.
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
 
 
 def patch_store(mocker):
-    """Le store du runner, sans message en attente à la fin des tours."""
+    """Le store du runner : aucun tour à prendre ni perdu, et une clôture qui ne chaîne rien."""
     store = mocker.patch("web.runner.store")
-    store.end_turn.return_value = []
+    store.close_turn.return_value = Closed(4)
+    store.take_turn.return_value = None
+    store.beat.side_effect = set
+    store.lost_turns.return_value = []
+    store.get_conversation.return_value = None
     return store
 
 
-def make_runner(mocker, fake_redis, max_concurrent=2):
+def make_runner(mocker, redis, max_concurrent=2):
     mock_backend = mocker.MagicMock()
-    mock_backend.send_message = _noop_stream
+    mock_backend.send_message = stream_of()
     mock_backend.cancel = mocker.AsyncMock()
     mocker.patch("web.runner.get_agent", return_value=mock_backend)
-    mocker.patch("web.runner.get_redis", return_value=fake_redis)
+    if redis is not None:
+        mocker.patch("web.runner.get_redis", return_value=redis)
     mocker.patch("web.runner.config.MAX_CONCURRENT_AGENTS", max_concurrent)
     mocker.patch("web.runner.session_sync")
-    mocker.patch("web.runner.prepare_turn", return_value=make_turn())
+    mocker.patch("web.runner.prepare_turn", return_value=make_engine_turn())
     mocker.patch("web.runner.uploads")
+    mocker.patch("web.runner.notify_alert_channel")
     r = TaskRunner()
-    # Why: production has no `backend` attribute anymore — get_agent above always resolves
-    # to mock_backend regardless of name, so this lets the 19 existing `r.backend.*` mutation
-    # sites keep reaching the object production actually calls.
+    # Why: get_agent above resolves every engine name to this one mock, so tests reach it here.
     r.backend = mock_backend
     return r
 
 
-def make_turn(backend="cli", session_id="s1", history=None, question_id=1):
+def make_engine_turn(backend="cli", session_id="s1", history=None, question_id=1):
     return EngineTurn(backend, session_id, history or [], question_id)
+
+
+def make_running(conv_id="c1", turn_id=4, question_id=9, prompt="prompt", user=None, trace_headers=None):
+    return Running(Turn(turn_id, conv_id, question_id, prompt, user, trace_headers=trace_headers))
 
 
 def make_event(type, content, raw=None):
     return AgentMessage(type=type, content=content, raw=raw or {})
+
+
+def limit_event():
+    return make_event("limit", "Limite d'utilisation atteinte.", {"reset": LIMIT_RESET})
+
+
+def stream_of(*events):
+    """Un flux de moteur qui rend ces événements, et lève ceux qui sont des exceptions."""
+
+    async def stream(*args, **kwargs):
+        for event in events:
+            if isinstance(event, Exception):
+                raise event
+            yield event
+
+    return stream
+
+
+def handing_out(*turns):
+    """Un `take_turn` qui rend ces tours l'un après l'autre (ou lève ceux qui sont des exceptions), puis rien."""
+    left = list(turns)
+
+    def take_turn(worker, busy):
+        turn = left.pop(0) if left else None
+        if isinstance(turn, Exception):
+            raise turn
+        return turn
+
+    return take_turn
+
+
+def play(runner, running=None):
+    """Joue un tour jusqu'à sa clôture, inscrit comme le consommateur l'inscrit."""
+    running = running or make_running()
+    runner._running[running.turn.id] = running
+    asyncio.run(runner._run_turn(running))
+    return running
+
+
+def patch_signals(mocker, runner):
+    """Les signaux envoyés aux pages : (notify, notify_done)."""
+    return (
+        mocker.patch.object(runner, "notify", new=mocker.AsyncMock()),
+        mocker.patch.object(runner, "notify_done", new=mocker.AsyncMock()),
+    )
+
+
+async def until(condition, timeout=3):
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def listening_to_revocations(redis):
+    """Attend, 3 s au plus, qu'une boucle de révocation soit abonnée à son canal."""
+    async with asyncio.timeout(3):
+        while (await redis.pubsub_numsub("autometa:revoked"))[0][1] == 0:
+            await asyncio.sleep(0.01)
+
+
+async def stop(*tasks):
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def never_ends(*args, **kwargs):
+    await asyncio.sleep(60)
 
 
 @pytest.fixture
@@ -81,20 +159,169 @@ def runner(mocker, fake_redis):
     return make_runner(mocker, fake_redis)
 
 
-def test_submit_pushes_to_redis(runner, fake_redis):
+@pytest.fixture
+def refused_redis(mocker):
+    """Redis dont le port refuse la connexion."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+    mocker.patch("web.config.REDIS_URL", f"redis://127.0.0.1:{port}/0")
+    mocker.patch("web.redis_conn._pool", None)
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_submit_hands_the_prompt_to_the_store_and_says_whether_the_turn_took_it(runner, mocker, accepted):
+    mock_store = patch_store(mocker)
+    mock_store.submit_turn.return_value = accepted
+    mocker.patch("web.runner.inject_trace_headers", return_value={"traceparent": "t1"})
+
+    assert asyncio.run(runner.submit("c1", 3, "bonjour")) is accepted
+
+    mock_store.submit_turn.assert_called_once_with("c1", 3, "bonjour", {"traceparent": "t1"})
+
+
+def test_submit_clears_stale_done_key_from_previous_cancel(runner, mocker):
+    """submit() must clear the done marker a prior cancel left behind."""
+    mock_store = patch_store(mocker)
+    mock_store.last_user_message_id.return_value = 3
+
     async def _run():
-        await runner.submit("c1", "hello", [], session_id="sess-1")
-        tasks = await fake_redis.lrange("autometa:tasks", 0, -1)
-        assert len(tasks) == 1
-        payload = json.loads(tasks[0])
-        assert payload["conv_id"] == "c1"
-        assert payload["prompt"] == "hello"
-        assert payload["session_id"] == "sess-1"
+        await runner.cancel("c1")
+        assert await runner.is_done("c1", 3)
+        await runner.submit("c1", 4, "nouvelle question")
+        assert not await runner.is_done("c1", 3), "new run must not inherit the previous cancel's done marker"
 
     asyncio.run(_run())
 
 
-def test_run_agent_forwards_user_email_to_backend(runner, mocker):
+def test_submit_hands_the_prompt_to_the_store_while_redis_is_down(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.submit_turn.return_value = True
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    assert asyncio.run(runner.submit("c1", 3, "bonjour")) is True
+
+
+def test_consumer_takes_a_turn_and_runs_it(runner, mocker):
+    mock_store = patch_store(mocker)
+    turn = make_running().turn
+    mock_store.take_turn.side_effect = handing_out(turn)
+    run_turn = mocker.patch.object(runner, "_run_turn", new=mocker.AsyncMock())
+
+    async def _run():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await until(lambda: run_turn.called)
+        await stop(consumer)
+
+    asyncio.run(_run())
+
+    assert run_turn.call_args.args[0].turn is turn
+    assert runner._running[turn.id].turn is turn
+    assert mock_store.take_turn.call_args_list[0].args == (runner._worker_id, [])
+
+
+def test_consumer_takes_no_more_turns_than_max_concurrent_agents(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=1)
+    mock_store = patch_store(mocker)
+    mock_store.take_turn.side_effect = handing_out(make_running("c1", 1).turn, make_running("c2", 2).turn)
+    mocker.patch.object(runner, "_run_turn", new=never_ends)
+
+    async def _run():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await until(lambda: 1 in runner._running)
+        await asyncio.sleep(0.7)
+        while_full = mock_store.take_turn.call_count
+        runner._running.pop(1)
+        runner.wake()
+        await until(lambda: 2 in runner._running)
+        await stop(consumer, *(running.task for running in runner._running.values()))
+        return while_full
+
+    assert asyncio.run(_run()) == 1
+
+
+def test_consumer_tells_the_store_which_conversations_it_is_already_running(runner, mocker):
+    mock_store = patch_store(mocker)
+    runner._running[7] = make_running("c-busy", 7)
+
+    async def _run():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await until(lambda: mock_store.take_turn.called)
+        await stop(consumer)
+
+    asyncio.run(_run())
+
+    assert mock_store.take_turn.call_args.args == (runner._worker_id, ["c-busy"])
+
+
+def test_consumer_survives_an_exception_from_the_store(runner, mocker, caplog):
+    """A transient store error must not kill the loop; it must keep serving the next turn."""
+    mock_store = patch_store(mocker)
+    mock_store.take_turn.side_effect = handing_out(RuntimeError("db connection lost"), make_running().turn)
+    mocker.patch.object(runner, "_run_turn", new=never_ends)
+
+    async def _run():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await until(lambda: 4 in runner._running)
+        await stop(consumer, runner._running[4].task)
+
+    with caplog.at_level(logging.ERROR, logger="web.runner"):
+        asyncio.run(_run())
+
+    assert any("consumer loop failed" in r.getMessage() for r in caplog.records)
+
+
+def test_startup_plays_a_turn_to_its_close_while_redis_is_down(mocker, refused_redis):
+    runner = make_runner(mocker, None)
+    mocker.patch("web.runner.schema_ready", return_value=True)
+    mock_store = patch_store(mocker)
+    mock_store.take_turn.side_effect = handing_out(make_running().turn)
+
+    async def _run():
+        await runner.startup()
+        await until(lambda: mock_store.close_turn.called, timeout=10)
+        await runner.shutdown()
+
+    asyncio.run(_run())
+
+    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
+
+
+@pytest.mark.parametrize("schema", [{"return_value": False}, {"side_effect": SQLAlchemyError("db unreachable")}])
+def test_startup_takes_no_turn_until_the_schema_is_migrated(runner, mocker, schema):
+    """Fresh review-app DB: the schema is created by postdeploy, after the container has booted."""
+    mocker.patch("web.runner.schema_ready", **schema)
+    mock_store = patch_store(mocker)
+
+    async def _run():
+        await runner.startup()
+        await asyncio.sleep(0.2)
+        waiting = not runner._serving.done()
+        await runner.shutdown()
+        return waiting
+
+    assert asyncio.run(_run())
+    mock_store.take_turn.assert_not_called()
+    mock_store.lost_turns.assert_not_called()
+
+
+def test_the_memory_guard_runs_from_startup_to_shutdown(runner, mocker):
+    mocker.patch("web.runner.schema_ready", return_value=False)
+    mocker.patch("web.config.MEMORY_GUARD_INTERVAL", 0.01)
+    check = mocker.patch("web.memory_guard.check")
+
+    async def _run():
+        await runner.startup()
+        await until(lambda: check.called)
+        await runner.shutdown()
+        await asyncio.sleep(0.05)
+        calls = check.call_count
+        await asyncio.sleep(0.05)
+        return check.call_count - calls
+
+    assert asyncio.run(_run()) == 0
+
+
+def test_run_turn_gives_the_engine_the_prompt_and_identity_of_its_turn(runner, mocker):
     captured = {}
 
     async def capturing_stream(**kwargs):
@@ -103,94 +330,306 @@ def test_run_agent_forwards_user_email_to_backend(runner, mocker):
         yield
 
     runner.backend.send_message = capturing_stream
+    mocker.patch("web.runner.prepare_turn", return_value=make_engine_turn("cli", "sess-engine", [{"role": "user"}]))
     patch_store(mocker)
 
-    async def _run():
-        await runner._run_agent("c1", "prompt", "alice@example.com", None, make_turn("cli"))
+    play(runner, make_running(prompt="combien ?", user="alice@example.com"))
 
-    asyncio.run(_run())
+    assert captured == {
+        "conversation_id": "c1",
+        "message": "combien ?",
+        "history": [{"role": "user"}],
+        "session_id": "sess-engine",
+        "user_email": "alice@example.com",
+    }
 
-    assert captured["conversation_id"] == "c1"
-    assert captured["user_email"] == "alice@example.com"
 
-
-def test_run_agent_asks_get_agent_for_the_backend_it_is_given(runner, mocker):
-    calls = []
-
-    def fake_get_agent(name):
-        calls.append(name)
-        backend = mocker.MagicMock()
-        backend.send_message = _noop_stream
-        return backend
-
-    mocker.patch("web.runner.get_agent", side_effect=fake_get_agent)
+def test_run_turn_continues_the_trace_of_the_request_that_submitted_it(runner, mocker):
+    extract = mocker.patch("web.runner.extract_trace_context", return_value=None)
     patch_store(mocker)
 
-    async def _run():
-        await runner._run_agent("c1", "prompt", None, None, make_turn("cli-ollama"))
+    play(runner, make_running(trace_headers={"sentry-trace": "abc-1"}))
 
-    asyncio.run(_run())
-
-    assert calls == ["cli-ollama"]
+    extract.assert_called_once_with({"sentry-trace": "abc-1"})
 
 
-def test_run_agent_restores_the_attachments_before_the_engine_runs(runner, mocker):
+def test_run_turn_prepares_the_turn_for_the_picked_backend_and_runs_it_there(runner, mocker):
+    """The turn (session, catch-up) must be built for the backend pick_backend chose, then run as is."""
+    mocker.patch("web.runner.pick_backend", return_value="cli-ollama")
+    prepare = mocker.patch("web.runner.prepare_turn", return_value=make_engine_turn("cli-ollama"))
+    get_agent = mocker.patch("web.runner.get_agent", return_value=runner.backend)
+    patch_store(mocker)
+
+    play(runner)
+
+    prepare.assert_called_once_with("c1", "cli-ollama", 9)
+    assert [call.args[0] for call in get_agent.call_args_list] == ["cli-ollama"]
+
+
+def test_run_turn_restores_the_attachments_before_the_engine_runs(runner, mocker):
     order = []
     uploads = mocker.patch("web.runner.uploads")
     uploads.restore_conversation_files.side_effect = lambda conv_id: order.append(("restore", conv_id))
     mocker.patch("web.runner.get_agent", side_effect=lambda name: order.append(("engine", name)) or runner.backend)
     patch_store(mocker)
 
-    asyncio.run(runner._run_agent("c1", "prompt", None, None, make_turn("cli")))
+    play(runner)
 
     assert order[:2] == [("restore", "c1"), ("engine", "cli")]
 
 
-def test_consumer_loop_prepares_the_turn_for_the_picked_backend(mocker, fake_redis):
-    """The turn (session, catch-up) must be built for the backend pick_backend chose, then run as is."""
-    runner = make_runner(mocker, fake_redis)
+@pytest.mark.parametrize(
+    ("events", "outcome"),
+    [
+        ([], CLEAN),
+        ([make_event("assistant", "Bonjour")], CLEAN),
+        ([make_event("error", "Process exited with code 1")], FAILED),
+        ([RuntimeError("boom")], FAILED),
+        ([limit_event()], LIMIT),
+    ],
+)
+def test_run_turn_closes_its_turn_once_with_how_the_stream_ended(runner, mocker, events, outcome):
     mock_store = patch_store(mocker)
-    mock_store.get_conversation.return_value = mocker.MagicMock(needs_response=True)
-    mocker.patch("web.runner.pick_backend", return_value="cli-ollama")
-    turn = make_turn("cli-ollama", "sess-engine")
-    prepare = mocker.patch("web.runner.prepare_turn", return_value=turn)
-    run_agent = mocker.patch.object(runner, "_run_agent", new=mocker.AsyncMock())
+    mock_store.add_message.return_value = mocker.MagicMock(id=42)
+    _, notify_done = patch_signals(mocker, runner)
+    runner.backend.send_message = stream_of(*events)
+
+    play(runner)
+
+    mock_store.close_turn.assert_called_once_with("c1", outcome, 4, None)
+    notify_done.assert_awaited_once_with("c1", 9)
+    assert runner._running == {}
+
+
+@pytest.mark.parametrize(
+    ("fallback_events", "outcome"), [([make_event("assistant", "Bonjour")], CLEAN), ([limit_event()], LIMIT)]
+)
+def test_a_turn_rerouted_on_a_limit_is_closed_once_with_how_the_fallback_ended(
+    runner, mocker, fallback_events, outcome
+):
+    mocker.patch("web.runner.config.AGENT_BACKEND", "cli")
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "cli-ollama")
+    prepare = mocker.patch(
+        "web.runner.prepare_turn", side_effect=lambda conv_id, backend, question_id: make_engine_turn(backend)
+    )
+    mock_store = patch_store(mocker)
+    mock_store.add_message.return_value = mocker.MagicMock(id=42)
+    runs = [[limit_event()], fallback_events]
+
+    async def stream(**kwargs):
+        for event in runs.pop(0):
+            yield event
+
+    runner.backend.send_message = stream
+
+    play(runner)
+
+    assert [call.args for call in prepare.call_args_list] == [("c1", "cli", 9), ("c1", "cli-ollama", 9)]
+    mock_store.close_turn.assert_called_once_with("c1", outcome, 4, None)
+
+
+def test_a_turn_failing_outside_the_stream_is_closed_and_the_user_is_told(runner, mocker):
+    mock_store = patch_store(mocker)
+    mocker.patch("web.runner.prepare_turn", side_effect=RuntimeError("s3 unreachable"))
+    _, notify_done = patch_signals(mocker, runner)
+
+    play(runner)
+
+    mock_store.close_turn.assert_called_once_with("c1", FAILED, 4, "*Une erreur s'est produite, merci de réessayer.*")
+    notify_done.assert_awaited_once_with("c1", 9)
+
+
+def test_shutdown_closes_the_turns_it_interrupts_and_says_so(runner, mocker):
+    mock_store = patch_store(mocker)
+    started = asyncio.Event()
+
+    async def stream(**kwargs):
+        started.set()
+        await asyncio.sleep(60)
+        yield
+
+    runner.backend.send_message = stream
+    running = make_running()
 
     async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks",
-            json.dumps({
-                "conv_id": "c1",
-                "prompt": "hi",
-                "history": [],
-                "session_id": "sess-payload",
-                "user_email": None,
-            }),
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.3)
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
+        runner._running[4] = running
+        running.task = asyncio.create_task(runner._run_turn(running))
+        await started.wait()
+        await runner.shutdown()
+        return running.task.cancelled()
 
-    asyncio.run(_run())
-
-    prepare.assert_called_once_with("c1", "cli-ollama")
-    run_agent.assert_called_once_with("c1", "hi", None, {}, turn)
+    assert asyncio.run(_run())
+    mock_store.close_turn.assert_called_once_with("c1", SHUTDOWN, 4, "*Interrompu (redémarrage serveur).*")
 
 
-def test_cancel_publishes_and_updates_db(runner, mocker):
+def test_a_clean_turn_chained_by_the_store_signals_the_queue_without_closing_the_stream(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.return_value = Closed(4, make_running(turn_id=5, question_id=12).turn)
+    notify, notify_done = patch_signals(mocker, runner)
+
+    play(runner)
+
+    notify.assert_awaited_with("c1", "queue")
+    notify_done.assert_not_awaited()
+
+
+def test_a_turn_already_closed_by_someone_else_signals_nothing_at_its_end(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.return_value = None
+    notify, notify_done = patch_signals(mocker, runner)
+
+    play(runner)
+
+    notify.assert_not_awaited()
+    notify_done.assert_not_awaited()
+
+
+def test_a_turn_closed_by_someone_else_says_when_its_engine_has_let_go(runner, mocker):
+    """Until then the store holds the conversation's next turn back, whichever process would take it."""
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.return_value = None
+
+    play(runner)
+
+    mock_store.release_turn.assert_called_once_with(4)
+
+
+def test_a_turn_that_closes_itself_has_no_engine_to_release(runner, mocker):
     mock_store = patch_store(mocker)
 
-    async def _run():
-        await runner.cancel("c1")
-        mock_store.end_turn.assert_called_with("c1", flush=False)
-        mock_store.add_message.assert_called_with("c1", "assistant", "*Interrompu.*")
+    play(runner)
 
-    asyncio.run(_run())
+    mock_store.release_turn.assert_not_called()
 
 
-def test_cancel_clears_needs_response_before_backend_cancel_completes(runner, mocker):
-    """Cancel must mark the conv stopped before the slow backend.cancel."""
+def test_an_engine_is_put_away_before_its_turn_closes_even_when_the_session_mark_cannot_be_written(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.set_engine_state.side_effect = RuntimeError("db blip")
+    order = []
+    mock_store.close_turn.side_effect = lambda *args: order.append("turn closed") or Closed(4)
+    running = make_running()
+
+    async def stream(**kwargs):
+        try:
+            running.revoked = True
+            yield make_event("assistant", "après")
+        finally:
+            order.append("engine put away")
+
+    runner.backend.send_message = stream
+
+    play(runner, running)
+
+    assert order == ["engine put away", "turn closed"]
+
+
+def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runner, mocker):
+    patch_store(mocker)
+    alert = mocker.patch.object(runner, "_maybe_alert_complexity", new=mocker.AsyncMock())
+    running = make_running()
+
+    async def stream(**kwargs):
+        running.revoked = True
+        yield make_event("assistant", "après")
+
+    runner.backend.send_message = stream
+
+    play(runner, running)
+
+    alert.assert_not_awaited()
+
+
+def test_a_finished_turn_leaves_the_slot_before_it_is_closed(runner, mocker):
+    mock_store = patch_store(mocker)
+    seen = {}
+
+    def record(conv_id, outcome, turn_id, note):
+        seen["slot_free"] = turn_id not in runner._running
+        return Closed(turn_id)
+
+    mock_store.close_turn.side_effect = record
+
+    play(runner)
+
+    assert seen == {"slot_free": True}
+
+
+def test_a_turn_the_store_could_not_close_leaves_the_slot_without_signalling(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.side_effect = SQLAlchemyError("db down")
+    notify, notify_done = patch_signals(mocker, runner)
+
+    play(runner)
+
+    assert runner._running == {}
+    notify_done.assert_not_awaited()
+
+
+def test_a_redis_failure_at_turn_end_still_closes_the_turn(runner, mocker, fake_redis):
+    mock_store = patch_store(mocker)
+    mocker.patch.object(fake_redis, "set", side_effect=ConnectionError("redis down"))
+
+    play(runner)
+
+    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
+
+
+def test_run_turn_surfaces_backend_error_event(runner, mocker):
+    """A backend 'error' event (CLI exit 1 on a dash prompt) must reach the user."""
+    mock_store = patch_store(mocker)
+    runner.backend.send_message = stream_of(
+        make_event("error", "Process exited with code 1: error: unknown option '- foo'")
+    )
+
+    play(runner, make_running(prompt="- foo"))
+
+    stored = [str(c.args) for c in mock_store.add_message.call_args_list]
+    assert any("unknown option" in s for s in stored), "backend error event was dropped; user sees nothing"
+
+
+def test_a_revoked_turn_stops_writing_messages(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.add_message.return_value = mocker.MagicMock(id=42)
+    running = make_running()
+
+    async def stream(**kwargs):
+        yield make_event("assistant", "avant")
+        running.revoked = True
+        yield make_event("assistant", "après")
+        yield make_event("tool_use", {"tool": "Bash"})
+
+    runner.backend.send_message = stream
+
+    play(runner, running)
+
+    assert [call.args for call in mock_store.add_message.call_args_list] == [("c1", "assistant", "avant")]
+    mock_store.update_message.assert_not_called()
+
+
+def test_cancel_closes_the_turn_as_stopped_with_its_note(runner, mocker):
+    mock_store = patch_store(mocker)
+
+    assert asyncio.run(runner.cancel("c1")) is True
+
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=None)
+
+
+def test_cancel_naming_a_question_whose_turn_has_ended_stops_nothing(runner, mocker):
+    """The page's Stop is for the turn it shows; the turn that followed keeps its engine and its stream."""
+    mock_store = patch_store(mocker)
+    mock_store.close_turn.return_value = None
+    _, notify_done = patch_signals(mocker, runner)
+    following = runner._running[4] = make_running()
+
+    assert asyncio.run(runner.cancel("c1", 7)) is False
+
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, note="*Interrompu.*", question_id=7)
+    notify_done.assert_not_awaited()
+    assert not following.revoked
+
+
+def test_cancel_closes_the_turn_before_the_engines_have_stopped(runner, mocker):
+    """Cancel must free the conversation before the slow backend.cancel: an immediate resend is accepted."""
     mock_store = patch_store(mocker)
     backend_cancel_started = asyncio.Event()
     backend_cancel_may_finish = asyncio.Event()
@@ -200,51 +639,105 @@ def test_cancel_clears_needs_response_before_backend_cancel_completes(runner, mo
         await backend_cancel_may_finish.wait()
 
     runner.backend.cancel = slow_backend_cancel
-    runner._running["c1"] = mocker.MagicMock()
+    runner._running[4] = make_running()
 
     async def _run():
         cancel_task = asyncio.create_task(runner.cancel("c1"))
         await backend_cancel_started.wait()
-        cleared = mock_store.end_turn.called
+        closed, done = mock_store.close_turn.called, await runner.is_done("c1", 9)
         backend_cancel_may_finish.set()
         await cancel_task
-        assert cleared, "needs_response still True while backend.cancel runs -> immediate resend would 409"
+        return closed, done
 
-    asyncio.run(_run())
+    mock_store.last_user_message_id.return_value = 9
+    assert asyncio.run(_run()) == (True, True)
 
 
-def test_a_resend_accepted_during_a_slow_cancel_is_run(runner, mocker, fake_redis):
-    mocker.patch("web.runner.store").get_conversation.return_value = mocker.MagicMock(needs_response=True)
-    backend_cancel_started = asyncio.Event()
-    backend_cancel_may_finish = asyncio.Event()
+@pytest.mark.parametrize(
+    ("closed", "conv_id", "revoked", "engines_stopped"),
+    [(Closed(4), "c1", True, 1), (None, "c1", True, 0), (Closed(5), "c2", False, 0)],
+    ids=["turn running here", "turn already closed elsewhere", "turn of another conversation"],
+)
+def test_cancel_stops_the_writes_of_the_turn_this_process_runs_in_the_conversation(
+    runner, mocker, closed, conv_id, revoked, engines_stopped
+):
+    patch_store(mocker).close_turn.return_value = closed
+    running = runner._running[4] = make_running(conv_id)
 
-    async def slow_backend_cancel(conv_id):
-        backend_cancel_started.set()
-        await backend_cancel_may_finish.wait()
+    asyncio.run(runner.cancel("c1"))
 
-    runner.backend.cancel = slow_backend_cancel
-    run_agent = mocker.patch.object(runner, "_run_agent", new=mocker.AsyncMock())
+    assert running.revoked is revoked
+    assert runner.backend.cancel.await_count == engines_stopped
+
+
+def test_cancel_of_a_turn_another_process_runs_signals_it_and_that_process_stops_it(mocker, fake_redis):
+    patch_store(mocker).close_turn.return_value = Closed(5)
+    stopping, playing = make_runner(mocker, fake_redis), make_runner(mocker, fake_redis)
+    running = playing._running[5] = make_running("c1", 5)
 
     async def _run():
-        old_run = runner._running["c1"] = asyncio.create_task(asyncio.sleep(10))
-        cancel_task = asyncio.create_task(runner.cancel("c1"))
-        await backend_cancel_started.wait()
-        await runner.submit("c1", "renvoi", [])
-        consumer = asyncio.create_task(runner._consumer_loop())
-        try:
-            async with asyncio.timeout(3):
-                while not run_agent.called:
-                    await asyncio.sleep(0.01)
-        finally:
-            backend_cancel_may_finish.set()
-            await cancel_task
-            consumer.cancel()
-            old_run.cancel()
-            await asyncio.gather(consumer, old_run, return_exceptions=True)
+        listening = asyncio.create_task(playing._revocation_loop())
+        await listening_to_revocations(fake_redis)
+        await stopping.cancel("c1")
+        await until(lambda: running.revoked)
+        await stop(listening)
 
     asyncio.run(_run())
 
-    assert run_agent.call_args.args[1] == "renvoi"
+    playing.backend.cancel.assert_awaited_with("c1")
+
+
+def test_cancel_of_a_conversation_the_old_code_plays_sends_the_stop_it_listens_to(runner, mocker, fake_redis):
+    patch_store(mocker).close_turn.return_value = Closed(None)
+
+    async def _run():
+        pubsub = fake_redis.pubsub()
+        await pubsub.subscribe("autometa:cancel:c1")
+        await pubsub.get_message()
+        await runner.cancel("c1")
+        return await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
+
+    assert asyncio.run(_run())["data"] == "1"
+
+
+def test_cancel_still_closes_the_turn_when_redis_cannot_carry_its_revocation(runner, mocker, caplog):
+    patch_store(mocker).close_turn.return_value = Closed(5)
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    with caplog.at_level(logging.WARNING, logger="web.runner"):
+        assert asyncio.run(runner.cancel("c1")) is True
+
+    assert "revocation of turn 5 not published" in caplog.text
+
+
+def test_the_revocation_listener_outlives_a_redis_outage(runner, mocker, caplog):
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
+
+    async def _run():
+        listening = asyncio.create_task(runner._revocation_loop())
+        await asyncio.sleep(0.2)
+        alive = not listening.done()
+        await stop(listening)
+        return alive
+
+    with caplog.at_level(logging.WARNING, logger="web.runner"):
+        assert asyncio.run(_run()), "revocation listener died on a Redis outage"
+    assert "revocation signals unavailable" in caplog.text
+
+
+def test_the_revocation_listener_outlives_a_signal_it_cannot_read(runner, fake_redis, caplog):
+    async def _run():
+        listening = asyncio.create_task(runner._revocation_loop())
+        await listening_to_revocations(fake_redis)
+        await fake_redis.publish("autometa:revoked", "pas un tour")
+        await asyncio.sleep(0.2)
+        alive = not listening.done()
+        await stop(listening)
+        return alive
+
+    with caplog.at_level(logging.ERROR, logger="web.runner"):
+        assert asyncio.run(_run()), "revocation listener died on an unreadable signal"
+    assert "revocation listener failed" in caplog.text
 
 
 def test_cancel_all_backends_calls_get_agent_for_both_backends_when_fallback_configured(runner, mocker):
@@ -252,131 +745,244 @@ def test_cancel_all_backends_calls_get_agent_for_both_backends_when_fallback_con
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "cli-ollama")
     spy = mocker.patch("web.runner.get_agent", return_value=mocker.MagicMock(cancel=mocker.AsyncMock()))
 
-    async def _run():
-        await runner._cancel_all_backends("c1")
-
-    asyncio.run(_run())
+    asyncio.run(runner._cancel_all_backends("c1"))
 
     assert {call.args[0] for call in spy.call_args_list} == {"cli", "cli-ollama"}
 
 
-def test_submit_clears_stale_done_key_from_previous_cancel(runner, fake_redis, mocker):
-    """submit() must clear the done marker a prior cancel left behind."""
+def test_cancel_closes_the_question_that_was_running(runner, fake_redis, mocker):
     mock_store = patch_store(mocker)
+    latest = {"question": 5}
+    mock_store.last_user_message_id.side_effect = lambda conv_id: latest["question"]
+    mock_store.close_turn.side_effect = lambda conv_id, outcome, **named: latest.update(question=9) or Closed(4)
+
+    async def _run():
+        await runner.cancel("c1")
+        return await fake_redis.get("autometa:done:c1")
+
+    assert asyncio.run(_run()) == "5"
+
+
+def test_a_stopped_turn_ending_late_leaves_the_turn_that_replaced_it_alone(runner, mocker):
+    """An old run still letting go of its engine must neither evict nor end the same conversation's new turn."""
+    mock_store = patch_store(mocker)
+    mock_store.last_user_message_id.return_value = 9
+    old_can_finish = asyncio.Event()
+
+    async def old_stream(**kwargs):
+        await old_can_finish.wait()
+        return
+        yield
+
+    runner.backend.send_message = old_stream
+    old, new = make_running(turn_id=4), make_running(turn_id=5, question_id=9)
+
+    async def _run():
+        runner._running[4] = old
+        old.task = asyncio.create_task(runner._run_turn(old))
+        await asyncio.sleep(0.05)
+
+        await runner.cancel("c1")
+        await runner.submit("c1", 9, "renvoi")
+        runner._running[5] = new
+        mock_store.close_turn.reset_mock()
+        mock_store.close_turn.return_value = None
+
+        old_can_finish.set()
+        await asyncio.wait_for(old.task, 1)
+        return await runner.is_done("c1", 9)
+
+    assert not asyncio.run(_run()), "the late stopped turn closed the stream of the turn that replaced it"
+    assert runner._running == {5: new}
+    assert [call.args[2] for call in mock_store.close_turn.call_args_list] == [4]
+
+
+def test_heartbeat_revokes_the_local_turns_the_store_no_longer_lists(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.beat.side_effect = lambda turn_ids: {1}
+    kept, taken_back = make_running("c1", 1), make_running("c2", 2)
+    runner._running = {1: kept, 2: taken_back}
+
+    async def _run():
+        heartbeat = asyncio.create_task(runner._heartbeat_loop())
+        await until(lambda: taken_back.revoked)
+        await stop(heartbeat)
+
+    asyncio.run(_run())
+
+    mock_store.beat.assert_called_once_with([1, 2])
+    assert not kept.revoked
+    runner.backend.cancel.assert_awaited_once_with("c2")
+
+
+def test_heartbeat_stops_the_engines_of_the_turns_taken_back_together_not_one_after_another(runner, mocker):
+    patch_store(mocker).beat.side_effect = lambda turn_ids: set()
+    taken_back = [make_running("c1", 1), make_running("c2", 2)]
+    runner._running = {running.turn.id: running for running in taken_back}
+    stopping = {"c1": asyncio.Event(), "c2": asyncio.Event()}
+
+    async def slow_cancel(conv_id):
+        stopping[conv_id].set()
+        await asyncio.gather(*(event.wait() for event in stopping.values()))
+
+    runner.backend.cancel = slow_cancel
+
+    async def _run():
+        heartbeat = asyncio.create_task(runner._heartbeat_loop())
+        await until(lambda: all(event.is_set() for event in stopping.values()))
+        await stop(heartbeat)
+
+    asyncio.run(_run())
+
+    assert all(running.revoked for running in taken_back)
+
+
+def test_heartbeat_stops_again_the_engines_of_a_turn_already_taken_back(runner, mocker):
+    """Stop can land before the engine has started: the first cancel finds nothing to stop."""
+    patch_store(mocker).beat.side_effect = lambda turn_ids: set()
+    taken_back = make_running("c1", 1)
+    taken_back.revoked = True
+    runner._running = {1: taken_back}
+
+    async def _run():
+        heartbeat = asyncio.create_task(runner._heartbeat_loop())
+        await until(lambda: runner.backend.cancel.await_count)
+        await stop(heartbeat)
+
+    asyncio.run(_run())
+
+    runner.backend.cancel.assert_awaited_with("c1")
+
+
+def test_a_turn_taken_back_before_its_engine_starts_never_starts_it(runner, mocker):
+    patch_store(mocker)
+    patch_signals(mocker, runner)
+    runner.backend.send_message = mocker.Mock(side_effect=stream_of(make_event("assistant", "never asked")))
+    running = make_running()
+    running.revoked = True
+
+    play(runner, running)
+
+    runner.backend.send_message.assert_not_called()
+
+
+def test_heartbeat_survives_a_store_error(runner, mocker, caplog):
+    """A DB blip must not kill the heartbeat — the sweep of every worker relies on it."""
+    patch_store(mocker).beat.side_effect = RuntimeError("db blip")
+
+    async def _run():
+        heartbeat = asyncio.create_task(runner._heartbeat_loop())
+        await asyncio.sleep(0.2)
+        alive = not heartbeat.done()
+        await stop(heartbeat)
+        return alive
+
+    with caplog.at_level(logging.ERROR, logger="web.runner"):
+        assert asyncio.run(_run()), "heartbeat loop died on a store error"
+    assert any("heartbeat loop iteration failed" in r.getMessage() for r in caplog.records)
+
+
+def test_sweep_releases_the_lost_turns_with_the_note_that_fits_each(runner, mocker):
+    mock_store = patch_store(mocker)
+    mock_store.lost_turns.return_value = [
+        ("dead-worker", 4, "running"),
+        ("never-sent", 5, "opening"),
+        ("before-the-table", None, None),
+    ]
+    mock_store.last_user_message_id.side_effect = {"dead-worker": 9, "never-sent": 6, "before-the-table": 3}.get
+    runner._running[7] = make_running("c-mine", 7)
+    _, notify_done = patch_signals(mocker, runner)
+
+    async def _run():
+        sweep = asyncio.create_task(runner._sweep_loop())
+        await until(lambda: notify_done.await_count == 3)
+        await stop(sweep)
+
+    asyncio.run(_run())
+
+    assert mock_store.lost_turns.call_args.args[0] == [7]
+    assert [call.args for call in mock_store.close_turn.call_args_list] == [
+        ("dead-worker", LOST, 4, "*Interrompu (redémarrage serveur).*"),
+        ("never-sent", LOST, 5, "*Interrompu (la demande n'est pas partie).*"),
+        ("before-the-table", LOST, None, "*Interrompu (tâche bloquée).*"),
+    ]
+    assert [call.args for call in notify_done.await_args_list] == [
+        ("dead-worker", 9),
+        ("never-sent", 6),
+        ("before-the-table", 3),
+    ]
+
+
+def test_sweep_leaves_a_turn_of_the_old_code_to_its_worker_while_that_worker_lives(runner, mocker, fake_redis):
+    mock_store = patch_store(mocker)
+    mock_store.lost_turns.return_value = [("played-by-old-code", None, None), ("old-worker-gone", None, None)]
     mock_store.last_user_message_id.return_value = 3
+    _, notify_done = patch_signals(mocker, runner)
 
     async def _run():
-        await runner.cancel("c1")
-        assert await runner.is_done("c1", 3)  # stale marker left by cancel (TTL 600s)
-        await runner.submit("c1", "nouvelle question", [])
-        assert not await runner.is_done("c1", 3), "new run must not inherit the previous cancel's done marker"
+        await fake_redis.set("autometa:running:played-by-old-code", "old-alive")
+        await fake_redis.set("autometa:worker:old-alive", "1")
+        await fake_redis.set("autometa:running:old-worker-gone", "old-dead")
+        sweep = asyncio.create_task(runner._sweep_loop())
+        await until(lambda: notify_done.await_count == 1)
+        await stop(sweep)
 
     asyncio.run(_run())
 
-
-def test_finishing_old_run_does_not_evict_a_restarted_run(mocker, fake_redis):
-    """An old run finishing must not clobber a same-conv restart."""
-    runner = make_runner(mocker, fake_redis)
-    patch_store(mocker).last_user_message_id.return_value = 1
-
-    old_can_finish = asyncio.Event()
-
-    async def old_stream(**kwargs):
-        await old_can_finish.wait()
-        return
-        yield  # noqa: F841
-
-    async def new_stream(**kwargs):
-        await asyncio.sleep(5)
-        yield make_event("assistant", "x")
-
-    async def _run():
-        runner.backend.send_message = old_stream
-        old_task = asyncio.create_task(runner._run_agent("c1", "old", None, None, make_turn("cli")))
-        runner._running["c1"] = old_task
-        await asyncio.sleep(0.05)
-
-        await runner.cancel("c1")
-        assert "c1" not in runner._running
-
-        runner.backend.send_message = new_stream
-        new_task = asyncio.create_task(runner._run_agent("c1", "new", None, None, make_turn("cli")))
-        runner._running["c1"] = new_task
-        await runner.cleanup("c1")
-        await asyncio.sleep(0.05)
-        assert runner._running.get("c1") is new_task
-
-        old_can_finish.set()
-        await asyncio.sleep(0.1)
-
-        assert runner._running.get("c1") is new_task, "old run's finally evicted the restarted run"
-        assert not await runner.is_done("c1", 1), "old run's finally marked the restarted run as done"
-
-        new_task.cancel()
-        old_task.cancel()
-        await asyncio.gather(new_task, old_task, return_exceptions=True)
-
-    asyncio.run(_run())
+    assert [call.args[0] for call in mock_store.close_turn.call_args_list] == ["old-worker-gone"]
 
 
-def test_cancelled_run_ending_late_leaves_a_resend_in_preparation_alone(mocker, fake_redis):
-    """A cancelled run still uploading its session must not release the resend the consumer is preparing."""
-    runner = make_runner(mocker, fake_redis)
+def test_sweep_signals_nothing_for_a_turn_someone_else_already_closed(runner, mocker):
     mock_store = patch_store(mocker)
-    mock_store.last_user_message_id.return_value = 1
-    old_can_finish = asyncio.Event()
-
-    async def old_stream(**kwargs):
-        await old_can_finish.wait()
-        return
-        yield  # noqa: F841
+    mock_store.lost_turns.return_value = [("c1", 4, "running")]
+    mock_store.close_turn.return_value = None
+    _, notify_done = patch_signals(mocker, runner)
 
     async def _run():
-        runner.backend.send_message = old_stream
-        old_task = asyncio.create_task(runner._run_agent("c1", "old", None, None, make_turn("cli")))
-        runner._running["c1"] = old_task
-        await asyncio.sleep(0.05)
-
-        await runner.cancel("c1")
-        await runner.submit("c1", "nouvelle question", [])
-        await fake_redis.set("autometa:running:c1", "worker-preparing-the-resend")
-        mock_store.end_turn.reset_mock()
-
-        old_can_finish.set()
-        await asyncio.wait_for(old_task, 1)
-
-        assert not await runner.is_done("c1", 1), "the late cancelled run closed the resend's stream"
-        assert not mock_store.end_turn.called, "the late cancelled run cleared needs_response under the resend"
-        assert await fake_redis.get("autometa:running:c1") == "worker-preparing-the-resend"
+        sweep = asyncio.create_task(runner._sweep_loop())
+        await until(lambda: mock_store.close_turn.called)
+        await stop(sweep)
 
     asyncio.run(_run())
 
+    notify_done.assert_not_awaited()
 
-def test_run_agent_surfaces_backend_error_event(runner, mocker):
-    """A backend 'error' event (CLI exit 1 on a dash prompt) must reach the user."""
-    mock_store = patch_store(mocker)
-    mock_msg = mocker.MagicMock()
-    mock_msg.id = 1
-    mock_store.add_message.return_value = mock_msg
 
-    async def err_stream(**kwargs):
-        yield make_event("error", "Process exited with code 1: error: unknown option '- foo'")
-
-    runner.backend.send_message = err_stream
+def test_sweep_survives_a_store_error(runner, mocker, caplog):
+    patch_store(mocker).lost_turns.side_effect = RuntimeError("db blip")
 
     async def _run():
-        await runner._run_agent("c1", "- foo", None, None, make_turn("cli"))
-        stored = [str(c.args) for c in mock_store.add_message.call_args_list]
-        assert any("unknown option" in s for s in stored), "backend error event was dropped; user sees nothing"
+        sweep = asyncio.create_task(runner._sweep_loop())
+        await asyncio.sleep(0.2)
+        alive = not sweep.done()
+        await stop(sweep)
+        return alive
 
-    asyncio.run(_run())
+    with caplog.at_level(logging.ERROR, logger="web.runner"):
+        assert asyncio.run(_run()), "sweep loop died on a store error"
+    assert any("lost-turn sweep failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("end", "outcome"),
+    [
+        (StreamEnd(completed=True, status="ok"), CLEAN),
+        (StreamEnd(completed=False, status="ok"), BUDGET),
+        (StreamEnd(completed=True, status="error"), FAILED),
+        (StreamEnd(completed=False, status="error"), FAILED),
+        (StreamEnd(completed=True, status="error", limit_reset=LIMIT_RESET, limit_message="Limite."), LIMIT),
+        (StreamEnd(completed=True, status="ok", limit_reset=LIMIT_RESET), LIMIT),
+    ],
+)
+def test_turn_outcome(end, outcome):
+    assert turn_outcome(end) == outcome
 
 
 def test_notify_publishes_update(runner, fake_redis):
     async def _run():
         pubsub = fake_redis.pubsub()
         await pubsub.subscribe("autometa:conv:c1")
-        await pubsub.get_message()  # consume subscribe confirmation
+        await pubsub.get_message()
         await runner.notify("c1")
         await asyncio.sleep(0.05)
         msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
@@ -410,45 +1016,38 @@ def test_notify_done_publishes_the_question_it_closes(runner, fake_redis):
     assert asyncio.run(_run()) == ("done:42", "42")
 
 
-def test_a_clean_turn_with_waiting_messages_queues_the_next_turn_without_closing_the_stream(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_store.end_turn.return_value = [Message(id=7, content="q1"), Message(id=8, content="q2")]
-    notify = mocker.patch.object(runner, "notify", new=mocker.AsyncMock())
+@pytest.mark.parametrize("error", [RedisConnectionError("down"), OSError("no route")])
+@pytest.mark.parametrize("signal", [("notify", ("c1",)), ("notify_done", ("c1", 42))])
+def test_a_signal_redis_cannot_take_is_dropped_with_a_warning(runner, mocker, caplog, signal, error):
+    mocker.patch("web.runner.get_redis", side_effect=error)
+    name, args = signal
 
-    async def _run():
-        task = asyncio.create_task(runner._run_agent("c1", "hi", "alice@example.com", None, make_turn("cli")))
-        runner._running["c1"] = task
-        await asyncio.wait_for(task, 1)
-        return await fake_redis.lrange("autometa:tasks", 0, -1), await fake_redis.get("autometa:done:c1")
+    with caplog.at_level(logging.WARNING, logger="web.runner"):
+        asyncio.run(getattr(runner, name)(*args))
 
-    tasks, done = asyncio.run(_run())
-
-    mock_store.end_turn.assert_called_once_with("c1", flush=True)
-    assert [(json.loads(t)["prompt"], json.loads(t)["user_email"]) for t in tasks] == [("q2", "alice@example.com")]
-    assert done is None
-    notify.assert_awaited_with("c1", "queue")
+    assert "not published" in caplog.text
 
 
-def test_a_finished_turn_leaves_the_slot_before_clearing_needs_response(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    seen = {}
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [("submit", ("c1\r\nFAUX", 3, "p")), ("notify", ("c1\r\nFAUX",)), ("notify_done", ("c1\r\nFAUX", 42))],
+)
+def test_a_conversation_id_is_logged_without_its_line_breaks(runner, mocker, caplog, name, args):
+    patch_store(mocker).submit_turn.return_value = False
+    mocker.patch("web.runner.get_redis", side_effect=RedisConnectionError("down"))
 
-    def record(conv_id, flush):
-        seen["slot_free"] = conv_id not in runner._running
-        return []
+    with caplog.at_level(logging.INFO, logger="web.runner"):
+        asyncio.run(getattr(runner, name)(*args))
 
-    mock_store.end_turn.side_effect = record
+    logged = [r.getMessage() for r in caplog.records if "FAUX" in r.getMessage()]
+    assert logged and all("c1FAUX" in line and "\n" not in line for line in logged)
 
-    async def _run():
-        task = asyncio.create_task(runner._run_agent("c1", "hi", None, None, make_turn("cli", question_id=9)))
-        runner._running["c1"] = task
-        await asyncio.wait_for(task, 1)
-        return await fake_redis.get("autometa:done:c1")
 
-    assert asyncio.run(_run()) == "9"
-    assert seen == {"slot_free": True}
+@pytest.mark.parametrize("error", [RedisConnectionError("down"), OSError("no route")])
+def test_an_engine_is_not_held_as_limited_when_redis_is_unreachable(mocker, error):
+    mocker.patch("web.runner.get_redis", side_effect=error)
+
+    assert asyncio.run(is_limited("cli")) is False
 
 
 def test_cleanup_removes_done_key(runner, fake_redis):
@@ -464,421 +1063,13 @@ def test_cleanup_removes_done_key(runner, fake_redis):
 def test_subscribe_receives_messages(runner, fake_redis):
     async def _run():
         pubsub = await runner.subscribe("c1")
-        await pubsub.get_message()  # consume subscribe confirmation
+        await pubsub.get_message()
         await runner.notify("c1")
         await asyncio.sleep(0.05)
         msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
         assert msg is not None and msg["data"] == "update"
         await pubsub.unsubscribe()
         await pubsub.aclose()
-
-    asyncio.run(_run())
-
-
-def test_consumer_picks_task(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_conv = mocker.MagicMock()
-    mock_conv.needs_response = True
-    mock_store.get_conversation.return_value = mock_conv
-
-    async def slow_stream(*a, **kw):
-        await asyncio.sleep(10)
-        yield
-
-    runner.backend.send_message = slow_stream
-
-    async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks",
-            json.dumps({
-                "conv_id": "c1",
-                "prompt": "hello",
-                "history": [],
-                "session_id": None,
-                "user_email": None,
-            }),
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.5)
-        assert "c1" in runner._running
-        consumer.cancel()
-        for t in runner._running.values():
-            t.cancel()
-        await asyncio.gather(consumer, *runner._running.values(), return_exceptions=True)
-
-    asyncio.run(_run())
-
-
-def test_consumer_reads_legacy_sentry_trace_key_for_rolling_deploy(mocker, fake_redis):
-    """In-flight Redis payloads queued before this PR use 'sentry_trace';
-    the consumer must still extract them so traces aren't dropped during deploy."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_conv = mocker.MagicMock()
-    mock_conv.needs_response = True
-    mock_store.get_conversation.return_value = mock_conv
-
-    captured = {}
-
-    async def fake_run_agent(*args, **kwargs):
-        captured["trace_headers"] = args[3]
-
-    mocker.patch.object(runner, "_run_agent", side_effect=fake_run_agent)
-
-    async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks",
-            json.dumps({
-                "conv_id": "c1",
-                "prompt": "hi",
-                "history": [],
-                "sentry_trace": {"sentry-trace": "abc-1"},
-            }),
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.3)
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
-
-    asyncio.run(_run())
-    assert captured["trace_headers"] == {"sentry-trace": "abc-1"}
-
-
-def test_consumer_prefers_new_trace_headers_key_over_legacy(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_conv = mocker.MagicMock()
-    mock_conv.needs_response = True
-    mock_store.get_conversation.return_value = mock_conv
-
-    captured = {}
-
-    async def fake_run_agent(*args, **kwargs):
-        captured["trace_headers"] = args[3]
-
-    mocker.patch.object(runner, "_run_agent", side_effect=fake_run_agent)
-
-    async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks",
-            json.dumps({
-                "conv_id": "c1",
-                "prompt": "hi",
-                "history": [],
-                "trace_headers": {"sentry-trace": "new"},
-                "sentry_trace": {"sentry-trace": "legacy"},
-            }),
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.3)
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
-
-    asyncio.run(_run())
-    assert captured["trace_headers"] == {"sentry-trace": "new"}
-
-
-def test_consumer_skips_stale_task(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_conv = mocker.MagicMock()
-    mock_conv.needs_response = False
-    mock_store.get_conversation.return_value = mock_conv
-
-    async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks",
-            json.dumps({
-                "conv_id": "stale",
-                "prompt": "old",
-                "history": [],
-                "session_id": None,
-                "user_email": None,
-            }),
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.5)
-        assert "stale" not in runner._running
-        assert await fake_redis.llen("autometa:tasks") == 0
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
-
-    asyncio.run(_run())
-
-
-def test_consumer_survives_task_handling_exception(mocker, fake_redis):
-    """A transient error on one task must not kill the loop; it must keep serving the next task."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    good_conv = mocker.MagicMock()
-    good_conv.needs_response = True
-    mock_store.get_conversation.side_effect = [RuntimeError("db connection lost"), good_conv]
-    mock_store.get_engine_state.return_value = {"session_id": None, "seen_through": None}
-
-    async def slow_stream(*a, **kw):
-        await asyncio.sleep(10)
-        yield
-
-    runner.backend.send_message = slow_stream
-
-    async def _run():
-        for cid in ("boom", "good"):
-            await fake_redis.rpush("autometa:tasks", json.dumps({"conv_id": cid, "prompt": "p", "history": []}))
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(1.0)
-        assert "good" in runner._running, "consumer died on the first task's exception; the next task was never served"
-        consumer.cancel()
-        for t in runner._running.values():
-            t.cancel()
-        await asyncio.gather(consumer, *runner._running.values(), return_exceptions=True)
-
-    asyncio.run(_run())
-
-
-def test_consumer_survives_when_recovery_also_fails(mocker, fake_redis):
-    """A sustained outage makes the recovery I/O fail too; the loop must still survive and serve the next task."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    good_conv = mocker.MagicMock()
-    good_conv.needs_response = True
-    mock_store.get_conversation.side_effect = [RuntimeError("db down"), good_conv]
-    mock_store.end_turn.side_effect = RuntimeError("db still down")
-    mock_store.get_engine_state.return_value = {"session_id": None, "seen_through": None}
-
-    async def slow_stream(*a, **kw):
-        await asyncio.sleep(10)
-        yield
-
-    runner.backend.send_message = slow_stream
-
-    async def _run():
-        for cid in ("boom", "good"):
-            await fake_redis.rpush("autometa:tasks", json.dumps({"conv_id": cid, "prompt": "p", "history": []}))
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(1.0)
-        assert "good" in runner._running, "loop died when its own recovery I/O failed"
-        consumer.cancel()
-        for t in runner._running.values():
-            t.cancel()
-        await asyncio.gather(consumer, *runner._running.values(), return_exceptions=True)
-
-    asyncio.run(_run())
-
-
-def test_dod_1_consumer_keeps_retrying_when_redis_stops_answering(silent_redis, caplog):
-    """Sur une file muette, chaque attente de la boucle lève au lieu de la figer, et la boucle recommence."""
-    runner = TaskRunner()
-
-    async def _run():
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(2)
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
-
-    with caplog.at_level(logging.ERROR, logger="web.runner"):
-        asyncio.run(_run())
-    assert sum("consumer loop failed" in r.getMessage() for r in caplog.records) >= 2
-
-
-@pytest.fixture
-def refused_redis(mocker):
-    """Redis dont le port refuse la connexion."""
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        port = server.getsockname()[1]
-    mocker.patch("web.config.REDIS_URL", f"redis://127.0.0.1:{port}/0")
-    mocker.patch("web.redis_conn._pool", None)
-
-
-@pytest.mark.parametrize("loop", ["_consumer_loop", "_heartbeat_loop", "_sweep_loop"])
-def test_dod_4_background_loops_survive_starting_while_redis_is_down(refused_redis, loop):
-    """Chaque boucle survit à une file injoignable dès sa première vérification de connexion."""
-
-    async def _run():
-        await get_redis()
-        task = asyncio.create_task(getattr(TaskRunner(), loop)())
-        await asyncio.sleep(1)
-        alive = not task.done()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        return alive
-
-    assert asyncio.run(_run())
-
-
-def test_dod_4_startup_succeeds_while_redis_is_down_with_conversations_to_release(mocker, refused_redis):
-    """Le démarrage aboutit quand la file est injoignable et que des conversations restent à débloquer."""
-    mocker.patch("web.runner.get_agent")
-    mocker.patch("web.runner.schema_ready", return_value=True)
-    patch_store(mocker).get_running_conversation_ids.return_value = ["c1"]
-    runner = TaskRunner()
-
-    async def _run():
-        await runner.startup()
-        await asyncio.sleep(1)
-        loops = [runner._consumer_task, runner._heartbeat_task, runner._sweep_task, runner._memory_guard_task]
-        alive = [not task.done() for task in loops]
-        for task in loops:
-            task.cancel()
-        await asyncio.gather(*loops, return_exceptions=True)
-        return alive
-
-    assert asyncio.run(_run()) == [True, True, True, True]
-
-
-def test_consumer_recovers_and_notifies_on_setup_failure(mocker, fake_redis):
-    """A task erroring mid-setup is un-stuck (needs_response + running key), the user is told, the stream closes."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_store.last_user_message_id.return_value = 0
-    conv = mocker.MagicMock()
-    conv.needs_response = True
-    mock_store.get_conversation.return_value = conv
-    mocker.patch("web.runner.prepare_turn", side_effect=RuntimeError("s3 unreachable"))
-
-    async def _run():
-        await fake_redis.rpush(
-            "autometa:tasks", json.dumps({"conv_id": "boom", "prompt": "p", "history": [], "session_id": "s1"})
-        )
-        consumer = asyncio.create_task(runner._consumer_loop())
-        await asyncio.sleep(0.3)
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
-        mock_store.end_turn.assert_any_call("boom", flush=False)
-        assert not await fake_redis.exists("autometa:running:boom"), "running key left behind for the failed conv"
-        assert any(
-            c.args[0] == "boom" and c.args[1] == "assistant" and "erreur" in c.args[2].lower()
-            for c in mock_store.add_message.call_args_list
-        ), "no error message was shown to the user"
-        assert await runner.is_done("boom", 0), "stream never closed; client waits forever"
-
-    asyncio.run(_run())
-
-
-def test_run_agent_notifies_and_cleans_up(runner, mocker, fake_redis):
-    mock_store = patch_store(mocker)
-    mock_msg = mocker.MagicMock()
-    mock_msg.id = 42
-    mock_store.add_message.return_value = mock_msg
-
-    events = [make_event("assistant", "Hello")]
-
-    async def mock_stream(*args, **kwargs):
-        for e in events:
-            yield e
-
-    runner.backend.send_message = mock_stream
-
-    async def _run():
-        await runner._run_agent("c1", "prompt", None, None, make_turn("cli"))
-        mock_store.end_turn.assert_called_with("c1", flush=False)
-        assert await runner.is_done("c1", 1)
-
-    asyncio.run(_run())
-
-
-def test_run_agent_clears_needs_response_on_error(runner, mocker, fake_redis):
-    mock_store = patch_store(mocker)
-
-    async def mock_stream(*args, **kwargs):
-        raise RuntimeError("boom")
-        yield  # noqa: F841
-
-    runner.backend.send_message = mock_stream
-
-    async def _run():
-        await runner._run_agent("c1", "prompt", None, None, make_turn("cli"))
-        mock_store.end_turn.assert_called_with("c1", flush=False)
-        assert await runner.is_done("c1", 1)
-
-    asyncio.run(_run())
-
-
-def test_startup_clears_stuck_conversations(runner, mocker, fake_redis):
-    mock_store = patch_store(mocker)
-    mocker.patch("web.runner.schema_ready", return_value=True)
-    mock_store.get_running_conversation_ids.return_value = ["c1", "c2"]
-
-    async def _run():
-        await runner._recover_stuck(fake_redis)
-        assert mock_store.add_message.call_count == 2
-
-    asyncio.run(_run())
-
-
-def test_startup_skips_recovery_on_unmigrated_db(runner, mocker, fake_redis):
-    """Fresh review-app DB: the schema is created by postdeploy, which Scalingo runs only after the
-    container has booted. Recovery must skip the missing table so boot succeeds instead of crashing."""
-    mock_store = patch_store(mocker)
-    mocker.patch("web.runner.schema_ready", return_value=False)
-
-    async def _run():
-        await runner._recover_stuck(fake_redis)
-
-    asyncio.run(_run())
-    mock_store.get_running_conversation_ids.assert_not_called()
-
-
-def test_reconcile_clears_aged_stuck_conversations(mocker, fake_redis):
-    """Periodic reconcile must query with the age threshold (race protection) and clear dead-worker convs."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_store.last_user_message_id.return_value = 0
-    mock_store.get_running_conversation_ids.return_value = ["zombie"]
-
-    async def _run():
-        cleared = await runner._reconcile_stuck(fake_redis, min_age_seconds=300, note="*Interrompu.*")
-        mock_store.get_running_conversation_ids.assert_called_once_with(older_than_seconds=300)
-        mock_store.end_turn.assert_called_once_with("zombie", flush=False)
-        mock_store.add_message.assert_called_once_with("zombie", "assistant", "*Interrompu.*")
-        assert await runner.is_done("zombie", 0), "swept conv's SSE stream was never closed"
-        assert cleared == 1
-
-    asyncio.run(_run())
-
-
-def test_reconcile_skips_conversation_with_live_worker(mocker, fake_redis):
-    """A conversation genuinely running on a live worker must never be cleared by reconcile."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_store.get_running_conversation_ids.return_value = ["live"]
-
-    async def _run():
-        await fake_redis.set("autometa:running:live", "w1")
-        await fake_redis.set("autometa:worker:w1", "1")
-        cleared = await runner._reconcile_stuck(fake_redis, min_age_seconds=300, note="*x*")
-        mock_store.end_turn.assert_not_called()
-        assert cleared == 0
-
-    asyncio.run(_run())
-
-
-def test_reconcile_skips_queued_conversation(mocker, fake_redis):
-    """A stuck conv whose task is still queued is waiting for a slot, not orphaned — keep it."""
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mock_store.get_running_conversation_ids.return_value = ["waiting"]
-
-    async def _run():
-        await fake_redis.rpush("autometa:tasks", json.dumps({"conv_id": "waiting", "prompt": "p", "history": []}))
-        cleared = await runner._reconcile_stuck(fake_redis, min_age_seconds=900, note="*x*", skip_queued=True)
-        mock_store.end_turn.assert_not_called()
-        assert cleared == 0
-
-    asyncio.run(_run())
-
-
-def test_heartbeat_survives_redis_error(mocker, fake_redis):
-    """A Redis blip must not kill the heartbeat — reconcile liveness and the sweep depend on it."""
-    runner = make_runner(mocker, fake_redis)
-    mocker.patch.object(fake_redis, "set", side_effect=RuntimeError("redis blip"))
-
-    async def _run():
-        hb = asyncio.create_task(runner._heartbeat_loop())
-        await asyncio.sleep(0.2)
-        assert not hb.done(), "heartbeat loop died on a Redis error"
-        hb.cancel()
-        await asyncio.gather(hb, return_exceptions=True)
 
     asyncio.run(_run())
 
@@ -1064,7 +1255,7 @@ def test_tool_span_is_current_between_tool_use_and_tool_result(mocker, fake_redi
     runner = make_runner(mocker, fake_redis)
     runner.backend.send_message = stream
 
-    asyncio.run(runner._run_agent("c1", "p", None, None, make_turn("cli")))
+    asyncio.run(runner._run_turn(make_running()))
 
     spans_by_name = {s.name: s for s in exporter.get_finished_spans()}
     tool_span_id = spans_by_name["agent.tool"].context.span_id
@@ -1073,7 +1264,7 @@ def test_tool_span_is_current_between_tool_use_and_tool_result(mocker, fake_redi
     )
 
 
-def test_run_agent_tool_call_budget_exceeded(mocker, fake_redis):
+def test_run_turn_tool_call_budget_exceeded(mocker, fake_redis):
     runner = make_runner(mocker, fake_redis)
     mocker.patch("web.runner.config.MAX_TOOL_CALLS", 3)
     mocker.patch("web.runner.config.TOOL_CALL_WARNING", 2)
@@ -1095,7 +1286,7 @@ def test_run_agent_tool_call_budget_exceeded(mocker, fake_redis):
     runner.backend.send_message = mock_stream
 
     async def _run():
-        await runner._run_agent("c1", "prompt", None, None, make_turn("cli"))
+        await runner._run_turn(make_running())
         # The budget message should have been stored
         budget_calls = [
             call
@@ -1105,11 +1296,12 @@ def test_run_agent_tool_call_budget_exceeded(mocker, fake_redis):
         assert len(budget_calls) == 1
         assert "200" not in budget_calls[0].args[2]  # should use the mocked value 3
         assert "3" in budget_calls[0].args[2]
+        mock_store.close_turn.assert_called_once_with("c1", BUDGET, 4, None)
 
     asyncio.run(_run())
 
 
-def test_run_agent_no_budget_when_disabled(mocker, fake_redis):
+def test_run_turn_no_budget_when_disabled(mocker, fake_redis):
     runner = make_runner(mocker, fake_redis)
     mocker.patch("web.runner.config.MAX_TOOL_CALLS", 0)
     mocker.patch("web.runner.config.TOOL_CALL_WARNING", 0)
@@ -1131,7 +1323,7 @@ def test_run_agent_no_budget_when_disabled(mocker, fake_redis):
     runner.backend.send_message = mock_stream
 
     async def _run():
-        await runner._run_agent("c1", "prompt", None, None, make_turn("cli"))
+        await runner._run_turn(make_running())
         budget_calls = [
             call
             for call in mock_store.add_message.call_args_list
@@ -1183,13 +1375,11 @@ def test_persist_failure_swallows_db_errors(mocker, caplog):
     assert "conv-1" in caplog.text
 
 
-def test_run_agent_emits_completion_log(runner, mocker, caplog):
-    import logging
-
+def test_run_turn_emits_completion_log(runner, mocker, caplog):
     patch_store(mocker)
 
     with caplog.at_level(logging.INFO, logger="web.runner"):
-        asyncio.run(runner._run_agent("c1", "prompt", None, None, make_turn("cli")))
+        asyncio.run(runner._run_turn(make_running()))
 
     matches = [r for r in caplog.records if r.message == "agent.run.completed"]
     assert len(matches) == 1
@@ -1200,9 +1390,7 @@ def test_run_agent_emits_completion_log(runner, mocker, caplog):
     assert isinstance(getattr(record, "agent.duration"), float)
 
 
-def test_run_agent_emits_tool_completion_log(runner, mocker, caplog):
-    import logging
-
+def test_run_turn_emits_tool_completion_log(runner, mocker, caplog):
     async def tool_stream(**kwargs):
         yield make_event("tool_use", {"tool": "bash"})
         yield make_event("tool_result", {"result": "ok"})
@@ -1211,7 +1399,7 @@ def test_run_agent_emits_tool_completion_log(runner, mocker, caplog):
     patch_store(mocker)
 
     with caplog.at_level(logging.INFO, logger="web.runner"):
-        asyncio.run(runner._run_agent("c1", "prompt", None, None, make_turn("cli")))
+        asyncio.run(runner._run_turn(make_running()))
 
     tool_logs = [r for r in caplog.records if r.message == "agent.tool.completed"]
     assert len(tool_logs) == 1
@@ -1225,9 +1413,7 @@ def test_run_agent_emits_tool_completion_log(runner, mocker, caplog):
     assert getattr(run_logs[0], "agent.tool_calls") == 1
 
 
-def test_run_agent_emits_error_status_on_exception(runner, mocker, caplog):
-    import logging
-
+def test_run_turn_emits_error_status_on_exception(runner, mocker, caplog):
     async def failing_stream(**kwargs):
         raise RuntimeError("boom")
         yield  # noqa: F841
@@ -1236,7 +1422,7 @@ def test_run_agent_emits_error_status_on_exception(runner, mocker, caplog):
     patch_store(mocker)
 
     with caplog.at_level(logging.INFO, logger="web.runner"):
-        asyncio.run(runner._run_agent("c1", "prompt", None, None, make_turn("cli")))
+        asyncio.run(runner._run_turn(make_running()))
 
     matches = [r for r in caplog.records if r.message == "agent.run.completed"]
     assert len(matches) == 1
@@ -1322,7 +1508,7 @@ def test_alert_usage_limit_survives_slack_failure(runner, mocker, caplog):
     assert any("usage-limit Slack alert failed" in r.message for r in caplog.records)
 
 
-def test_run_agent_limit_event_stores_verbatim_and_alerts(runner, mocker, fake_redis):
+def test_run_turn_limit_event_stores_verbatim_and_alerts(runner, mocker, fake_redis):
     mock_store = patch_store(mocker)
     mock_store.add_message.return_value = mocker.MagicMock(id=1)
     alert = mocker.patch.object(runner, "_alert_usage_limit_once", mocker.AsyncMock())
@@ -1341,38 +1527,10 @@ def test_run_agent_limit_event_stores_verbatim_and_alerts(runner, mocker, fake_r
 
     runner.backend.send_message = mock_stream
 
-    asyncio.run(runner._run_agent("c1", "prompt", None, None, make_turn("cli")))
+    asyncio.run(runner._run_turn(make_running()))
 
     stored = [c.args for c in mock_store.add_message.call_args_list if c.args[1] == "limit"]
     assert stored == [("c1", "limit", "Vous avez atteint la limite d'utilisation du modèle Claude.")]
     # Not stored as a generic assistant/error message — it renders as its own callout.
     assert not any(a[1] == "assistant" for a in mock_store.add_message.call_args_list)
     alert.assert_awaited_once_with("2026-07-20T17:00:00+00:00")
-
-
-def test_a_redis_failure_at_turn_end_still_clears_needs_response(mocker, fake_redis):
-    runner = make_runner(mocker, fake_redis)
-    mock_store = patch_store(mocker)
-    mocker.patch.object(fake_redis, "delete", side_effect=ConnectionError("redis down"))
-
-    async def _run():
-        task = asyncio.create_task(runner._run_agent("c1", "hi", None, None, make_turn("cli")))
-        runner._running["c1"] = task
-        await asyncio.wait_for(task, 1)
-
-    asyncio.run(_run())
-
-    mock_store.end_turn.assert_called_once_with("c1", flush=False)
-
-
-def test_cancel_closes_the_question_that_was_running(runner, fake_redis, mocker):
-    mock_store = patch_store(mocker)
-    latest = {"question": 5}
-    mock_store.last_user_message_id.side_effect = lambda conv_id: latest["question"]
-    mock_store.end_turn.side_effect = lambda conv_id, flush: latest.update(question=9) or []
-
-    async def _run():
-        await runner.cancel("c1")
-        return await fake_redis.get("autometa:done:c1")
-
-    assert asyncio.run(_run()) == "5"

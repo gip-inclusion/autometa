@@ -1,6 +1,7 @@
 """Configuration for the Autometa web application."""
 
 import os
+import secrets
 from pathlib import Path
 
 import sentry_sdk
@@ -31,6 +32,9 @@ CLAUDE_CLI = os.getenv("CLAUDE_CLI", "claude")
 
 # Retries quand le CLI échoue sur une erreur transitoire de l'API Anthropic (5xx / overloaded).
 CLI_TRANSIENT_MAX_RETRIES = int(os.getenv("AUTOMETA_CLI_TRANSIENT_MAX_RETRIES", "2"))
+
+# Part de la fenêtre du modèle (en %) au-delà de laquelle le moteur principal repart d'un résumé ; 0 = seuil du CLI.
+CONTEXT_RELAY_PCT = int(os.getenv("CONTEXT_RELAY_PCT") or 0)
 
 # Modèle pour les short prompts (titres, tags) — appelé par web.llm_call.
 LLM_MODEL = os.getenv("LLM_MODEL", "claude-haiku-4-5")
@@ -90,21 +94,48 @@ DEFAULT_USER = os.getenv("DEFAULT_USER", "admin@localhost")
 
 # Admin users who can see all conversations (comma-separated emails)
 ADMIN_USERS = [
-    email.strip()
-    for email in os.getenv("ADMIN_USERS", "louisjean.teitelbaum@inclusion.gouv.fr,admin@localhost").split(",")
+    email.strip().lower()
+    for email in os.getenv("ADMIN_USERS", "louisjean.teitelbaum@inclusion.gouv.fr").split(",")
     if email.strip()
 ]
 
-# CORS allowed origins for /api/query (comma-separated URLs)
-CORS_ALLOWED_ORIGINS = {
-    origin.strip()
-    for origin in os.getenv(
-        "CORS_ALLOWED_ORIGINS",
-        "https://matometa.osc-fr1.scalingo.io,https://autometa.inclusion.gouv.fr,"
-        "http://localhost:5000,http://127.0.0.1:5000",
-    ).split(",")
-    if origin.strip()
-}
+# Qui établit l'identité d'une requête : "proxy" (oauth2-proxy devant l'application, en-tête X-Forwarded-Email)
+# ou "app" (connexion OIDC par l'application, session). bin/with_review_app_auth.sh lit la même variable.
+# Why: lue telle quelle, comme par le script de démarrage : une casse ou un espace de trop arrête le démarrage.
+AUTH_MODE = os.getenv("AUTH_MODE") or "proxy"
+if AUTH_MODE not in ("proxy", "app"):
+    raise ValueError(f"AUTH_MODE vaut « {AUTH_MODE} » : seuls « proxy » et « app » sont admis.")
+
+# Why: les réglages de connexion sont ceux d'oauth2-proxy, sous leurs noms : passer d'un mode à l'autre
+# ne demande ni de les recopier ni de les tenir en double.
+OIDC_ISSUER_URL = os.getenv("OAUTH2_PROXY_OIDC_ISSUER_URL", "")
+OIDC_CLIENT_ID = os.getenv("OAUTH2_PROXY_CLIENT_ID", "")
+OIDC_CLIENT_SECRET = os.getenv("OAUTH2_PROXY_CLIENT_SECRET", "")
+# Why: derrière le routeur l'application se voit en http ; l'adresse de retour ne se déduit pas de la requête.
+OIDC_REDIRECT_URL = os.getenv("OAUTH2_PROXY_REDIRECT_URL", "")
+
+# Signe le cookie de session. Why: propre à l'application, jamais le secret du cookie du proxy.
+SESSION_SECRET = os.getenv("SESSION_SECRET", "")
+# Why: un jour, sans prolongation : une personne retirée du fournisseur d'identité n'entre plus le lendemain
+# au plus tard. Chaque jour de plus repasse par lui.
+SESSION_SECONDS = int(os.getenv("SESSION_SECONDS") or 24 * 3600)
+if AUTH_MODE == "app":
+    absent = [
+        name
+        for name, value in {
+            "OAUTH2_PROXY_OIDC_ISSUER_URL": OIDC_ISSUER_URL,
+            "OAUTH2_PROXY_CLIENT_ID": OIDC_CLIENT_ID,
+            "OAUTH2_PROXY_CLIENT_SECRET": OIDC_CLIENT_SECRET,
+            "OAUTH2_PROXY_REDIRECT_URL": OIDC_REDIRECT_URL,
+        }.items()
+        if not value
+    ]
+    if absent or len(SESSION_SECRET) < 32:
+        raise ValueError(
+            f"AUTH_MODE=app demande {', '.join(absent) or 'ses réglages'} et un SESSION_SECRET d'au moins 32 caractères."
+        )
+# Why: hors du mode app personne n'ouvre de session ; un secret tiré au démarrage suffit à monter le middleware.
+SESSION_SECRET = SESSION_SECRET or secrets.token_urlsafe(32)
 
 # Database: PostgreSQL via DATABASE_URL (required)
 DATABASE_URL = (os.getenv("DATABASE_URL") or "").replace("postgres://", "postgresql://")
@@ -172,8 +203,34 @@ if ENV.seeds_fixtures:
     # à une adresse fictive, pour n'entrer dans l'historique d'aucun administrateur réel.
     ADMIN_USERS.append("admin.demo@example.org")
 
+# CORS allowed origins for /api/query (comma-separated URLs)
+# Why: une origine de cette liste lit et écrit sur /api/query avec la session du visiteur ; sur un serveur,
+# une page servie sur le port 5000 du poste du visiteur n'en fait partie que si la variable la nomme.
+CORS_ALLOWED_ORIGINS = {
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "https://matometa.osc-fr1.scalingo.io,https://autometa.inclusion.gouv.fr"
+        + ("" if ENV.is_server else ",http://localhost:5000,http://127.0.0.1:5000"),
+    ).split(",")
+    if origin.strip()
+}
+
+if not ENV.is_server and "ADMIN_USERS" not in os.environ:
+    # Why: l'identité par défaut d'un poste local y est admin ; sur un serveur elle ne l'est jamais.
+    ADMIN_USERS.append("admin@localhost")
+
 # Claude Code OAuth token (injected by oauth-proxy or set manually)
 CLAUDE_CODE_OAUTH_TOKEN = os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
+# Audit des conversations : le modèle qui lit chaque lot, et celui, différent, qui contre-vérifie les incidents graves.
+AUDIT_AUDITOR_MODEL = os.getenv("AUDIT_AUDITOR_MODEL", "fable")
+AUDIT_VERIFIER_MODEL = os.getenv("AUDIT_VERIFIER_MODEL", "opus")
+AUDIT_GROUPER_MODEL = os.getenv("AUDIT_GROUPER_MODEL", "opus")
+# Où l'auteur d'une conversation peut discuter d'une erreur que l'audit lui a signalée.
+AUDIT_DISCUSSION_CHANNEL = os.getenv("AUDIT_DISCUSSION_CHANNEL", "#équipe-autometa")
+# Le ticket qu'un problème accepté devient dans le Backlog unifié : son équipe et son statut de départ.
+AUDIT_TICKET_TEAM = os.getenv("AUDIT_TICKET_TEAM", "Autometa")
+AUDIT_TICKET_STATUS = os.getenv("AUDIT_TICKET_STATUS", "Bac à sable 🏝️")
 
 # Skip CLI auth check (local dev convenience)
 SKIP_CLI_AUTH_CHECK = os.getenv("SKIP_CLI_AUTH_CHECK", "false").lower() == "true"
@@ -301,6 +358,7 @@ MATOMO_TAG_MANAGER_CONTAINER_ID = os.getenv("MATOMO_TAG_MANAGER_CONTAINER_ID", "
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "minishlab/potion-multilingual-128M")
 EMBEDDING_BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", "32"))
 EMBEDDING_CRON_LIMIT = int(os.environ.get("EMBEDDING_CRON_LIMIT", "1000"))
+SIMILAR_CONVERSATIONS_MAX_DISTANCE = float(os.environ.get("SIMILAR_CONVERSATIONS_MAX_DISTANCE", "0.75"))
 
 
 # Why: /tmp est partagé par toutes les conversations du conteneur : chacune y a son dossier de travail, créé par

@@ -5,6 +5,9 @@
   {'href': '/cron', 'section': 'cron', 'icon': 'ri-time-line', 'label': 'Cron', 'tooltip': 'Tâches planifiées récurrentes (rafraîchissement des tableaux de bord, synchronisations)'},
   {'href': '/tag-manager', 'section': 'tag-manager', 'icon': 'ri-price-tag-3-line', 'label': 'Tag Manager', 'tooltip': 'Gestion des balises Matomo Tag Manager (déclencheurs, tags, déploiements)'},
 ] %}
+{% if is_admin %}
+{% set tools = tools + [{'href': '/audit', 'section': 'audit', 'icon': 'ri-shield-check-line', 'label': 'Audit', 'tooltip': "Erreurs relevées par l'audit des conversations, réservé aux administrateurs"}] %}
+{% endif %}
 <span class="sidebar-tools-title">Aller plus loin</span>
 <ul class="nav flex-column">
   {% for tool in tools %}
@@ -17,3 +20,10 @@
   </li>
   {% endfor %}
 </ul>
+{% set me = session_user(request) %}
+{% if me %}
+<form method="post" action="/logout" class="sidebar-session">
+  <span class="sidebar-session-name" title="{{ me.email }}">{{ me.name or me.email }}</span>
+  <button type="submit" class="sidebar-session-logout">Se déconnecter</button>
+</form>
+{% endif %}

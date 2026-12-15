@@ -195,17 +195,26 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     const data = await response.json();
     if (currentConversationId !== convId) return;
 
-    if (response.ok) {
+    if (response.ok && data.status === 'queued') {
+      // Why: a turn this page did not know of was running: the message waits for its end, and the stream this
+      // opens draws it under the thread, with the turn it now follows.
+      bubble?.remove();
+      startStream();
+    } else if (response.ok) {
       // Why: the server's block for the question takes the place of the bubble that bears its id.
       if (bubble) bubble.dataset.msgId = data.after_id;
+      showAddedMembers(data.added);
       startStream();
+      if (document.querySelectorAll('#chatOutput .event-user').length === 1) {
+        loadSimilarConversations(convId);
+      }
     } else if (response.status === 404) {
       await recover({ createNew: true });
     } else {
-      if (data.code === 'conversation_running') {
+      if (data.code === 'conversation_running' || data.code === 'queue_full') {
         bubble?.remove();
         if (draft) appendToComposer(draft);
-        // Why: a turn started elsewhere (another tab) — follow it, so this page can stop it or send later.
+        // Why: a turn started elsewhere that this message cannot wait for — follow it, so this page can stop it.
         startStream();
       }
       showError(data.error || "Erreur lors de l'envoi");
@@ -216,6 +225,37 @@ async function sendToAgent(message, { bubble, draft } = {}) {
   }
 
   setSending(false);
+}
+
+async function loadSimilarConversations(convId) {
+  const container = document.getElementById('similarConversations');
+  if (!container || container.dataset.conversationId === convId) return;
+  container.dataset.conversationId = convId;
+  container.hidden = true;
+
+  try {
+    const response = await fetch(`/api/conversations/${convId}/similar`, { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) return;
+
+    const data = await response.json();
+    if (!container.isConnected || currentConversationId !== convId || !data.conversations.length) return;
+
+    container.innerHTML = `
+        <h2 class="h6">Conversations similaires</h2>
+        <ul class="list-unstyled mb-0">
+          ${data.conversations
+            .map(
+              (conv) => `
+            <li class="mt-2">
+              <a href="/c/${encodeURIComponent(conv.id)}" target="_blank" rel="noopener">${escapeHtml(conv.title || 'Sans titre')}</a>
+            </li>`,
+            )
+            .join('')}
+        </ul>`;
+    container.hidden = false;
+  } catch (error) {
+    console.warn('Failed to load similar conversations:', error);
+  }
 }
 
 // =============================================================================
@@ -273,8 +313,14 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
     if (shown?.served === block.served) continue;
     // Why: the link under the pointer may be replaced, and a removed element never sees the pointer leave.
     outlineSection(null);
+    // Why: a day's line comes with the first block of its day, and a member's line may come from before a question:
+    // either may be there already, as typed. What the page lacks goes before the first block written after it.
+    const written = Number(first.replace('day-', ''));
+    const later = [...chatOutput.querySelectorAll(':scope > .event-block[data-msg-id]')].find(
+      (held) => Number(held.dataset.msgId.split(' ')[0]) >= written,
+    );
     if (shown) shown.replaceWith(block);
-    else chatOutput.appendChild(block);
+    else chatOutput.insertBefore(block, later || null);
     fresh.push(block);
   }
   // Why: a reference comes under an answer long after it; only their row is redone, and what the page drew in the
@@ -317,6 +363,8 @@ function startStream({ quiet = false } = {}) {
   if (!currentConversationId) return;
 
   closeEventSource();
+  // Why: what this stream brings is known to the page; the watch at rest starts again from what it then finds.
+  watched.conversation = null;
 
   if (!quiet) {
     setTurnState('running');
@@ -343,8 +391,18 @@ function startStream({ quiet = false } = {}) {
     brought?.();
   });
 
-  listen('queue', (e) => renderQueue(JSON.parse(e.data).queue));
+  listen('queue', (e) => {
+    const waiting = JSON.parse(e.data);
+    renderQueue(waiting.queue, waiting.others);
+  });
   listen('returned', (e) => takeReturned(convId, JSON.parse(e.data).returned));
+
+  // Why: the reader lost the right to read while the turn ran. The stream stops there, and the page gives way to
+  // the refusal, as it would at its next request.
+  listen('refused', () => {
+    closeEventSource();
+    window.location.reload();
+  });
 
   // Why: the server rotates the stream every few minutes while the agent keeps working.
   listen('timeout', () => startStream({ quiet: turnState === 'idle' }));
@@ -374,6 +432,9 @@ function startStream({ quiet = false } = {}) {
   source.onerror = whileShown(async () => {
     closeEventSource();
     brought?.();
+    // Why: an EventSource does not say why it failed. A plain request to the conversation does: refused, because the
+    // session ended or the conversation is no longer theirs to read, it reloads the page (utils.js).
+    fetch(`/api/conversations/${convId}/tags`).catch(() => {});
 
     if (retryCount >= MAX_RETRIES) {
       if (turnState === 'idle') return;
@@ -478,7 +539,14 @@ async function cancelStream() {
 
   let data = {};
   try {
-    const response = await fetch(`/api/conversations/${convId}/cancel`, { method: 'POST' });
+    // Why: Stop is meant for the turn this page shows; if that one has just ended, the next person's is left alone.
+    const shown = [...document.querySelectorAll('#chatOutput > .event-user')].pop()?.dataset.msgId;
+    const question = Number(shown?.split(' ').pop()) || null;
+    const response = await fetch(`/api/conversations/${convId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(question ? { question } : {}),
+    });
     data = await response.json();
   } catch (error) {
     console.error('Failed to cancel:', error);
@@ -490,7 +558,8 @@ async function cancelStream() {
   setTurnState('idle');
   // Why: the server's last word on the turn — its answer no longer partial, the note that it was interrupted.
   startStream({ quiet: true });
-  showError("Annulé par l'utilisateur");
+  // Why: the turn this page showed had just ended; the one that followed it runs on, and nothing was cancelled.
+  if (data.status !== 'not_running') showError("Annulé par l'utilisateur");
   // Why: only a cancelled turn hands its queue back; otherwise the messages still wait on the server.
   if (data.status === 'cancelled') renderQueue([]);
   takeReturned(convId, data.returned ?? []);
@@ -648,6 +717,26 @@ function _scheduleSpinnerPoll() {
   }
 }
 
+// Why: a page at rest holds no stream, and someone else may write in the conversation: it asks now and then
+// whether a turn runs or a question came, and only then opens the stream that brings what it lacks.
+const watched = { conversation: null, question: null };
+
+async function watchWhileIdle() {
+  const convId = currentConversationId;
+  if (!convId || turnState !== 'idle' || eventSource || sending || document.hidden) return;
+  try {
+    const response = await fetch(`/api/conversations/${convId}/turn`);
+    if (!response.ok) return;
+    const { running, question } = await response.json();
+    if (currentConversationId !== convId || turnState !== 'idle' || eventSource || sending) return;
+    const known = watched.conversation === convId ? watched.question : question;
+    Object.assign(watched, { conversation: convId, question });
+    if (running || question !== known) startStream({ quiet: true });
+  } catch {
+    // Best effort: the next round asks again
+  }
+}
+
 const LOADING_BASE = 'Autometa réfléchit…';
 
 /**
@@ -733,7 +822,7 @@ async function install(convId) {
   // errors, the mark of a link's target. The server's blocks stay; the stream brings again those of a turn that
   // was running.
   for (const child of [...chatOutput.children]) {
-    if (!child.matches('.event-block[data-msg-id]')) child.remove();
+    if (!child.matches('.event-block[data-msg-id], .event-day')) child.remove();
   }
   for (const marked of chatOutput.querySelectorAll('.permalink-target, .permalink-section-outline')) {
     marked.classList.remove('permalink-target', 'permalink-section-outline');

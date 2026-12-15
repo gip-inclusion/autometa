@@ -1,4 +1,4 @@
-"""A conversation as the HTML of its page: questions, answers, report cards, limit notices, action pills; on open and as a turn runs."""
+"""A conversation as the HTML of its page: questions, answers, report cards, limit notices, member lines, action pills; on open and as a turn runs."""
 
 import json
 import logging
@@ -12,7 +12,9 @@ from lib import permalinks
 from lib.answer_html import Link, render_answer, render_user
 from web import conversation_actions
 from web.database import store
+from web.helpers import format_day, to_local
 from web.slack_context import left_out
+from web.stores.conversations import FROM_CHANNEL, MEMBER_LINES
 
 logger = logging.getLogger(__name__)
 
@@ -265,18 +267,27 @@ def reference(action: dict) -> Markup:
     )
 
 
-def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list[tuple[int, str]]]], bool]:
-    """The thread's blocks, each its kind and messages, consecutive agent messages making one answer; whether it ends on one."""
-    grouped, joining = [], False
+def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list[tuple[int, str]]]], int | None]:
+    """The thread's blocks, each its kind and messages, consecutive agent messages making one answer; the one it ends on."""
+    grouped, joining = [], None
     for message_id, kind, content in messages:
-        if kind == "assistant" and joining:
-            grouped[-1][1].append((message_id, content))
-        elif kind in ("user", "assistant", "report", "limit", "slack_context"):
+        if kind == "assistant" and joining is not None:
+            grouped[joining][1].append((message_id, content))
+            continue
+        if kind in ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES):
             grouped.append((kind, [(message_id, content)]))
-        # Why: tool calls show in the sidebar; in the thread they just end the answer being joined.
+        # Why: tool calls show in the sidebar; in the thread they just end the answer being joined. A member's line
+        # written meanwhile does not: it comes after the answer, which goes on.
         if kind in ("user", "assistant", "report", "limit", "slack_context", "tool_use", "tool_result"):
-            joining = kind == "assistant"
+            joining = len(grouped) - 1 if kind == "assistant" else None
     return grouped, joining
+
+
+def written_by(author: str | None, name: str | None, reader: str | None) -> str:
+    """Who wrote a question, as its reader is told: themselves, a name, else the address before its domain."""
+    if not author:
+        return "Auteur inconnu"
+    return "Vous" if author == (reader or "").lower() else name or author.split("@")[0]
 
 
 def thread(
@@ -286,8 +297,17 @@ def thread(
     question: int | None = None,
     actions_before: int = 0,
     rendered: dict | None = None,
+    details: dict | None = None,
+    reader: str | None = None,
 ) -> dict:
     """The blocks holding a message after `after` and the pills of the tool calls answered after it, from a turn's start."""
+    # Why: `details` gives each message its time, its author and their name: a block says when it was written and
+    # whether it opens a new day, a question who asked it. The day before the first block is that of the message
+    # written just before it, which a stream that starts at a turn does not bring.
+    details = details or {}
+    opening = details.get(messages[0][0]) if messages else None
+    earlier = [written for written, _, _ in details.values() if opening and written < opening[0]]
+    day = to_local(max(earlier)).date() if earlier else None
     grouped, joining = grouping(messages)
     place = {message_id: index for index, (_, parts) in enumerate(grouped) for message_id, _ in parts}
     # Why: a tool call is referenced under the answer before it; those made before a turn's first answer go under
@@ -329,17 +349,34 @@ def thread(
     found, last = [], None
     for index, (kind, parts) in enumerate(grouped):
         # Why: the answer a running turn ends on may still grow, and is not yet the turn's final one.
-        partial = question is not None and joining and index == len(grouped) - 1
+        partial = question is not None and index == joining
         key = (kind, tuple(parts), partial, index in alone)
         shown = {"kind": kind, "ids": [message_id for message_id, _ in parts], "partial": partial}
+        written, author, name = details.get(parts[0][0]) or (None, None, None)
+        if written:
+            written = to_local(written)
+            shown["time"] = f"{written:%H:%M}"
+            if written.date() != day:
+                day, shown["day"] = written.date(), format_day(written)
+        if kind == "user":
+            shown["who"] = written_by(author, name, reader) if written else "Vous"
         # Why: the page asks again the last question of its thread; it reads it here, as it was sent.
         if kind == "user":
             shown["question"] = parts[0][1]
             # Why: une demande venue de Slack est suivie du fil qu'elle a repris ; plusieurs parties ensemble le partagent.
-            following = next((later for later, _ in grouped[index + 1 :] if later != "user"), None)
+            following = next((later for later, _ in grouped[index + 1 :] if later not in ("user", *MEMBER_LINES)), None)
             shown["slack"] = following == "slack_context"
         # Why: a block is read whole, so one that `after` cuts is given again from its first message.
-        if parts[-1][0] > after:
+        if parts[-1][0] > after and kind == "member_joined" and parts[0][1] == FROM_CHANNEL:
+            line = "Les membres du canal Slack ont rejoint la conversation."
+            found.append(shown | {"html": Markup("<span>{}</span>").format(line), "references": []})
+        elif parts[-1][0] > after and kind in MEMBER_LINES:
+            who = name or (author or parts[0][1]).split("@")[0]
+            said = (
+                "a rejoint la conversation." if kind == "member_joined" else "ne fait plus partie de la conversation."
+            )
+            found.append(shown | {"html": Markup("<span>{} {}</span>").format(who, said), "references": []})
+        elif parts[-1][0] > after:
             rendered[key] = known.get(key) or block(conv_id, kind, parts, partial, index in alone)
             shown |= rendered[key]
             shown["references"] = [reference(action) for action in references.get(index, [])]
@@ -365,14 +402,15 @@ def finished(conv_id: str, running: bool) -> tuple[list[tuple[int, str, str]], i
     return [message for message in messages if message[0] <= last_id], last_id
 
 
-def output(conv_id: str, running: bool) -> dict:
-    """The finished turns of a conversation and their pills, and the message its stream resumes after."""
+def output(conv_id: str, running: bool, reader: str | None = None) -> dict:
+    """The finished turns of a conversation as `reader` sees them, their pills, and the message its stream resumes after."""
     messages, last_id = finished(conv_id, running)
-    return {**thread(conv_id, messages), "last_id": last_id}
+    shown = thread(conv_id, messages, details=store.get_thread_details(conv_id), reader=reader)
+    return {**shown, "last_id": last_id}
 
 
 def progress(messages: list[tuple[int, str, str]]) -> str:
-    """What the agent is doing, from the last message that says it: a tool call, an answer, an API call retried."""
+    """What the agent is doing, from the last message that says it: a tool call, an answer, an API call retried, a summary."""
     for _, kind, content in reversed(messages):
         if kind == "assistant":
             return "Appel modèle · génération de la réponse"
@@ -383,6 +421,13 @@ def progress(messages: list[tuple[int, str, str]]) -> str:
             status = f" · dernier statut {read['error_status']}" if read.get("error_status") not in (None, "") else ""
             tries = f"{read.get('attempt', '?')}/{read.get('max_retries', '?')}"
             return f"Appel API · tentative {tries}{status} · {read.get('error') or 'erreur'}"
+        if read.get("subtype") == "status":
+            if read.get("status") == "compacting":
+                return (
+                    "Votre conversation est longue : Autometa fait le point pour mieux vous répondre, "
+                    "cela prend un peu plus de temps."
+                )
+            return "Appel modèle · génération de la réponse"
         if kind == "user":
             break
     return ""
@@ -391,8 +436,8 @@ def progress(messages: list[tuple[int, str, str]]) -> str:
 class Live:
     """A conversation as a stream follows it: at each look, the blocks and pills that changed since the last one."""
 
-    def __init__(self, conv_id: str, after: int):
-        self.conv_id, self.after = conv_id, after
+    def __init__(self, conv_id: str, after: int, reader: str | None = None):
+        self.conv_id, self.after, self.reader, self.details = conv_id, after, reader, {}
         kinds = store.get_message_kinds(conv_id)
         reached = min((message_id for message_id, _ in kinds if message_id > after), default=after)
         # Why: read from the start of the turn the page lacks a part of; what a block shows depends on its whole turn.
@@ -417,7 +462,13 @@ class Live:
         question = (
             max((message_id for message_id, kind, _ in messages if kind == "user"), default=0) if running else None
         )
-        shown = thread(self.conv_id, messages, self.after, question, self.actions_before, self.rendered)
+        # Why: a message's time and author never change; they are read again only when a message comes without them.
+        dated = ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)
+        if any(kind in dated and message_id not in self.details for message_id, kind, _ in messages):
+            self.details = store.get_thread_details(self.conv_id)
+        shown = thread(
+            self.conv_id, messages, self.after, question, self.actions_before, self.rendered, self.details, self.reader
+        )
         marks = [(block["ids"], block["html"], block.get("final"), block["partial"]) for block in shown["blocks"]]
         first_look, known = self.sent is None, self.sent or []
         changed = [block for n, block in enumerate(shown["blocks"]) if n >= len(known) or known[n] != marks[n]]

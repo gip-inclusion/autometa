@@ -1,4 +1,4 @@
-"""CLI: propose, create after confirmation, retire an agent; deliver its runs and approve its deliveries."""
+"""CLI: list and show agents, propose, create after confirmation, retire them and delete their jobs; deliver and approve."""
 
 import argparse
 import json
@@ -26,22 +26,40 @@ def main(argv=None) -> int:
     )
     for name, help_text in (
         ("create", "créer ou modifier l'agent, seulement après confirmation dans un message ultérieur"),
-        ("propose-retire", "montrer ce que retirer cette proposition déferait, sans rien retirer"),
-        ("retire", "retirer, seulement après confirmation dans un message ultérieur"),
         ("show", "voir une proposition"),
     ):
         commands.add_parser(name, help=help_text).add_argument("changeset")
+    for name, help_text in (
+        (
+            "propose-retire",
+            "montrer ce que retirer l'agent (--agent) ou défaire une proposition ferait, sans rien retirer",
+        ),
+        ("retire", "retirer l'agent ou défaire la proposition, seulement après confirmation dans un message ultérieur"),
+    ):
+        target = commands.add_parser(name, help=help_text).add_mutually_exclusive_group(required=True)
+        target.add_argument("changeset", nargs="?")
+        target.add_argument("--agent")
+    commands.add_parser("list", help="tous les agents, actifs et retirés, avec leur propriétaire et leur dernier run")
+    commands.add_parser(
+        "show-agent", help="un agent : configuration, consigne, propriétaire, derniers runs"
+    ).add_argument("--agent", required=True)
     commands.add_parser("destinations", help="destinations, modèles, préparations et cadences permis")
     for name, help_text in (
         ("propose-launch", "montrer ce qu'un run lancé maintenant ferait, sans rien lancer"),
         ("launch", "préparations puis run, seulement après confirmation dans un message ultérieur"),
+        ("propose-delete-jobs", "montrer les jobs d'un agent retiré que la suppression enlèverait"),
+        ("delete-jobs", "supprimer ces jobs, seulement après confirmation dans un message ultérieur"),
     ):
         commands.add_parser(name, help=help_text).add_argument("--agent", required=True)
     deliver = commands.add_parser("deliver", help="livrer la sortie d'un run terminé")
     deliver.add_argument("--agent", required=True)
     deliver.add_argument("--run", required=True)
-    for name in ("show-delivery", "approve-delivery"):
-        sub = commands.add_parser(name)
+    for name, help_text in (
+        ("show-delivery", "voir un envoi, son statut et son erreur, sans rien proposer"),
+        ("propose-approve", "montrer l'envoi à approuver ou à réessayer, sans rien envoyer"),
+        ("approve-delivery", "envoyer, seulement après confirmation dans un message ultérieur"),
+    ):
+        sub = commands.add_parser(name, help=help_text)
         sub.add_argument("--agent", required=True)
         sub.add_argument("--delivery", required=True)
     files = {
@@ -67,14 +85,21 @@ def main(argv=None) -> int:
             args.config.read_text(), args.instructions.read_text(), {f.name: f.read_text() for f in args.file}
         ),
         "create": lambda: agents.apply(args.changeset),
-        "propose-retire": lambda: agents.present_retire(args.changeset),
-        "retire": lambda: agents.revert(args.changeset),
+        "propose-retire": lambda: (
+            agents.present_retire_agent(args.agent) if args.agent is not None else agents.present_retire(args.changeset)
+        ),
+        "retire": lambda: agents.retire_agent(args.agent) if args.agent is not None else agents.revert(args.changeset),
         "show": lambda: agents.show(args.changeset),
+        "list": agents.list_agents,
+        "show-agent": lambda: agents.describe(args.agent),
         "destinations": agents.catalogue,
         "propose-launch": lambda: agents.present_launch(args.agent),
         "launch": lambda: agents.launch(args.agent),
+        "propose-delete-jobs": lambda: agents.present_delete_jobs(args.agent),
+        "delete-jobs": lambda: agents.delete_jobs(args.agent),
         "deliver": lambda: agents.deliver_run(args.agent, args.run),
-        "show-delivery": lambda: agents.present_delivery(args.agent, args.delivery),
+        "show-delivery": lambda: agents.show_delivery(args.agent, args.delivery),
+        "propose-approve": lambda: agents.present_delivery(args.agent, args.delivery),
         "approve-delivery": lambda: agents.approve_delivery(args.agent, args.delivery),
         "file": lambda: agents.read_file(args.agent, args.name, args.version),
         "history": lambda: agents.file_history(args.agent, args.name),

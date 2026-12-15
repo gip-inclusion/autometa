@@ -3,11 +3,13 @@
 import re
 
 import pytest
+from starlette.testclient import TestClient
 
 from web.config import ADMIN_USERS
 from web.database import store
 from web.db import get_db
 from web.models import Tag
+from web.routes import conversations
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -47,7 +49,7 @@ def test_list_conversations_only_own(client):
     [
         (ALICE, ALICE, True),
         (ALICE, BOB, False),
-        (None, BOB, True),
+        (None, BOB, False),
     ],
 )
 def test_get_conversation_shared_read_with_is_owner_flag(client, owner, viewer, is_owner):
@@ -56,7 +58,7 @@ def test_get_conversation_shared_read_with_is_owner_flag(client, owner, viewer, 
     r = client.get(f"/api/conversations/{conv.id}", headers=headers(viewer))
 
     assert r.status_code == 200
-    assert r.json()["is_owner"] is is_owner
+    assert (r.json()["is_owner"], r.json()["can_write"]) == (is_owner, is_owner)
 
 
 def test_get_conversation_not_found(client):
@@ -124,6 +126,34 @@ def test_fork_creates_copy_owned_by_forker(client):
     assert [m.content for m in forked.messages] == ["question"]
 
 
+@pytest.mark.parametrize("body", ['{"question": "soon"}', "[1]", "not json"])
+def test_a_stop_whose_question_cannot_be_read_is_refused_and_stops_nothing(client, body):
+    conv = store.create_conversation(user_id=ALICE)
+    store.start_turn(conv.id, "q0")
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), content=body)
+
+    assert r.status_code == 400
+    assert store.get_conversation(conv.id).needs_response
+
+
+def test_a_stop_naming_the_question_of_a_turn_that_ended_leaves_the_running_one(client):
+    conv = store.create_conversation(user_id=ALICE)
+    ended = store.start_turn(conv.id, "q0")
+    store.close_turn(conv.id, "failed")
+    running = store.start_turn(conv.id, "q1")
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), json={"question": ended.id})
+
+    assert r.json() == {"status": "not_running"}
+    assert store.get_conversation(conv.id).needs_response
+
+    r = client.post(f"/api/conversations/{conv.id}/cancel", headers=headers(), json={"question": str(running.id)})
+
+    assert r.json()["status"] == "cancelled"
+    assert not store.get_conversation(conv.id).needs_response
+
+
 def test_cancel_idle_conversation_is_noop(client):
     conv = store.create_conversation(user_id=ALICE)
 
@@ -184,17 +214,15 @@ def test_send_message_requires_content(client, submit_mock):
     assert r.status_code == 400
 
 
-def test_send_message_conflict_while_running(client, submit_mock):
+def test_a_message_sent_while_a_turn_runs_waits_for_its_end_whatever_the_page_knew(client, submit_mock, mocker):
+    mocker.patch("web.routes.conversations.runner.notify", new=mocker.AsyncMock())
     conv = store.create_conversation(user_id=ALICE)
     store.update_conversation(conv.id, needs_response=True)
 
     r = client.post(f"/api/conversations/{conv.id}/messages", headers=headers(), json={"content": "hi"})
 
-    assert r.status_code == 409
-    assert r.json() == {
-        "error": "Une réponse est déjà en cours dans cette conversation.",
-        "code": "conversation_running",
-    }
+    assert (r.status_code, r.json()["status"]) == (200, "queued")
+    assert [e["content"] for e in store.pending_messages(conv.id)] == ["hi"]
     assert store.get_conversation(conv.id).messages == []
     submit_mock.assert_not_called()
 
@@ -218,12 +246,101 @@ def test_send_message_persists_and_submits(client, submit_mock):
 
     assert r.status_code == 200
     assert r.json()["status"] == "started"
-    submit_mock.assert_awaited_once()
 
     updated = store.get_conversation(conv.id, include_messages=True)
+    submit_mock.assert_awaited_once_with(conv.id, updated.messages[0].id, "salut")
     assert updated.needs_response
     assert updated.session_id
     assert [m.content for m in updated.messages] == ["salut"]
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [
+        {"Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Origin": "https://statistiques.example.org"},
+    ],
+    ids=["site frère", "autre site", "Origin étranger sans Sec-Fetch-Site"],
+)
+def test_a_message_forged_from_another_site_is_refused_and_nothing_is_written(app, submit_mock, forged):
+    conv = store.create_conversation(user_id=ALICE)
+    browser = TestClient(app, headers={"Cookie": "_oauth2_proxy=session", "Content-Type": "text/plain"})
+
+    r = browser.post(
+        f"/api/conversations/{conv.id}/messages", headers=headers() | forged, content='{"content": "salut"}'
+    )
+
+    assert (r.status_code, r.json()) == (403, {"detail": "requête venue d'une autre origine"})
+    submit_mock.assert_not_called()
+    updated = store.get_conversation(conv.id, include_messages=True)
+    assert (updated.messages, updated.needs_response) == ([], False)
+
+
+def test_the_same_message_sent_by_the_page_is_written(app, submit_mock):
+    conv = store.create_conversation(user_id=ALICE)
+    browser = TestClient(app, headers={"Cookie": "_oauth2_proxy=session", "Content-Type": "text/plain"})
+
+    r = browser.post(
+        f"/api/conversations/{conv.id}/messages",
+        headers=headers() | {"Sec-Fetch-Site": "same-origin"},
+        content='{"content": "salut"}',
+    )
+
+    assert r.status_code == 200
+    assert [m.content for m in store.get_conversation(conv.id, include_messages=True).messages] == ["salut"]
+
+
+@pytest.mark.parametrize(
+    ("earlier", "opening", "ending"),
+    [
+        (
+            [],
+            "You are editing a knowledge file.",
+            "Current content of x.md:\n---\nvoir {staged_path}\n---\n\nUser request: ajoute",
+        ),
+        (["avant"], "(Reminder: write changes to ", "\n\nUser request: ajoute"),
+    ],
+    ids=["first message", "later message"],
+)
+def test_a_knowledge_conversation_tells_the_agent_where_to_write(
+    client, submit_mock, mocker, tmp_path, earlier, opening, ending
+):
+    mocker.patch("web.routes.conversations.KNOWLEDGE_ROOT", tmp_path)
+    (tmp_path / "x.md").write_text("voir {staged_path}")
+    conv = store.create_conversation(user_id=ALICE, conv_type="knowledge", file_path="x.md")
+    for text in earlier:
+        store.add_message(conv.id, "user", text)
+
+    client.post(f"/api/conversations/{conv.id}/messages", headers=headers(), json={"content": "ajoute"})
+
+    sent = submit_mock.await_args.args[2]
+    assert sent.startswith(opening)
+    assert sent.endswith(ending)
+
+
+def test_the_first_message_titles_the_conversation(mocker):
+    mocker.patch.object(conversations.threading, "Thread", side_effect=lambda target, daemon: mocker.Mock(start=target))
+    ask = mocker.patch.object(conversations.llm, "generate_text", return_value="Candidats en Bretagne")
+    conv = store.create_conversation(user_id=ALICE)
+
+    conversations.generate_conversation_title("combien de candidats en Bretagne ?", conv.id)
+
+    assert ask.call_args.args[0].endswith("de cette demande:\n\ncombien de candidats en Bretagne ?")
+    assert store.get_conversation(conv.id).title == "Candidats en Bretagne"
+
+
+def test_generate_title_asks_for_a_short_title_from_the_whole_conversation(client, mocker):
+    ask = mocker.patch.object(conversations.llm, "generate_text", return_value='"Candidats en Bretagne"')
+    conv = store.create_conversation(user_id=ALICE)
+    store.add_message(conv.id, "user", "combien de candidats ?")
+    store.add_message(conv.id, "assistant", "42")
+
+    client.post(f"/api/conversations/{conv.id}/generate-title", headers=headers())
+
+    assert ask.call_args.args[0].startswith("Ecris un titre court et direct (6-10 mots)")
+    assert ask.call_args.args[0].endswith("\n\nMessage utilisateur 1: combien de candidats ?\n\nDerniere reponse: 42")
+    assert store.get_conversation(conv.id).title == "Candidats en Bretagne"
 
 
 def test_auth_status_reports_backend(client):
@@ -253,7 +370,7 @@ def test_dod_1_send_message_injects_job_mention_context(client, submit_mock, moc
     assert send(client, "relance @veille-dora").status_code == 200
 
     build.assert_called_once_with("relance @veille-dora")
-    assert submit_mock.call_args.args[1] == "[job]\n\nUser request: relance @veille-dora"
+    assert submit_mock.call_args.args[2] == "[job]\n\nUser request: relance @veille-dora"
     assert stored_messages(submit_mock) == ["relance @veille-dora"]
 
 
@@ -267,7 +384,7 @@ def test_send_message_goes_without_job_context_over_budget(client, submit_mock, 
     assert send(client, "relance @veille-dora").status_code == 200
 
     assert wait_for.call_args.kwargs == {"timeout": 5}
-    assert submit_mock.call_args.args[1] == "relance @veille-dora"
+    assert submit_mock.call_args.args[2] == "relance @veille-dora"
 
 
 def test_an_unexpected_job_context_error_releases_the_turn(client, submit_mock, mocker):
@@ -281,13 +398,29 @@ def test_an_unexpected_job_context_error_releases_the_turn(client, submit_mock, 
     submit_mock.assert_not_called()
 
 
+def test_an_unexpected_job_context_error_leaves_alone_the_turn_a_resend_opened_meanwhile(client, submit_mock, mocker):
+    conv_id = store.create_conversation(user_id=ALICE).id
+
+    def stopped_and_resent(content):
+        store.close_turn(conv_id, "stopped")
+        store.start_turn(conv_id, "renvoyé")
+        raise RuntimeError("bug")
+
+    mocker.patch("web.routes.conversations.job_mentions.build_context", side_effect=stopped_and_resent)
+
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": "@veille-dora"})
+
+    assert store.get_conversation(conv_id).needs_response
+
+
 def test_dod_3_send_message_with_unknown_mention_goes_as_written(client, submit_mock, mocker):
     jobs = mocker.patch("lib.job_mentions.jobs")
     jobs.list_pipelines.return_value = [{"id": "p1", "name": "veille-dora", "system_prompt": "x"}]
 
     assert send(client, "et @inconnu ?").status_code == 200
 
-    assert submit_mock.call_args.args[1] == "et @inconnu ?"
+    assert submit_mock.call_args.args[2] == "et @inconnu ?"
     assert stored_messages(submit_mock) == ["et @inconnu ?"]
 
 
@@ -299,7 +432,7 @@ def test_dod_4_send_message_with_mention_launches_nothing(client, submit_mock, m
 
     assert send(client, "relance @veille-dora").status_code == 200
 
-    assert "« oui » explicite" in submit_mock.call_args.args[1]
+    assert "« oui » explicite" in submit_mock.call_args.args[2]
     trigger.assert_not_called()
     jobs.trigger_run.assert_not_called()
 

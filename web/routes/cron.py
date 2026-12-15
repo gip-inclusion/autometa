@@ -9,6 +9,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from web import scalingo
+from web.can import can
 from web.cron import (
     BATCH_START,
     discover_cron_tasks,
@@ -37,7 +38,7 @@ router = APIRouter()
 Slug = Annotated[str, PathParam(pattern=r"^[a-z0-9_-]+$", max_length=100)]
 
 
-@router.get("/cron")
+@router.get("/cron", dependencies=[can("read", "cron")])
 def cron_page(request: Request, user_email: str = Depends(get_current_user)):
     """Cron task dashboard — shows all cron-eligible tasks with status."""
     data = get_sidebar_data(user_email, request)
@@ -96,7 +97,7 @@ def resolve_task(slug: str) -> tuple[dict | None, JSONResponse | None]:
     return task, None
 
 
-@router.post("/api/cron/{slug}/run", status_code=202)
+@router.post("/api/cron/{slug}/run", status_code=202, dependencies=[can("run", "cron")])
 def run_task(slug: Slug):
     """Déclenche un run manuel dans un conteneur dédié — jamais dans le process web."""
     _, error = resolve_task(slug)
@@ -118,7 +119,7 @@ def run_task(slug: Slug):
     return {"slug": slug, "status": "queued", "container": container}
 
 
-@router.post("/api/cron/{slug}/toggle")
+@router.post("/api/cron/{slug}/toggle", dependencies=[can("write", "cron")])
 async def toggle_task(slug: Slug, request: Request):
     """Enable or disable a cron task; the state lives in the database, not in the image."""
     body = await request.body()
@@ -131,7 +132,7 @@ async def toggle_task(slug: Slug, request: Request):
     return {"slug": slug, "enabled": enabled}
 
 
-@router.get("/api/cron/{slug}/script")
+@router.get("/api/cron/{slug}/script", dependencies=[can("read", "cron")])
 def view_script(slug: Slug):
     task, error = resolve_task(slug)
     if error:
@@ -144,7 +145,7 @@ def view_script(slug: Slug):
     return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
 
 
-@router.get("/api/cron/{slug}/logs")
+@router.get("/api/cron/{slug}/logs", dependencies=[can("read", "cron")])
 def task_logs(slug: Slug, limit: int = Query(default=20)):
     runs = get_app_runs(slug, limit=limit)
     return runs

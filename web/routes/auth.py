@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter
 
 from web import config
+from web.can import can
 
 router = APIRouter(prefix="/api/auth")
 
@@ -14,7 +15,7 @@ CREDENTIALS_FILE = Path.home() / ".claude" / ".credentials.json"
 # FIXME(vperron): But the selftest should absolutely have a check for the knowledge bases it knows.
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[can("use", "site")])
 def status():
     """Check whether the agent backend is authenticated."""
     if not config.USES_CLAUDE_CLI:

@@ -2,7 +2,7 @@
 
 import pytest
 
-from web.deps import markdown_filter
+from web.deps import get_current_user, markdown_filter
 
 
 @pytest.mark.parametrize(
@@ -31,3 +31,14 @@ def test_markdown_filter_preserves_formatting():
 
 def test_markdown_filter_handles_none():
     assert str(markdown_filter(None)) == ""
+
+
+@pytest.mark.parametrize(
+    ("headers", "email"),
+    [({"X-Forwarded-Email": "Alice@Example.com"}, "alice@example.com"), ({}, "admin@localhost")],
+)
+def test_the_current_user_is_the_forwarded_address_in_lowercase_and_is_noted_as_seen(mocker, seen, headers, email):
+    mocker.patch("web.deps.config.DEFAULT_USER", "admin@localhost")
+
+    assert get_current_user(mocker.MagicMock(headers=headers)) == email
+    seen.assert_called_once_with(email)
