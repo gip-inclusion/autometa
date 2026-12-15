@@ -33,6 +33,7 @@ __all__ = [
     "slug_key",
     "summary",
     "validate_output",
+    "warning",
 ]
 
 # Why: a production aimed at one of the agent's own files stays in Autometa, so it needs no mode.
@@ -62,6 +63,13 @@ class DeliveryNotPending(ValueError):
     def __init__(self, delivery_id: int, status: str | None, expected: str):
         super().__init__(f"envoi {delivery_id} est {status or 'introuvable'}, attendu {expected}")
         self.status = status
+
+
+def warning(slug: str, owner_email: str, user_email: str | None) -> str | None:
+    """As for a dashboard, anyone decides for another's agent once told whose it is; nothing to tell its owner."""
+    if owner_email.lower() == (user_email or "").lower():
+        return None
+    return f"L'agent {slug} appartient à {owner_email}, pas à vous."
 
 
 def now() -> datetime:

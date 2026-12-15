@@ -26,6 +26,12 @@ STORED_ADDRESSES = [
     ("agent_deliveries", "approved_by"),
     ("user_favorites", "user_id"),
     ("conversation_message_embeddings", "user_id"),
+    ("audit_criteria", "added_by"),
+    ("audit_issues", "decided_by"),
+    ("audit_sends", "recipient_email"),
+    ("audit_sends", "sent_by"),
+    ("audit_findings", "author_email"),
+    ("audit_findings", "grouped_by"),
 ]
 
 # Why: un favori posé sur le même objet sous plusieurs graphies d'une adresse heurterait l'unicité une fois en

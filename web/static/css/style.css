@@ -2254,6 +2254,11 @@ body.has-sidebar {
   flex: 1;
 }
 
+/* Why: sur téléphone les menus déroulants vivent dans la colonne ; sans marge, leurs cases touchent le bord du menu. */
+.filter-sidebar .filter-dropdown-menu .filter-checkbox-item {
+  padding: 0.375rem 1rem;
+}
+
 .filter-sidebar .filter-checkbox-item .filter-count {
   font-size: 0.8125rem;
   color: #adb5bd;
@@ -5263,4 +5268,39 @@ body.no-sidebar .section-header .container-fluid {
 
 .toc-level-4 {
   padding-left: 2rem;
+}
+
+/* Audit : ce qu'Autometa a écrit de faux dans une conversation, et la correction, une fois l'auteur prévenu. */
+.audit-banner {
+  margin: 0.75rem 1rem 0;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid #f0c9a8;
+  border-radius: 0.5rem;
+  background: #fff6ee;
+  color: #6b2d00;
+  font-size: 0.9rem;
+}
+
+.audit-banner > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.audit-banner ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.audit-banner li {
+  white-space: pre-line;
+}
+
+.audit-note {
+  margin-top: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid #c2571a;
+  background: #fff6ee;
+  color: #6b2d00;
+  font-size: 0.9rem;
+  white-space: pre-line;
 }
