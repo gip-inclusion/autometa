@@ -25,6 +25,8 @@ def check_fields(draft: dict) -> None:
         if not isinstance(draft[field], list):
             raise ValueError(f"Le champ {field} du brouillon doit être une liste")
     if draft.get("template"):
+        if draft.get("body"):
+            raise ValueError("Avec un modèle, le contenu va dans sections, pas dans body")
         sections = draft.get("sections")
         if not sections or not isinstance(sections, dict) or not all(isinstance(v, str) for v in sections.values()):
             raise ValueError("Le champ sections du brouillon doit être un objet non vide : rubrique → Markdown")

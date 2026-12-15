@@ -823,6 +823,7 @@ def test_dod_4_resolve_reads_the_template_link_or_id(template, page_id, is_backl
         ({"sections": ["Solution"]}, "Le champ sections du brouillon doit être un objet non vide"),
         ({"sections": {"Solution": ["x"]}}, "Le champ sections du brouillon doit être un objet non vide"),
         ({"tail": ["## Sources"]}, "Le champ tail du brouillon doit être un texte"),
+        ({"body": "Texte"}, "Avec un modèle, le contenu va dans sections, pas dans body"),
         ({"template": "https://www.notion.so/espace/sans-identifiant"}, "Ce n'est pas un lien de page Notion"),
     ],
 )

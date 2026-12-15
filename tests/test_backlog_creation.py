@@ -320,8 +320,8 @@ def test_prepare_refuses_a_recent_ticket_with_the_same_title(mocker):
     assert len(recent["created_time"]["on_or_after"]) == len("2026-10-30T10:00:00+00:00")
 
 
-def section(title, follow_up=False, block_id=None):
-    return templates.Section(title, templates.section_key(title), block_id or title, 3, False, follow_up, [])
+def section(title, follow_up=False, block_id=None, level=3, toggle=False):
+    return templates.Section(title, templates.section_key(title), block_id or title, level, toggle, follow_up, [])
 
 
 PAGE = [section("🌎 Contexte et besoin*"), section("Solution"), section("💬 Espace recette", follow_up=True)]
@@ -357,6 +357,14 @@ def test_dod_6_prepare_from_template_matches_sections_by_normalized_title(mocker
     assert (plan.follow_up, plan.data_source_id, plan.tail) == (["💬 Espace recette"], "ds", [])
 
 
+REFUSAL_PAGE = [
+    *PAGE,
+    section("Contexte", block_id="c1"),
+    section("📍 Contexte", block_id="c2"),
+    section("Détails", level=2, toggle=True),
+]
+
+
 @pytest.mark.parametrize(
     ("sections", "message"),
     [
@@ -370,13 +378,22 @@ def test_dod_6_prepare_from_template_matches_sections_by_normalized_title(mocker
         ({"Contexte": "x"}, "Rubrique ambiguë : Contexte"),
         ({"Solution": "# Titre"}, "le titre ne va pas dans le corps"),
         ({"Solution": "[lien](/relatif)"}, "Lien refusé"),
+        ({"Solution": "x", "solution": "y"}, "Rubrique en double : solution"),
+        ({"Solution": "x\n\n### Sous-titre"}, "Pas de titre dans la rubrique Solution : utiliser du gras ou une liste"),
+        ({"Détails": "## Même niveau"}, "Pas de titre dans la rubrique Détails : utiliser du gras ou une liste"),
+        ({"Détails": "x\n\n# Plus haut"}, "Pas de titre dans la rubrique Détails"),
     ],
 )
 def test_dod_3_prepare_from_template_refuses(mocker, sections, message):
-    page = [*PAGE, section("Contexte", block_id="c1"), section("📍 Contexte", block_id="c2")]
-    setup_template(mocker, sections=page)
+    setup_template(mocker, sections=REFUSAL_PAGE)
     with pytest.raises(ValueError, match=message):
         creation.prepare_from_template(ticket(template="p", sections=sections))
+
+
+def test_dod_3_toggle_section_accepts_deeper_headings(mocker):
+    setup_template(mocker, sections=REFUSAL_PAGE)
+    plan = creation.prepare_from_template(ticket(template="p", sections={"Détails": "### Plus bas\n\nx"}))
+    assert [b["type"] for b in plan.fills[0][1]] == ["paragraph", "heading_3", "paragraph"]
 
 
 @pytest.mark.parametrize(

@@ -237,9 +237,16 @@ def prepare_from_template(ticket: Ticket) -> Plan:
             raise ValueError(f"Rubrique inconnue : {name}. Rubriques : {fillable}")
         if len(found) > 1:
             raise ValueError(f"Rubrique ambiguë : {name}")
-        if found[0].follow_up:
+        target = found[0]
+        if target.follow_up:
             raise ValueError(f"Rubrique de suivi, laissée vide : {name}")
-        fills[found[0].block_id] = blocks
+        if target.block_id in fills:
+            raise ValueError(f"Rubrique en double : {name}")
+        # Why: inséré dans la page, un titre au niveau de la rubrique ou au-dessus y ouvrirait une fausse rubrique.
+        levels = [int(b["type"][-1]) for b in blocks if b["type"] in backlog_templates.HEADINGS]
+        if levels and (not target.toggle or min(levels) <= target.level):
+            raise ValueError(f"Pas de titre dans la rubrique {name} : utiliser du gras ou une liste")
+        fills[target.block_id] = blocks
     ordered = [(s, fills[s.block_id]) for s in sections if s.block_id in fills]
     place_marker(ordered[0][1], autometa_emoji())
     page = notion.notion_request("GET", f"pages/{ticket.template}", version=notion.DATA_SOURCES_VERSION)
