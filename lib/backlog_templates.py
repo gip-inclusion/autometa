@@ -1,6 +1,7 @@
 """Plan d'une page Notion prise pour modèle de ticket : ses rubriques et celles qui servent au suivi."""
 
 from dataclasses import dataclass
+from itertools import takewhile
 
 import httpx
 
@@ -14,6 +15,8 @@ FOLLOW_UP_BLOCKS = ("child_database", "unsupported")
 
 @dataclass(frozen=True)
 class Section:
+    """Rubrique : un titre de la page et ses blocs, ses enfants s'il est repliable, sinon les blocs jusqu'au titre suivant."""
+
     title: str
     key: str
     block_id: str
@@ -40,21 +43,6 @@ def is_follow_up(key: str, blocks: list[dict]) -> bool:
     )
 
 
-def level(heading: dict) -> int:
-    """Niveau d'un titre, 1 pour heading_1."""
-    return int(heading["type"][-1])
-
-
-def section_blocks(blocks: list[dict], index: int) -> list[dict]:
-    """Blocs qui suivent le titre d'indice index, jusqu'au prochain titre de même niveau ou plus haut."""
-    following = []
-    for b in blocks[index + 1 :]:
-        if b["type"] in HEADINGS and level(b) <= level(blocks[index]):
-            break
-        following.append(b)
-    return following
-
-
 def outline(page_id: str) -> list[Section]:
     """Rubriques d'une page : ses titres de premier niveau, chacun avec ses blocs."""
     try:
@@ -75,8 +63,10 @@ def outline(page_id: str) -> list[Section]:
         if toggle:
             content = children(heading["id"]) if heading["has_children"] else []
         else:
-            content = section_blocks(blocks, index)
-        sections.append(Section(title, key, heading["id"], level(heading), toggle, is_follow_up(key, content), content))
+            content = list(takewhile(lambda b: b["type"] not in HEADINGS, blocks[index + 1 :]))
+        sections.append(
+            Section(title, key, heading["id"], int(heading["type"][-1]), toggle, is_follow_up(key, content), content)
+        )
     if not sections:
         raise ValueError("Page sans titre : impossible de s'en servir comme modèle ; utiliser le format Autometa")
     return sections

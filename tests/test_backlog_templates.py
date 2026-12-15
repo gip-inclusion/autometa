@@ -48,21 +48,18 @@ def test_dod_1_outline_reads_flat_and_toggle_sections(mocker):
     ]
 
 
-def test_flat_section_runs_until_a_heading_of_the_same_level_or_higher(mocker):
+def test_dod_1_flat_sections_do_not_overlap(mocker):
     serve(
         mocker,
-        block("heading_2", "Besoin"),
-        block("paragraph", "Décrire le besoin"),
-        block("heading_3", "Détail"),
-        block("paragraph", "Préciser"),
-        block("heading_2", "Solution"),
-        block("paragraph", "Décrire la solution"),
+        block("heading_2", "Suivi"),
+        block("paragraph", "Décrire le suivi"),
+        block("heading_3", "Recette"),
+        block("child_database"),
     )
     sections = templates.outline("p")
-    assert [(s.title, [notion.extract_block_text(b) for b in s.blocks]) for s in sections] == [
-        ("Besoin", ["Décrire le besoin", "Détail", "Préciser"]),
-        ("Détail", ["Préciser"]),
-        ("Solution", ["Décrire la solution"]),
+    assert [(s.title, s.follow_up, [notion.extract_block_text(b) for b in s.blocks]) for s in sections] == [
+        ("Suivi", False, ["Décrire le suivi"]),
+        ("Recette", True, [""]),
     ]
 
 
