@@ -3,14 +3,11 @@
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from sqlalchemy import select
 
 from web import access, identity
 from web.database import store
-from web.db import get_db
 from web.deps import templates
 from web.helpers import validate_conv_id
-from web.models import Agent, AgentDelivery, AgentRun
 
 REFUSED = "Vous n'avez pas accès. Demandez-le à une personne qui l'a, ou à un admin."
 
@@ -19,26 +16,13 @@ REFUSED = "Vous n'avez pas accès. Demandez-le à une personne qui l'a, ou à un
 Refused = access.Refused
 
 
-def delivery(delivery_id: str):
-    """Le propriétaire de l'agent d'un envoi."""
-    if not delivery_id.isdecimal():
-        return None
-    with get_db() as session:
-        return session.execute(
-            select(Agent.owner_email)
-            .join(AgentRun, AgentRun.agent_id == Agent.id)
-            .join(AgentDelivery, AgentDelivery.run_id == AgentRun.id)
-            .where(AgentDelivery.id == int(delivery_id))
-        ).first()
-
-
 def conversation(conv_id: str):
     # Why: un identifiant mal formé ne désigne rien ; il n'est pas donné à la base.
     return store.get_conversation(conv_id, include_messages=False) if validate_conv_id(conv_id) else None
 
 
 # Les choses dont la règle regarde l'objet : le paramètre de l'adresse qui le désigne, et comment le lire.
-ITEMS = {"conversation": ("conv_id", conversation), "delivery": ("delivery_id", delivery)}
+ITEMS = {"conversation": ("conv_id", conversation)}
 
 
 class Can:
