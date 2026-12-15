@@ -9,9 +9,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from lib import backlog, notion
+from lib import backlog, backlog_templates, notion
 from lib.figma import Frame
-from skills.draft_ticket.scripts import author, common, context, create, duplicates, mockup
+from skills.draft_ticket.scripts import author, common, context, create, duplicates, mockup, template
 
 CONTEXT = {
     "generated_at": "2026-10-30T02:00:00+00:00",
@@ -19,6 +19,8 @@ CONTEXT = {
     "types": ["Fonctionnalité"],
     "squads": ["Inclusion"],
     "labels": ["Urgent"],
+    "data_source_id": "ds",
+    "templates": [{"id": "11111111-2222-3333-4444-555555555555", "name": "Ticket PM"}],
     "teams": [
         {
             "id": "e1",
@@ -370,11 +372,11 @@ def test_create_cli_refuses_an_unknown_team(mocker, tmp_path):
         call_main(mocker, create, draft(tmp_path, teams=["Équipe fantôme"]))
 
 
-@pytest.mark.parametrize("name", ["context", "duplicates", "author"])
+@pytest.mark.parametrize("name", ["context", "duplicates", "author", "template"])
 def test_read_scripts_without_backlog_database_say_so(mocker, name):
     script = import_module(f"skills.draft_ticket.scripts.{name}")
     mocker.patch.object(common.config, "NOTION_BACKLOG_DB", None)
-    output = script.run(Namespace(refresh=False, title="x", team=[]))
+    output = script.run(Namespace(refresh=False, title="x", team=[], link=None))
     assert output.startswith("NOTION_BACKLOG_DB absent")
 
 
@@ -489,6 +491,7 @@ def test_author_unreadable_does_not_exit_with_an_error(mocker, error):
         ("duplicates", ["Titre test"], "- T (Cadrage, 1 mots communs) u"),
         ("author", [], "Auteur : Camille"),
         ("mockup", ["https://www.figma.com/board/AAAAAAAAAAAAAAAAAAAAAA/x"], "Lien Figma sans cadre précis"),
+        ("template", [], "- Ticket PM"),
     ],
 )
 def test_read_scripts_cli_print_their_result(mocker, capsys, name, arguments, expected):
@@ -581,7 +584,7 @@ def test_create_without_go_refuses_when_the_ticket_was_just_created(mocker, tmp_
     creation.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["author", "context", "create", "duplicates", "mockup"])
+@pytest.mark.parametrize("name", ["author", "context", "create", "duplicates", "mockup", "template"])
 def test_scripts_run_as_modules_from_the_repository_root(name):
     result = subprocess.run(
         [sys.executable, "-m", f"skills.draft_ticket.scripts.{name}", "--help"],
@@ -685,3 +688,50 @@ def test_dod_4_create_with_go_sends_the_real_payload_to_notion(mocker, tmp_path)
     opening = payload["children"][0]["paragraph"]["rich_text"]
     assert opening[0]["mention"]["custom_emoji"]["id"] == "emoji-1"
     assert opening[2]["text"]["content"] == "Les employeurs gardent l'accès."
+
+
+OTHER_LINK = "https://www.notion.so/espace/Ticket-exemplaire-99999999888877776666555555555555"
+
+
+def setup_template(mocker):
+    mocker.patch.object(common.config, "NOTION_BACKLOG_DB", "db")
+    mocker.patch.object(template.backlog_storage, "current_context", return_value=CONTEXT)
+    sections = [backlog_templates.Section("Contexte", "contexte", "b1", 3, False, False, [])]
+    return mocker.patch.object(template.backlog_templates, "outline", return_value=sections)
+
+
+def test_dod_1_template_script_lists_templates_link_and_autometa_format(mocker):
+    outline = setup_template(mocker)
+    assert template.run(Namespace(link=None)).split("\n") == [
+        "Modèles du Backlog :",
+        "- Ticket PM",
+        "- Coller le lien d'une page",
+        "- Format Autometa (sans modèle)",
+    ]
+    outline.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("link", "header"),
+    [
+        ("11111111-2222-3333-4444-555555555555", "Modèle du Backlog"),
+        ("https://www.notion.so/espace/Ticket-PM-11111111222233334444555555555555?pvs=4", "Modèle du Backlog"),
+        (OTHER_LINK, "Page quelconque : son contenu ne sera pas recopié"),
+    ],
+)
+def test_dod_1_template_script_marks_a_page_outside_the_backlog_templates(mocker, link, header):
+    outline = setup_template(mocker)
+    assert template.run(Namespace(link=link)).split("\n") == [header, "", "- Contexte"]
+    outline.assert_called_once_with(notion.db_id_from_url(link))
+
+
+@pytest.mark.parametrize(
+    ("link", "error", "expected"),
+    [
+        ("https://www.notion.so/espace/sans-identifiant", None, "Ce n'est pas un lien de page Notion"),
+        (OTHER_LINK, ValueError("Page illisible par Autometa"), "Page illisible par Autometa"),
+    ],
+)
+def test_template_script_says_why_a_page_is_not_read(mocker, link, error, expected):
+    setup_template(mocker).side_effect = error
+    assert template.run(Namespace(link=link)).startswith(expected)

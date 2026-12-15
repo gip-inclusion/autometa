@@ -88,6 +88,14 @@ def backlog_schema() -> dict:
     }
 
 
+def list_templates(data_source_id: str) -> list[dict]:
+    """Modèles d'une source de données, nom et identifiant."""
+    response = notion.notion_request(
+        "GET", f"data_sources/{data_source_id}/templates?page_size=100", version=notion.DATA_SOURCES_VERSION
+    )
+    return [{"id": t["id"], "name": t["name"]} for t in response["templates"]]
+
+
 def active_teams(teams_database: str) -> list[dict]:
     """Équipes produit actives."""
     return notion.query_database(
@@ -131,16 +139,19 @@ def recent_titles(team_id: str) -> list[str]:
 
 
 def load_context() -> dict:
-    """Statuts et types du backlog, équipes produit actives, avec leurs épics actifs et leurs titres de tickets récents."""
+    """Schéma et modèles du backlog, équipes produit actives, avec leurs épics actifs et leurs titres de tickets récents."""
     schema = backlog_schema()
     teams = active_teams(schema["teams"])
     epics = active_epics(schema["epics"])
+    data_source_id = notion.data_sources(config.NOTION_BACKLOG_DB)[0]["id"]
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "statuses": schema["statuses"],
         "types": schema["types"],
         "squads": schema["squads"],
         "labels": schema["labels"],
+        "data_source_id": data_source_id,
+        "templates": list_templates(data_source_id),
         "teams": [
             {
                 "id": team["id"],
@@ -164,6 +175,10 @@ def format_context(context: dict) -> str:
         "- Types : " + " ; ".join(context["types"]),
         "- Squads bizdev : " + " ; ".join(context["squads"]),
         "- Labels : " + " ; ".join(context["labels"]),
+        "",
+        "# Modèles du Backlog",
+        "",
+        *(f"- {t['name']}" for t in context["templates"]),
         "",
         "# Équipes produit actives",
         "",
