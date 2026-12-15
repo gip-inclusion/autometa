@@ -543,6 +543,29 @@ def test_dod_3_fills_an_empty_callout_under_the_heading(mocker):
     ]
 
 
+def test_dod_3_a_callout_holding_a_checklist_is_not_the_box_to_fill(mocker):
+    page = [heading("h1", "Solution"), block("c1", "callout", has_children=True)]
+    pages = {"new": page, "c1": [block("t1", "to_do", "Maquette validée", checked=False)]}
+    assert create(mocker, pages, {"Solution": FILLED}) == [
+        (
+            "PATCH",
+            "blocks/new/children",
+            {"children": FILLED, "position": {"type": "after_block", "after_block": {"id": "h1"}}},
+        )
+    ]
+
+
+def test_dod_3_two_sections_with_the_same_title_fill_the_first_only(mocker):
+    page = [heading("h1", "Solution"), heading("h2", "Solution"), block("aide", "paragraph", "Décrire")]
+    assert create(mocker, {"new": page}, {"Solution": FILLED}) == [
+        (
+            "PATCH",
+            "blocks/new/children",
+            {"children": FILLED, "position": {"type": "after_block", "after_block": {"id": "h1"}}},
+        )
+    ]
+
+
 def test_dod_3_inserts_after_a_flat_heading_and_removes_the_help_text(mocker):
     page = [
         heading("h1", "Solution"),
@@ -610,7 +633,13 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
         "new": page,
         "c1": [block("t2", "to_do", "Testé", checked=True), block("t3", "to_do", "Relu", checked=False)],
         "h3": [heading("h5", "Cas limites", level=3, toggle=True), block("ancien3", "paragraph", "Détail")],
-        "h5": [block("t4", "to_do", "Vérifié", checked=True)],
+        "h5": [
+            block("t4", "to_do", "Vérifié", checked=True),
+            block("recette", "paragraph", "Recetté le 3 mars"),
+            block("tg", "toggle", "Étapes", has_children=True),
+        ],
+        "tg": [block("t5", "to_do", "Ouvert", checked=True), block("etape", "bulleted_list_item", "Ouvrir", True)],
+        "etape": [block("sous", "paragraph", "Détail")],
     }
     uncheck = {"to_do": {"checked": False}}
     assert create(mocker, pages, {"Solution": FILLED}, backlog_template=False) == [
@@ -625,6 +654,9 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
         ("PATCH", "blocks/t2", uncheck),
         ("DELETE", "blocks/ancien2", None),
         ("PATCH", "blocks/t4", uncheck),
+        ("DELETE", "blocks/recette", None),
+        ("PATCH", "blocks/t5", uncheck),
+        ("DELETE", "blocks/etape", None),
         ("DELETE", "blocks/ancien3", None),
         ("DELETE", "blocks/note", None),
     ]
@@ -673,3 +705,12 @@ def test_dod_7_error_while_filling_keeps_the_link_and_the_unwritten_sections(moc
         creation.create_from_template(ticket(template="p", is_backlog_template=True))
     assert (raised.value.url, raised.value.missing) == ("https://notion/new", missing)
     assert [w[:2] for w in writes].count(("POST", "pages")) == 1
+
+
+def test_dod_7_unreadable_page_after_creation_gives_the_link(mocker):
+    setup_creation(mocker, {"Solution": FILLED})
+    writes = fake_notion(mocker, {"new": [block("intro", "paragraph", "Sans titre")]})
+    with pytest.raises(creation.PartialTicket) as raised:
+        creation.create_from_template(ticket(template="p", is_backlog_template=True))
+    assert (raised.value.url, raised.value.missing) == ("https://notion/new", ["Solution"])
+    assert [w[:2] for w in writes] == [("POST", "pages")]

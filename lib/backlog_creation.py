@@ -303,10 +303,32 @@ def applied_blocks(page_id: str) -> list[dict]:
     return []
 
 
-def fill(page_id: str, section: backlog_templates.Section, blocks: list[dict]) -> str | None:
+def tree(blocks: list[dict]) -> list[tuple[dict, list]]:
+    """Blocs avec leurs descendants, sans ouvrir une vue liée."""
+    return [
+        (b, tree(backlog_templates.children(b["id"])) if b["has_children"] and b["type"] != "child_database" else [])
+        for b in blocks
+    ]
+
+
+def holds(node: tuple[dict, list]) -> bool:
+    """Bloc à garder : titre, case, vue liée, ou bloc qui en contient un."""
+    block, inner = node
+    return block["type"] in (*backlog_templates.HEADINGS, "to_do", *backlog_templates.FOLLOW_UP_BLOCKS) or any(
+        holds(n) for n in inner
+    )
+
+
+def fill(page_id: str, section: backlog_templates.Section, nodes: list, blocks: list[dict]) -> str | None:
     """Écrit les blocs dans l'encadré vide de la rubrique, sinon sous son titre, et renvoie l'encadré rempli."""
     callout = next(
-        (b["id"] for b in section.blocks if b["type"] == "callout" and not notion.extract_block_text(b).strip()),
+        (
+            block["id"]
+            for block, inner in nodes
+            if block["type"] == "callout"
+            and not notion.extract_block_text(block).strip()
+            and not any(child["type"] == "to_do" for child, _ in inner)
+        ),
         None,
     )
     if callout or section.toggle:
@@ -317,18 +339,17 @@ def fill(page_id: str, section: backlog_templates.Section, blocks: list[dict]) -
     return callout
 
 
-def clean(blocks: list[dict], keep: str | None = None) -> None:
-    """Retire le texte d'aide et décoche les cases, en gardant titres, cases, vues liées et l'encadré `keep`."""
-    kept = (*backlog_templates.HEADINGS, "to_do", *backlog_templates.FOLLOW_UP_BLOCKS)
-    for block in blocks:
-        opened = block["has_children"] and block["type"] in ("callout", *backlog_templates.HEADINGS)
-        inner = backlog_templates.children(block["id"]) if opened and block["id"] != keep else []
-        if block["type"] in kept or block["id"] == keep or any(c["type"] == "to_do" for c in inner):
-            for todo in [block, *inner]:
-                if todo["type"] == "to_do" and todo["to_do"].get("checked"):
-                    write("PATCH", f"blocks/{todo['id']}", {"to_do": {"checked": False}})
-        else:
+def clean(nodes: list, keep: str | None = None) -> None:
+    """Retire le texte d'aide à toute profondeur et décoche les cases, en gardant aussi l'encadré `keep`."""
+    for block, inner in nodes:
+        if block["id"] == keep:
+            continue
+        if not holds((block, inner)):
             write("DELETE", f"blocks/{block['id']}")
+            continue
+        if block["type"] == "to_do" and block["to_do"].get("checked"):
+            write("PATCH", f"blocks/{block['id']}", {"to_do": {"checked": False}})
+        clean(inner)
 
 
 def create_from_template(ticket: Ticket) -> tuple[str, str]:
@@ -351,19 +372,22 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
         if not blocks:
             raise PartialTicket(page["url"], ["modèle non appliqué"])
         if not ticket.is_backlog_template:
-            clean(list(takewhile(lambda b: b["type"] not in backlog_templates.HEADINGS, blocks)))
+            clean(tree(list(takewhile(lambda b: b["type"] not in backlog_templates.HEADINGS, blocks))))
         for section in backlog_templates.outline(page["id"]):
+            if section.key not in fills and ticket.is_backlog_template:
+                continue
+            nodes = tree(section.blocks)
+            callout = None
             if section.key in fills:
-                title, content = fills[section.key]
-                callout = fill(page["id"], section, content)
+                title, content = fills.pop(section.key)
+                callout = fill(page["id"], section, nodes, content)
                 missing.remove(title)
-                clean(section.blocks, keep=callout)
-            elif not ticket.is_backlog_template:
-                clean(section.blocks)
+            clean(nodes, keep=callout)
         if plan.tail:
             write("PATCH", f"blocks/{page['id']}/children", {"children": plan.tail})
             missing.remove(TAIL)
-    except (httpx.HTTPError, notion.NotionRateLimitError) as error:
+    # Why: après la création, une page illisible ou sans titre doit rendre le lien, pas « rien n'est créé ».
+    except (httpx.HTTPError, notion.NotionRateLimitError, ValueError) as error:
         logger.warning("Remplissage du ticket %s interrompu : %s", page["id"], error)
         raise PartialTicket(page["url"], missing) from error
     if missing:
