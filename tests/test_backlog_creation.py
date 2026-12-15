@@ -46,7 +46,7 @@ def test_dod_5_build_properties_sets_squads_labels_and_doc_update():
         ticket(squads=["S1"], labels=["L1"], doc_update=True), schema(squads=["S1"], labels=["L1"])
     )
     assert props["Squad(s) bizdev"] == {"multi_select": [{"name": "S1"}]}
-    assert props["Label"] == {"multi_select": [{"name": "L1"}]}
+    assert props["Label "] == {"multi_select": [{"name": "L1"}]}
     assert props["Documentation à maj"] == {"checkbox": True}
 
 
@@ -61,7 +61,7 @@ def test_dod_5_build_properties_refuses_values_outside_the_schema(fields, messag
 
 def test_build_properties_omits_empty_extra_fields():
     props = creation.build_properties(ticket(), schema(squads=["S1"], labels=["L1"]))
-    assert not {"Squad(s) bizdev", "Label", "Documentation à maj"} & props.keys()
+    assert not {"Squad(s) bizdev", "Label ", "Documentation à maj"} & props.keys()
 
 
 @pytest.mark.parametrize(

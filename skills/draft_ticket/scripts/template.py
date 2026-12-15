@@ -14,7 +14,7 @@ def run(args: argparse.Namespace) -> str:
     if not args.link:
         return "\n".join([
             "Modèles du Backlog :",
-            *(f"- {t['name']}" for t in context["templates"]),
+            *(f"- {t['name']} — {t['id']}" for t in context["templates"]),
             "- Coller le lien d'une page",
             "- Format Autometa (sans modèle)",
         ])

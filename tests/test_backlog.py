@@ -67,7 +67,7 @@ def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
             "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}, {"name": "Annulé"}]}},
             "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Bug"}]}},
             "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": [{"name": "Inclusion"}]}},
-            "Label": {"type": "multi_select", "multi_select": {"options": [{"name": "Urgent"}, {"name": "UX"}]}},
+            "Label ": {"type": "multi_select", "multi_select": {"options": [{"name": "Urgent"}, {"name": "UX"}]}},
         },
         "data_sources": [{"id": "ds", "name": "Backlog"}],
     }
@@ -156,7 +156,7 @@ def test_format_context_lists_allowed_statuses_types_and_sorted_teams():
         "# Backlog unifié (au 2026-10-30)\n\n"
         "- Statuts proposables : Bac à sable 🏝️ ; Cadrage\n- Types : Fonctionnalité ; Bug\n"
         "- Squads bizdev : Inclusion\n- Labels : Urgent ; UX\n\n"
-        "# Modèles du Backlog\n\n- Ticket PM\n- Bug\n\n"
+        "# Modèles du Backlog\n\n- Ticket PM — m1\n- Bug — m2\n\n"
         "# Équipes produit actives\n\n"
         "## Emplois\n- Épics actifs : RUN EMPLOIS\n- Tickets récents : aucun\n\n"
         "## Prescription\n- Tickets récents :\n  - Modale DORA\n"

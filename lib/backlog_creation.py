@@ -83,7 +83,8 @@ def build_properties(ticket: Ticket, schema: dict) -> dict:
     }
     for name, values, options, kind in (
         ("Squad(s) bizdev", ticket.squads, "squads", "Squad inconnue"),
-        ("Label", ticket.labels, "labels", "Label inconnu"),
+        # Why: the Notion column name ends with a space
+        ("Label ", ticket.labels, "labels", "Label inconnu"),
     ):
         if values and not set(values) <= set(schema[options]):
             valid = ", ".join(schema[options])

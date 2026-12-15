@@ -640,7 +640,7 @@ def notion_answers(method, path, payload=None, version=None):
                 "Statut": {"select": {"options": [{"name": "Cadrage"}, {"name": "𝗗𝗘𝗩 En prod"}]}},
                 "Type": {"multi_select": {"options": [{"name": "Fonctionnalité"}]}},
                 "Squad(s) bizdev": {"multi_select": {"options": []}},
-                "Label": {"multi_select": {"options": []}},
+                "Label ": {"multi_select": {"options": []}},
             }
         },
         ("POST", "databases/teams-db/query"): {"results": [{"id": "e1", "properties": title}], "has_more": False},
@@ -704,7 +704,7 @@ def test_dod_1_template_script_lists_templates_link_and_autometa_format(mocker):
     outline = setup_template(mocker)
     assert template.run(Namespace(link=None)).split("\n") == [
         "Modèles du Backlog :",
-        "- Ticket PM",
+        "- Ticket PM — 11111111-2222-3333-4444-555555555555",
         "- Coller le lien d'une page",
         "- Format Autometa (sans modèle)",
     ]

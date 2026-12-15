@@ -84,7 +84,7 @@ def backlog_schema() -> dict:
         "statuses": [o["name"] for o in props["Statut"]["select"]["options"]],
         "types": [o["name"] for o in props["Type"]["multi_select"]["options"]],
         "squads": [o["name"] for o in props["Squad(s) bizdev"]["multi_select"]["options"]],
-        "labels": [o["name"] for o in props["Label"]["multi_select"]["options"]],
+        "labels": [o["name"] for o in props["Label "]["multi_select"]["options"]],
     }
 
 
@@ -178,7 +178,7 @@ def format_context(context: dict) -> str:
         "",
         "# Modèles du Backlog",
         "",
-        *(f"- {t['name']}" for t in context["templates"]),
+        *(f"- {t['name']} — {t['id']}" for t in context["templates"]),
         "",
         "# Équipes produit actives",
         "",
