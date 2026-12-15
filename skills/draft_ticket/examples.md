@@ -66,7 +66,7 @@ Les exemples 1 à 3 sont tirés de vrais tickets, réécrits dans la forme sans 
 
 ## Exemple 4 : au modèle choisi par l'auteur
 
-Rubriques de la page (fictives) : `Contexte`, `Besoin`, `Ce qu'on livre`, `Points d'attention`, `Espace recette (suivi : ne pas remplir)`. L'entrée ne dit rien des points d'attention : la rubrique est absente du brouillon, ses cases restent décochées.
+Modèle du Backlog (fictif), rubriques : `Contexte`, `Besoin`, `Ce qu'on livre`, `Points d'attention`, `Espace recette (suivi : ne pas remplir)`. Il pose un Label et un POM. L'auteur, PM de l'équipe destinataire, a un compte Notion : il s'inscrit en POM à la place de celui du modèle. L'entrée ne dit rien des points d'attention : la rubrique est absente du brouillon, ses cases restent décochées.
 
 Proposition dans le chat :
 
@@ -93,7 +93,7 @@ Proposition dans le chat :
 ---
 **Équipe** : Équipe A (produit et écran concernés) · **Épic** : aucun (aucun épic actif ne correspond) · **Statut** : `𝗗𝗘𝗩 Prêt à développer` (règle et textes donnés, pas d'écran à concevoir) · **Type** : Amélioration (changement d'un écran existant) · **Vous** : dans POM (PM de l'équipe destinataire)
 La page pose aussi : Label « Évolution »
-La page posait un autre POM : vous le remplacez.
+Le modèle posait un autre POM : vous le remplacez.
 Je crée le ticket ? Vous pouvez changer les propriétés ou le texte.
 ```
 

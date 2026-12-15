@@ -3,7 +3,7 @@
 import argparse
 
 from lib import backlog_storage, backlog_templates, notion
-from skills.draft_ticket.scripts.common import check_config, run_cli
+from skills.draft_ticket.scripts.common import ORDINARY_PAGE, check_config, run_cli, template_ids
 
 
 def run(args: argparse.Namespace) -> str:
@@ -26,10 +26,10 @@ def run(args: argparse.Namespace) -> str:
         sections = backlog_templates.outline(page_id)
     except ValueError as error:
         return str(error)
-    if page_id in {t["id"] for t in context["templates"]}:
+    if page_id in template_ids(context):
         header = "Modèle du Backlog"
     else:
-        header = "Page quelconque : son contenu ne sera pas recopié"
+        header = ORDINARY_PAGE
     return f"{header}\n\n{backlog_templates.format_outline(sections)}"
 
 

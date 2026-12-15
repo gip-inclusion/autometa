@@ -11,7 +11,7 @@ Règle d'or : **tu n'inventes jamais de solution**. Tout ce que le ticket dit vi
 
 ## Déroulé
 
-1. **Modèle** : un lien de page ou un modèle nommé dans la demande vaut choix, sans question ; pour un modèle nommé, prends son identifiant dans la liste de `python -m skills.draft_ticket.scripts.template`, sans la montrer. Sinon, lance ce script, montre la liste et attends la réponse (question en texte). Puis `python -m skills.draft_ticket.scripts.template "<lien ou identifiant>"` : les rubriques de la page. « Page quelconque » : dis à l'auteur que son contenu ne sera pas recopié, seuls restent ses titres, ses cases décochées et ses vues liées. « Format Autometa (sans modèle) » : forme du § 2.
+1. **Modèle** : un lien de page ou un modèle nommé dans la demande vaut choix, sans question ; pour un modèle nommé, prends son identifiant dans la liste de `python -m skills.draft_ticket.scripts.template`, sans la montrer. Sinon, lance ce script, montre la liste et attends la réponse (question en texte). Puis `python -m skills.draft_ticket.scripts.template "<lien ou identifiant>"` : les rubriques de la page. « Page quelconque » : dis à l'auteur que ni son contenu ni ses propriétés ne sont recopiés ; seuls restent ses titres, ses cases décochées et ses vues liées. « Format Autometa (sans modèle) » : forme du § 2.
 2. **Maquette** : pour chaque lien Figma, `python -m skills.draft_ticket.scripts.mockup "<lien>"`, puis regarde chaque image citée avec l'outil Read. Suis `skills/draft_ticket/mockup.md`.
 3. **Contexte** : `python -m skills.draft_ticket.scripts.context` (statuts proposables, types, squads, labels, modèles, équipes actives, épics actifs, tickets récents).
 4. **Code** : si l'entrée décrit un comportement existant d'un produit dont le dépôt est public, vérifie-le avec le skill `github`. Le constat va dans les sources, avec le chemin du fichier ; jamais en solution, jamais en piste.
@@ -22,7 +22,7 @@ Règle d'or : **tu n'inventes jamais de solution**. Tout ce que le ticket dit vi
 9. **Doublons** : `python -m skills.draft_ticket.scripts.duplicates "<titre>"`.
 10. **Vérification** : écris le brouillon (§ 6) avec Bash, dans le dossier de la conversation : `mkdir -p "/tmp/$AUTOMETA_CONVERSATION_ID" && cat > "/tmp/$AUTOMETA_CONVERSATION_ID/ticket-draft.json" <<'EOF'` … `EOF`. Lance `python -m skills.draft_ticket.scripts.create` (rien n'est créé). Lis « La page pose » et « Le brouillon remplace » (§ 3).
 11. **Proposition** (§ 5). Attends un accord explicite (« go », « crée-le », « ok »). Applique les corrections demandées au brouillon, relance la vérification, et remontre si elles sont importantes.
-12. **Création** : `python -m skills.draft_ticket.scripts.create --go`. Donne le lien du ticket. Le brouillon est supprimé après la création : pour un autre ticket, écris-en un nouveau. Une correction après la création se fait dans Notion, par le lien donné : ne relance jamais `--go` pour corriger.
+12. **Création** : `python -m skills.draft_ticket.scripts.create --go`. Donne le lien du ticket. Le brouillon est supprimé après la création, même incomplète : pour un autre ticket, écris-en un nouveau. Une correction après la création se fait dans Notion, par le lien donné : ne relance jamais `--go` pour corriger.
 
 Si un script répond « Refusé » ou « Notion répond … », corrige et relance la vérification. Après « Statut non proposable », « Type inconnu », « Squad inconnue », « Label inconnu » ou « Relation refusée », relis d'abord le contexte dans Notion (`python -m skills.draft_ticket.scripts.context --refresh`) : un nom a pu changer depuis la dernière synchronisation. Sauf « Un ticket au même titre vient d'être créé » : donne ce lien à l'auteur et ne relance pas, même sous un autre titre. Après « Ticket créé mais incomplet », donne le lien et ce qui manque, à compléter dans Notion : ne relance jamais `--go`. Après « Notion ne répond pas » pendant `--go`, vérifie si le ticket existe (`python -m skills.draft_ticket.scripts.duplicates "<titre>"`, ou dans Notion) avant de relancer.
 
@@ -105,7 +105,7 @@ Pour chacune, la meilleure valeur parmi celles du contexte, suivie d'une raison 
 - **Squad(s) bizdev**, **Label**, **Documentation à maj** : seulement si l'entrée le justifie ; sinon, rien.
 - **Champ de l'auteur** (étape 7).
 
-Les valeurs que pose la page (« La page pose ») restent, sauf celles que le brouillon remplace. Tu ne proposes jamais `Priorité`, `Période`, `Estimation`, un champ calculé ni une personne autre que l'auteur. Si la page pose un POM qui n'est pas l'auteur, signale-le : il restera sur le ticket, sauf si l'auteur s'inscrit en `POM`.
+Modèle du Backlog : les valeurs qu'il pose (« La page pose ») restent, sauf celles que le brouillon remplace. Page quelconque : aucune ne reste, chacune est vidée à la création (« (vidé) » dans « Le brouillon remplace »). Tu ne proposes jamais `Priorité`, `Période`, `Estimation`, un champ calculé ni une personne autre que l'auteur. Si un modèle du Backlog pose un POM qui n'est pas l'auteur, signale-le : il restera sur le ticket, sauf si l'auteur s'inscrit en `POM` avec un compte Notion (sans compte, le POM du modèle reste).
 
 **Doublons** : parmi les candidats du script, ne retiens que ceux qui traitent vraiment du même sujet (deux au plus) ; propose alors de compléter le ticket existant plutôt que d'en créer un. Aucun candidat convaincant : n'en parle pas.
 
@@ -133,8 +133,8 @@ Un point périphérique ouvert (un seuil, un libellé, un cas rare) ne fait pas 
 
 ---
 **Équipe** : <équipe> (<raison>) · **Épic** : <épic ou aucun> (<raison>) · **Statut** : <statut> (<raison>) · **Type** : <type> (<raison>) · <Squad(s) bizdev, Label, Documentation à maj s'il y a lieu, avec leur raison> · **Vous** : dans <champ> (<raison>)
-<au modèle : La page pose aussi : <valeurs de « La page pose » que le brouillon ne remplace pas>>
-<au plus 3 questions : équipe entre deux, maquette validée ?, ticket proche à compléter, lien annoncé mais absent, POM posé par la page>
+<modèle du Backlog : La page pose aussi : <valeurs de « La page pose » que le brouillon ne remplace pas>>
+<au plus 3 questions : équipe entre deux, maquette validée ?, ticket proche à compléter, lien annoncé mais absent, POM posé par le modèle>
 Je crée le ticket ? Vous pouvez changer les propriétés ou le texte.
 ```
 
@@ -165,7 +165,7 @@ Pose les questions en texte (pas d'outil de question). Ne répète pas une quest
 
 Avec `template` : `sections` et `tail`, jamais `body`. Sans `template` : `body`, ni `sections` ni `tail`. `squads`, `labels` et `doc_update` sont absents quand tu ne les proposes pas.
 
-Le script refuse, avant toute écriture : une rubrique inconnue, ambiguë, en double ou de suivi ; un titre dans une rubrique ; une fin de ticket sous un autre titre que les trois admis ; un corps de 100 blocs ou plus, un paragraphe ou une cellule de tableau de 2 000 caractères ou plus (découpe les longs textes recopiés en paragraphes) ; un lien qui n'est pas en `http://` ou `https://`, un lien Figma illisible ; une équipe, un épic, une squad ou un label qui ne correspond pas à Notion. Corrige et relance la vérification.
+Le script refuse, avant toute écriture : une rubrique inconnue, ambiguë, en double, de suivi ou vide ; un titre dans une rubrique ; une fin de ticket sous un autre titre que les trois admis ; un corps de 100 blocs ou plus, un paragraphe ou une cellule de tableau de 2 000 caractères ou plus (découpe les longs textes recopiés en paragraphes) ; un lien qui n'est pas en `http://` ou `https://`, un lien Figma illisible ; une équipe, un épic, une squad ou un label qui ne correspond pas à Notion ; `teams`, `types`, `squads` ou `labels` qui n'est pas une liste de textes, `doc_update` qui n'est pas `true` ou `false`. Corrige et relance la vérification.
 
 ## Liste de vérification finale
 

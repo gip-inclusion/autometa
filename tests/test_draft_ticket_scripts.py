@@ -279,10 +279,21 @@ def test_create_refuses_a_draft_without_a_required_field(mocker, tmp_path, field
     creation.assert_not_called()
 
 
-def test_create_refuses_teams_that_are_not_a_list(mocker, tmp_path):
-    create, _ = setup_create(mocker)
-    with pytest.raises(ValueError, match="doit être une liste"):
-        create.run(Namespace(draft=draft(tmp_path, teams="Emplois"), go=True))
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"teams": "Emplois"}, "Le champ teams du brouillon doit être une liste de textes"),
+        ({"squads": "Inclusion"}, "Le champ squads du brouillon doit être une liste de textes"),
+        ({"labels": [1]}, "Le champ labels du brouillon doit être une liste de textes"),
+        ({"labels": None}, "Le champ labels du brouillon doit être une liste de textes"),
+        ({"doc_update": "oui"}, "Le champ doc_update du brouillon doit être true ou false"),
+    ],
+)
+def test_create_refuses_fields_of_the_wrong_type(mocker, tmp_path, fields, message):
+    create, creation = setup_create(mocker)
+    with pytest.raises(ValueError, match=message):
+        create.run(Namespace(draft=draft(tmp_path, **fields), go=True))
+    creation.assert_not_called()
 
 
 def test_create_without_backlog_database_refuses(mocker, tmp_path):
@@ -716,13 +727,33 @@ def test_dod_1_template_script_lists_templates_link_and_autometa_format(mocker):
     [
         ("11111111-2222-3333-4444-555555555555", "Modèle du Backlog"),
         ("https://www.notion.so/espace/Ticket-PM-11111111222233334444555555555555?pvs=4", "Modèle du Backlog"),
-        (OTHER_LINK, "Page quelconque : son contenu ne sera pas recopié"),
+        (OTHER_LINK, "Page quelconque : ni son contenu ni ses propriétés ne seront recopiés"),
     ],
 )
 def test_dod_1_template_script_marks_a_page_outside_the_backlog_templates(mocker, link, header):
     outline = setup_template(mocker)
     assert template.run(Namespace(link=link)).split("\n") == [header, "", "- Contexte"]
     outline.assert_called_once_with(notion.db_id_from_url(link))
+
+
+def test_template_script_compares_template_ids_like_create(mocker):
+    setup_template(mocker)
+    undashed = {**CONTEXT, "templates": [{"id": "11111111222233334444555555555555", "name": "Ticket PM"}]}
+    mocker.patch.object(template.backlog_storage, "current_context", return_value=undashed)
+    link = "11111111-2222-3333-4444-555555555555"
+    assert template.run(Namespace(link=link)).startswith("Modèle du Backlog")
+    assert create.resolve(
+        {
+            "title": "T",
+            "teams": [CONTEXT["teams"][0]["name"]],
+            "status": "Cadrage",
+            "types": ["Fonctionnalité"],
+            "template": link,
+            "sections": {"Solution": "x"},
+        },
+        undashed,
+        None,
+    ).is_backlog_template
 
 
 @pytest.mark.parametrize(
@@ -784,7 +815,25 @@ def test_dod_6_dry_run_says_a_page_outside_the_backlog_templates_is_not_copied(m
     create, _ = setup_template_create(mocker)
     output = create.run(Namespace(draft=template_draft(tmp_path, template=OTHER_LINK), go=False))
     assert "La page pose : rien\nLe brouillon remplace : rien" in output
-    assert output.endswith("Page quelconque : son contenu ne sera pas recopié")
+    assert output.endswith("Page quelconque : ni son contenu ni ses propriétés ne seront recopiés")
+
+
+def test_dod_5_dry_run_names_relations_and_shows_the_emptied_properties(mocker, tmp_path):
+    properties = {
+        "Nom": {"type": "title", "title": [{"plain_text": "Ticket exemplaire"}]},
+        "Statut": {"type": "select", "select": {"name": "Métier"}},
+        "Pizza team": {"type": "relation", "relation": [{"id": "e1"}, {"id": "e9"}]},
+        "Epic - feuille de route": {"type": "relation", "relation": [{"id": "p1"}]},
+        "POM": {"type": "people", "people": [{"id": "u9", "name": "Quelqu'un"}]},
+    }
+    create, _ = setup_template_create(mocker, properties)
+    output = create.run(Namespace(draft=template_draft(tmp_path, template=OTHER_LINK, epic=None), go=False))
+    team = CONTEXT["teams"][0]["name"]
+    assert (
+        f'La page pose : {{"Statut": "Métier", "Pizza team": ["{team}", "e9"], '
+        '"Epic - feuille de route": ["RUN EMPLOIS"], "POM": ["Quelqu\'un"]}'
+    ) in output
+    assert "Le brouillon remplace : Pizza team, Statut, POM, Epic - feuille de route (vidé)" in output
 
 
 def test_dod_8_draft_without_template_keeps_the_body_path(mocker, tmp_path):
@@ -850,9 +899,11 @@ def test_dod_7_error_while_filling_lists_the_missing_sections(mocker, tmp_path, 
     create, creation = setup_template_create(mocker)
     partial = create.backlog_creation.PartialTicket("https://notion/p", ["Solution", "fin de ticket"])
     mocker.patch.object(create.backlog_creation, "create_from_template", side_effect=partial)
-    call_main(mocker, create, template_draft(tmp_path), "--go")
+    path = template_draft(tmp_path)
+    call_main(mocker, create, path, "--go")
     assert capsys.readouterr().out == (
         "Ticket créé mais incomplet : https://notion/p. Manque : Solution, fin de ticket. "
         "Compléter dans Notion, ne pas relancer --go.\n"
     )
     creation.assert_not_called()
+    assert not Path(path).exists()
