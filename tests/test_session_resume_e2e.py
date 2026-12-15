@@ -1,4 +1,4 @@
-"""End-to-end test: session resume with Redis task runner and parallel conversations."""
+"""End-to-end test: session resume with the task runner and parallel conversations."""
 
 import asyncio
 import contextlib
@@ -8,7 +8,9 @@ import fakeredis.aioredis
 import pytest
 
 from web.agents.base import AgentMessage
+from web.database import Message
 from web.runner import TaskRunner
+from web.stores.turns import Closed, Turn
 
 
 def make_session_store():
@@ -97,7 +99,15 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
     mocker.patch("web.runner.get_agent", return_value=mock_backend)
 
     mock_store = mocker.patch("web.runner.store")
-    mock_store.end_turn.return_value = []
+    # Why: la base est simulée — les tours soumis attendent ici que le consommateur les prenne, dans l'ordre.
+    pending, asked = [], []
+    mock_store.submit_turn.side_effect = lambda conv_id, question_id, prompt, *_: (
+        asked.append(Message(id=question_id, conversation_id=conv_id, type="user", content=prompt))
+        or pending.append(Turn(question_id, conv_id, question_id, prompt, None))
+        or True
+    )
+    mock_store.take_turn.side_effect = lambda worker, busy: pending.pop(0) if pending else None
+    mock_store.close_turn.side_effect = lambda conv_id, outcome, turn_id, note: Closed(turn_id)
     mock_msg = mocker.MagicMock()
     mock_msg.id = 1
     mock_store.add_message.return_value = mock_msg
@@ -110,7 +120,9 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
         "session_id": sessions.get(conv_id),
         "seen_through": None,
     }
-    mock_store.get_messages_since.return_value = [mocker.Mock(id=1, type="user")]
+    mock_store.get_messages_since.side_effect = lambda conv_id, after: [
+        m for m in asked if m.conversation_id == conv_id and m.id > after
+    ]
 
     runner = TaskRunner()
     runner._calls = calls
@@ -120,16 +132,15 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
 
 @contextlib.asynccontextmanager
 async def consumer_running(runner):
-    # Why: un seul consommateur pour tout le test, comme en production. fakeredis laisse courir le BLPOP d'un
-    # consommateur annulé jusqu'à son délai : ce BLPOP orphelin dépilerait la tâche suivante, que personne ne lirait.
     consumer = asyncio.create_task(runner._consumer_loop())
     try:
         yield
     finally:
         consumer.cancel()
-        for t in list(runner._running.values()):
-            t.cancel()
-        await asyncio.gather(consumer, *runner._running.values(), return_exceptions=True)
+        tasks = [running.task for running in runner._running.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(consumer, *tasks, return_exceptions=True)
 
 
 async def wait_for_turns(runner, count):
@@ -148,12 +159,12 @@ def test_single_conversation_two_turns(runner_with_sessions, session_store):
 
     async def _run():
         async with consumer_running(runner):
-            await runner.submit("conv1", "What is IAE?", [], session_id=session_id)
+            await runner.submit("conv1", 1, "What is IAE?")
             await wait_for_turns(runner, 1)
 
             assert f"{session_id}.jsonl" in session_store
 
-            await runner.submit("conv1", "Tell me more", [], session_id=session_id)
+            await runner.submit("conv1", 2, "Tell me more")
             await wait_for_turns(runner, 2)
 
         assert len(runner._calls) == 2
@@ -175,8 +186,8 @@ def test_two_parallel_conversations(runner_with_sessions, session_store):
     runner._sessions.update({"conv-a": "sess-a", "conv-b": "sess-b"})
 
     async def _run():
-        await runner.submit("conv-a", "Question A", [], session_id="sess-a")
-        await runner.submit("conv-b", "Question B", [], session_id="sess-b")
+        await runner.submit("conv-a", 1, "Question A")
+        await runner.submit("conv-b", 2, "Question B")
         async with consumer_running(runner):
             await wait_for_turns(runner, 2)
 
@@ -203,7 +214,7 @@ def test_session_download_called_before_agent(runner_with_sessions, session_stor
     download_spy = mocker.patch("web.runner.session_sync").download_session
 
     async def _run():
-        await runner.submit("conv1", "Follow-up", [], session_id=session_id)
+        await runner.submit("conv1", 1, "Follow-up")
         async with consumer_running(runner):
             await wait_for_turns(runner, 1)
         download_spy.assert_called_once_with(session_id)
@@ -216,7 +227,7 @@ def test_no_session_id_skips_sync(runner_with_sessions, mocker):
     download_spy = mocker.patch("web.runner.session_sync").download_session
 
     async def _run():
-        await runner.submit("conv1", "No session", [])
+        await runner.submit("conv1", 1, "No session")
         async with consumer_running(runner):
             await wait_for_turns(runner, 1)
         download_spy.assert_not_called()

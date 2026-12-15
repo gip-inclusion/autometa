@@ -23,11 +23,27 @@ class Vector(UserDefinedType):
         return f"vector({self.dimensions})"
 
 
+# Why: une colonne qui porte l'adresse d'une personne le déclare ; le renommage d'une adresse les lit ici.
+EMAIL = {"email": True}
+
+
+class User(Base):
+    """Une personne venue par le site ou par Slack ; les colonnes d'adresse ne s'y réfèrent pas par clé étrangère."""
+
+    __tablename__ = "users"
+
+    email: Mapped[str] = mapped_column(Text, primary_key=True, info=EMAIL)
+    name: Mapped[str | None] = mapped_column(Text)
+    slack_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    user_id: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     title: Mapped[str | None] = mapped_column(Text)
     session_id: Mapped[str | None] = mapped_column(Text)
     engine_state: Mapped[dict | None] = mapped_column(JSONB)
@@ -47,7 +63,7 @@ class Conversation(Base):
     pinned_label: Mapped[str | None] = mapped_column(Text)
     flagged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     flag_reason: Mapped[str | None] = mapped_column(Text)
-    flag_user_id: Mapped[str | None] = mapped_column(Text)
+    flag_user_id: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     needs_response: Mapped[int] = mapped_column(Integer, default=0)
     # Why: une conversation ouverte depuis Slack garde son fil, et le message du bot à compléter tant qu'il vit.
     origin: Mapped[str] = mapped_column(Text, nullable=False, default="web", server_default="web")
@@ -57,7 +73,7 @@ class Conversation(Base):
     # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus que ses demandes.
     slack_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Why: un tour se joue au nom de qui l'a demandé ; sans valeur, de la propriétaire de la conversation.
-    turn_user: Mapped[str | None] = mapped_column(Text)
+    turn_user: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -89,6 +105,8 @@ class Message(Base):
     role: Mapped[str] = mapped_column(Text, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     raw_events: Mapped[str | None] = mapped_column(Text)
+    # Why: qui a écrit un message d'utilisateur ; vide pour l'agent et les outils, et quand l'auteur est inconnu.
+    author_email: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # Why: un message parti de la file d'attente a été écrit pendant un tour, avant d'en avoir lu la fin ; NULL sinon.
     queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -108,6 +126,34 @@ class Message(Base):
     )
 
 
+class Turn(Base):
+    __tablename__ = "turns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_email: Mapped[str | None] = mapped_column(Text, info=EMAIL)
+    question_id: Mapped[int | None] = mapped_column(Integer)
+    prompt: Mapped[str | None] = mapped_column(Text)
+    trace_headers: Mapped[dict | None] = mapped_column(JSONB)
+    # opening (réservé, demande à venir), pending (prêt à jouer), running, done
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str | None] = mapped_column(Text)
+    worker: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        # Why: un seul tour ouvert par conversation, garanti par la base et non par la mémoire d'un processus.
+        Index("uq_turns_open", "conversation_id", unique=True, postgresql_where=text("status <> 'done'")),
+        Index("idx_turns_open_status", "status", "id", postgresql_where=text("status <> 'done'")),
+        Index("idx_turns_conversation", "conversation_id", "id"),
+    )
+
+
 class Report(Base):
     __tablename__ = "reports"
 
@@ -119,7 +165,7 @@ class Report(Base):
     tags: Mapped[str | None] = mapped_column(Text)
     original_query: Mapped[str | None] = mapped_column(Text)
     source_conversation_id: Mapped[str | None] = mapped_column(Text)
-    user_id: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     version: Mapped[int] = mapped_column(Integer, default=1)
     archived: Mapped[int] = mapped_column(Integer, default=0)
     notion_url: Mapped[str | None] = mapped_column(Text)
@@ -210,7 +256,7 @@ class Dashboard(Base):
     description: Mapped[str | None] = mapped_column(Text)
     website: Mapped[str | None] = mapped_column(Text)
     category: Mapped[str | None] = mapped_column(Text)
-    first_author_email: Mapped[str] = mapped_column(Text, nullable=False)
+    first_author_email: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
     created_in_conversation_id: Mapped[str | None] = mapped_column(Text)
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     has_api_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -269,7 +315,7 @@ class DashboardPublication(Base):
     dashboard_slug: Mapped[str] = mapped_column(Text, ForeignKey("dashboards.slug", ondelete="CASCADE"), nullable=False)
     publication_id: Mapped[str] = mapped_column(Text, nullable=False)
     environment: Mapped[str] = mapped_column(Text, nullable=False)
-    published_by: Mapped[str] = mapped_column(Text, nullable=False)
+    published_by: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     unpublished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     snapshot_has_cron: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -295,7 +341,7 @@ class UploadedFile(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     conversation_id: Mapped[str | None] = mapped_column(Text, ForeignKey("conversations.id", ondelete="CASCADE"))
-    user_id: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     original_filename: Mapped[str] = mapped_column(Text, nullable=False)
     stored_filename: Mapped[str] = mapped_column(Text, nullable=False)
     storage_path: Mapped[str] = mapped_column(Text, nullable=False)
@@ -376,7 +422,7 @@ class Agent(Base):
     pipeline_id: Mapped[str] = mapped_column(Text, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
-    owner_email: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_email: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
     changeset_id: Mapped[str] = mapped_column(Text, nullable=False)
     cursors: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -396,7 +442,7 @@ class AgentProposal(Base):
     conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
     after_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    decided_by: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("idx_agent_proposals_slug_action", "agent_slug", "action", "status"),)
@@ -444,7 +490,7 @@ class AgentDelivery(Base):
     notion_page_id: Mapped[str | None] = mapped_column(Text)
     notion_page_url: Mapped[str | None] = mapped_column(Text)
     file_version: Mapped[int | None] = mapped_column(Integer)
-    approved_by: Mapped[str | None] = mapped_column(Text)
+    approved_by: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -495,7 +541,7 @@ class UserFavorite(Base):
     __tablename__ = "user_favorites"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    user_id: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
     item_type: Mapped[str] = mapped_column(Text, nullable=False)
     item_id: Mapped[str] = mapped_column(Text, nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -629,7 +675,7 @@ class ConversationMessageEmbedding(Base):
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    user_id: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     role: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(Text, nullable=False)
     content_length: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -696,3 +742,139 @@ class SourceInventoryRun(Base):
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
     item_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+
+
+class AuditRun(Base):
+    """A window of messages the conversation audit covered; the last closed daily run is the watermark."""
+
+    __tablename__ = "audit_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: a window can be closed without being audited; its messages are behind the watermark but never read.
+    audited: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    after_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    stats: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    summary: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # Why: each batch names its conversations and its state, so an interrupted run resumes the batches it lacks.
+    batches: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    error: Mapped[str | None] = mapped_column(Text)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditIssue(Base):
+    """A mechanism behind several findings: what an admin watches, accepts as one ticket, or ignores."""
+
+    __tablename__ = "audit_issues"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: the level above, where to act; many narrow issues read as a few themes.
+    theme: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    criteria: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    signature: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    notion_page_id: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(Text, info=EMAIL)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AuditSend(Base):
+    """What an admin sent about the findings of one conversation: who was told, where, and in which words."""
+
+    __tablename__ = "audit_sends"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    recipient_email: Mapped[str | None] = mapped_column(Text, info=EMAIL)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    slack_channel: Mapped[str | None] = mapped_column(Text)
+    slack_ts: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_by: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AuditFinding(Base):
+    """One error the audit found on one message of a conversation."""
+
+    __tablename__ = "audit_findings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False)
+    # Why: no foreign key, a finding outlives its conversation and is imported where the conversation is absent.
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why: who asked, as known when the finding was recorded; a conversation can change hands or be deleted later.
+    author_email: Mapped[str | None] = mapped_column(Text, info=EMAIL)
+    criterion: Mapped[str] = mapped_column(Text, nullable=False)
+    cause: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    verification: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    correction: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    origin: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    issue_id: Mapped[int | None] = mapped_column(ForeignKey("audit_issues.id", ondelete="SET NULL"))
+    # Why: the admin who put the finding in its issue, or took it out; a run never undoes a grouping made by hand.
+    grouped_by: Mapped[str | None] = mapped_column(Text, info=EMAIL)
+    # Why: the message that told the author; a finding is told once, and shows in its conversation from then on.
+    send_id: Mapped[int | None] = mapped_column(ForeignKey("audit_sends.id", ondelete="SET NULL"))
+    # Why: readers of the conversation see what an admin approved, which may differ from the model's correction.
+    told_correction: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_audit_findings_run", "run_id"),
+        Index("idx_audit_findings_message", "conversation_id", "message_id"),
+        Index("idx_audit_findings_issue", "issue_id"),
+        Index("idx_audit_findings_triage", "status", "severity"),
+    )
+
+
+class AuditObservation(Base):
+    """Something an auditor saw that no criterion of the grid covers; the raw material of new criteria."""
+
+    __tablename__ = "audit_observations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[int | None] = mapped_column(Integer)
+    symptom: Mapped[str] = mapped_column(Text, nullable=False)
+    mechanism: Mapped[str] = mapped_column(Text, nullable=False)
+    why_serious: Mapped[str] = mapped_column(Text, nullable=False)
+    detection: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (Index("idx_audit_observations_run", "run_id"),)
+
+
+class AuditCriterion(Base):
+    """One line of the audit grid: what counts as a finding, and how it is detected."""
+
+    __tablename__ = "audit_criteria"
+
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+    family: Mapped[str] = mapped_column(Text, nullable=False)
+    definition: Mapped[str] = mapped_column(Text, nullable=False)
+    detection: Mapped[str] = mapped_column(Text, nullable=False)
+    message_types: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    pattern: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: a finding on personal data tends to quote the data; its description is shown on the admin page only.
+    personal_data: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    # Why: only some findings say an answer is wrong; one on a secret or a slow query says nothing of its figures.
+    about_content: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    added_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    added_by: Mapped[str] = mapped_column(Text, nullable=False, server_default="", info=EMAIL)

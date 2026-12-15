@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from web.database import store
+from web.stores.turns import FAILED
 
 pytestmark = pytest.mark.browser
 
@@ -284,7 +285,7 @@ def test_a_reference_comes_under_an_answer_without_redrawing_it(conversation: st
     expect(answer.locator(":scope > .action-footnotes:last-child .action-footnote")).to_have_count(1, timeout=10_000)
     expect(page.locator("#chatOutput > .event-assistant[data-probe=kept]")).to_have_count(1)
     assert page.evaluate("window.chartsDrawn") == 1
-    store.end_turn(conversation, flush=False)
+    store.close_turn(conversation, FAILED)
 
 
 def test_a_chart_is_drawn_once_when_its_turn_ends(conversation: str, ask: Callable[[str], None], page: Page):

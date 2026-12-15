@@ -7,6 +7,17 @@ class RateLimited(RuntimeError):
     """Slack answered `ratelimited`: the call may be made again later, nothing was refused."""
 
 
+def lookup_user(token: str, email: str) -> str | None:
+    """The Slack id of the person with this email, or None when the workspace has nobody by that address."""
+    data = httpx.get(
+        "https://slack.com/api/users.lookupByEmail",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"email": email},
+        timeout=10,
+    ).json()
+    return data["user"]["id"] if data.get("ok") else None
+
+
 def post_message(token: str, channel: str, text: str, thread_ts: str | None = None) -> str | None:
     """Poste le message, en réponse au fil `thread_ts` s'il est donné ; renvoie son `ts`, ou None en cas d'échec."""
     payload = {"channel": channel, "text": text}

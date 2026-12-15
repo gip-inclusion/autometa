@@ -26,6 +26,17 @@ def test_app_name_reads_scalingo_app_or_falls_back_to_the_environment(monkeypatc
     importlib.reload(c)
 
 
+def test_an_admin_written_with_capitals_is_read_in_lowercase_like_every_identity(monkeypatch):
+    monkeypatch.setenv("ADMIN_USERS", " Alice.Martin@Example.org ,bob@example.org,")
+
+    importlib.reload(config)
+    admins = config.ADMIN_USERS
+    monkeypatch.undo()
+    importlib.reload(config)
+
+    assert admins[:2] == ["alice.martin@example.org", "bob@example.org"]
+
+
 def test_public_dashboards_buckets_read_deployment_env_var_names():
     # Why: the public buckets are provisioned under PUBLIC_DASHBOARDS_BUCKET_<ENV>
     # (conftest sets those names); a divergent key silently resolves to None and

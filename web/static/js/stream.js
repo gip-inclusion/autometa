@@ -307,8 +307,10 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
     if (shown?.served === block.served) continue;
     // Why: the link under the pointer may be replaced, and a removed element never sees the pointer leave.
     outlineSection(null);
+    // Why: a day's line comes with the first block of its day, which may be there already: the question as typed.
+    const opened = first.startsWith('day-') && chatOutput.querySelector(`:scope > [data-msg-id~="${first.slice(4)}"]`);
     if (shown) shown.replaceWith(block);
-    else chatOutput.appendChild(block);
+    else chatOutput.insertBefore(block, opened || null);
     fresh.push(block);
   }
   // Why: a reference comes under an answer long after it; only their row is redone, and what the page drew in the
@@ -512,7 +514,14 @@ async function cancelStream() {
 
   let data = {};
   try {
-    const response = await fetch(`/api/conversations/${convId}/cancel`, { method: 'POST' });
+    // Why: Stop is meant for the turn this page shows; if that one has just ended, the next person's is left alone.
+    const shown = [...document.querySelectorAll('#chatOutput > .event-user')].pop()?.dataset.msgId;
+    const question = Number(shown?.split(' ').pop()) || null;
+    const response = await fetch(`/api/conversations/${convId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(question ? { question } : {}),
+    });
     data = await response.json();
   } catch (error) {
     console.error('Failed to cancel:', error);
@@ -524,7 +533,8 @@ async function cancelStream() {
   setTurnState('idle');
   // Why: the server's last word on the turn — its answer no longer partial, the note that it was interrupted.
   startStream({ quiet: true });
-  showError("Annulé par l'utilisateur");
+  // Why: the turn this page showed had just ended; the one that followed it runs on, and nothing was cancelled.
+  if (data.status !== 'not_running') showError("Annulé par l'utilisateur");
   // Why: only a cancelled turn hands its queue back; otherwise the messages still wait on the server.
   if (data.status === 'cancelled') renderQueue([]);
   takeReturned(convId, data.returned ?? []);
@@ -767,7 +777,7 @@ async function install(convId) {
   // errors, the mark of a link's target. The server's blocks stay; the stream brings again those of a turn that
   // was running.
   for (const child of [...chatOutput.children]) {
-    if (!child.matches('.event-block[data-msg-id]')) child.remove();
+    if (!child.matches('.event-block[data-msg-id], .event-day')) child.remove();
   }
   for (const marked of chatOutput.querySelectorAll('.permalink-target, .permalink-section-outline')) {
     marked.classList.remove('permalink-target', 'permalink-section-outline');

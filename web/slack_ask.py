@@ -25,13 +25,16 @@ from web import (
     slack_excerpts,
     slack_people,
     uploads,
+    users,
 )
 from web.database import store
 from web.helpers import to_local
+from web.otel import inject_trace_headers
 from web.redis_conn import get_redis
 from web.routes.conversations import generate_conversation_tags, generate_conversation_title
 from web.runner import runner
 from web.stores.records import Conversation
+from web.stores.turns import FAILED
 
 logger = logging.getLogger(__name__)
 
@@ -335,24 +338,6 @@ async def moved_on(
     return None
 
 
-async def begun_next(
-    web: WebClient, conv_id: str, question_id: int, ts: str | None, started: tuple, renew=unhurried
-) -> str | None:
-    """Lance le tour qui vient de s'ouvrir pour la première personne en attente, au nom de celle-ci."""
-    latest, asked, author, _ = started
-    submitted = False
-    try:
-        await runner.submit(conv_id, asked, [], author)
-        submitted = True
-    finally:
-        if not submitted:
-            # Why: le tour est déjà réservé ; sans lui, la conversation resterait bloquée en cours. Les demandes
-            # ont quitté la file sans partir : le fil le dit.
-            await asyncio.to_thread(store.end_turn, conv_id, False)
-            await asyncio.to_thread(not_left, web, conv_id)
-    return await moved_on(web, conv_id, question_id, ts, latest, renew)
-
-
 def turn_away(web: WebClient, conv: Conversation) -> None:
     """Dit à chaque personne dont la mention attendait, une fois la conversation verrouillée, où elle se poursuit."""
     for entry in store.turned_away(conv.id):
@@ -406,13 +391,15 @@ async def watch(web: WebClient, conv_id: str, renew) -> None:
                     question, note = latest, await asyncio.to_thread(turn_note, conv_id, latest)
                     continue
                 if not conv.needs_response:
-                    # Why: les demandes d'une autre personne que celle du tour fini attendent encore ; le serveur
-                    # ne les relance pas lui-même, leur tour s'ouvre ici, à leur nom.
+                    # Why: les demandes d'une autre personne que celle du tour fini attendent encore ; leur tour
+                    # s'ouvre ici, à leur nom, prêt à jouer : un processus le prend de lui-même, ce suivi le lui signale.
                     started = await asyncio.to_thread(store.next_turn, conv_id)
                     if not started:
                         break
-                    ts = await begun_next(web, conv_id, question, ts, started, renew)
-                    question, note = started[0], await asyncio.to_thread(turn_note, conv_id, started[0])
+                    runner.wake()
+                    ts = await moved_on(web, conv_id, question, ts, started.question_id, renew)
+                    question = started.question_id
+                    note = await asyncio.to_thread(turn_note, conv_id, question)
                     continue
                 ts = ts or conv.slack_message_ts
                 moved = heard is not None and heard["data"] == "update"
@@ -634,6 +621,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         whisper(web, channel, asker, event.get("thread_ts"), REFUSAL.format(config.BASE_URL))
         logger.info("Demande Slack refusée : %s n'est pas admis", asker)
         return None
+    users.seen(who["email"], who["real_name"], asker)
     existing = store.slack_conversation(channel, thread_ts)
     held = store.get_conversation(existing, include_messages=False) if existing else None
     if held and held.slack_locked and who["email"] != (held.user_id or "").lower():
@@ -645,9 +633,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     if chosen:
         asked = f"{who['name']} a demandé : {slack_excerpts.shortened(' '.join(request.split()), 300)}"
         kept = json.dumps(json.loads(kept) | {"asked": asked}, ensure_ascii=False)
-    # Why: le site reconnaît la propriétaire d'une conversation à l'adresse exacte que lui donne son proxy ; la
-    # personne garde ici l'écriture que le site lui connaît déjà.
-    identity = store.owner_spelling(who["email"])
+    identity = who["email"]
     conv_id, created = (existing, False) if existing else store.slack_thread_conversation(channel, thread_ts, identity)
     conv = store.get_conversation(conv_id, include_messages=False)
     waiting = [e for e in conv.pending_messages if e["status"] == "waiting"]
@@ -671,7 +657,8 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
             whisper(web, channel, asker, thread_ts, "Trop de demandes attendent déjà la fin de la réponse en cours.")
             return None
         queued = store.queue_message(conv_id, content, **mention)
-    if queued is None and store.start_turn(conv_id, content, identity) is None:
+    question = None if queued is not None else store.start_turn(conv_id, content, identity)
+    if queued is None and question is None:
         # Why: un tour vient de s'ouvrir entre les deux ; la demande attend sa fin.
         queued = store.queue_message(conv_id, content, **mention)
         if queued is None:
@@ -697,7 +684,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     except SlackApiError, SlackClientError, OSError:
         # Why: sans son message dans Slack, la demande n'a pas commencé : le tour est rendu, et une conversation
         # neuve ne reste pas ; une conversation déjà là garde son fil.
-        store.end_turn(conv_id, False)
+        store.close_turn(conv_id, FAILED, question_id=question.id)
         if created:
             store.delete_conversation(conv_id)
         else:
@@ -710,8 +697,14 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         # Why: par le raccourci, la demande est la même pour tous ; c'est le message sélectionné qui dit le sujet.
         generate_conversation_title(slack_context.subject(kept, request), conv_id)
         generate_conversation_tags(slack_context.subject(kept, request), conv_id)
-    # Why: le tour se joue au nom de la personne qui a demandé, quelle que soit la propriétaire de la conversation.
-    return conv_id, slack_context.prompt(kept, shown), identity
+    # Why: le tour se joue au nom de la personne qui a demandé, quelle que soit la propriétaire de la conversation ;
+    # ce nom est celui du tour ouvert plus haut, la demande le rend prêt à jouer.
+    request = slack_context.prompt(kept, shown)
+    if not store.submit_turn(conv_id, question.id, request, inject_trace_headers()):
+        # Why: le tour a été clos avant sa demande (Arrêter sur le site, ou le balayage si Slack a tardé plus d'une
+        # minute) : elle ne sera pas jouée. Le message du suivi dira l'échec, pas qu'il faut redemander.
+        whisper(web, channel, asker, thread_ts, "Votre demande n'est pas partie : redemandez-moi.")
+    return conv_id, request, identity
 
 
 async def first_delivery(event: dict) -> bool:
@@ -741,18 +734,11 @@ async def asked(web: WebClient, event: dict) -> None:
         return
     if not begun:
         return
-    conv_id, request, email = begun
-    submitted = request is None
-    try:
-        if request is None:
-            await runner.notify(conv_id, "queue")
-        else:
-            await runner.submit(conv_id, request, [], email)
-            submitted = True
-    finally:
-        if not submitted:
-            # Why: le tour est déjà réservé ; sans lui, la conversation resterait bloquée en cours.
-            await asyncio.to_thread(store.end_turn, conv_id, False)
+    conv_id, request, _ = begun
+    if request is None:
+        await runner.notify(conv_id, "queue")
+    else:
+        runner.wake()
     # Why: une seule tâche suit une conversation ; celle d'un tour en cours prendra aussi les demandes en attente.
     if conv_id not in following:
         await follow(web, conv_id)
