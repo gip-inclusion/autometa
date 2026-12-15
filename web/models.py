@@ -148,6 +148,8 @@ class Message(Base):
     # Why: qui a écrit un message d'utilisateur ; vide pour l'agent et les outils, et quand l'auteur est inconnu.
     author_email: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Why: un message parti de la file d'attente a été écrit pendant un tour, avant d'en avoir lu la fin ; NULL sinon.
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
 

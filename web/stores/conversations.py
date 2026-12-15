@@ -61,7 +61,9 @@ def insert_conversation(session, model: ConvModel) -> str:
     raise RuntimeError("Identifiant de conversation déjà pris à chaque tirage")
 
 
-def insert_message(session, conv: ConvModel, type: str, content: str, author: str | None = None) -> Message:
+def insert_message(
+    session, conv: ConvModel, type: str, content: str, author: str | None = None, queued_at: datetime | None = None
+) -> Message:
     """Ajoute un message, secrets masqués ; une question est de `author`, ou de la propriétaire, et la première titre."""
     # Why: les sorties d'outil arrivent telles quelles — DSN, jeton Matomo, JWT ont été retrouvés en clair en base.
     content = redact(content)
@@ -77,6 +79,7 @@ def insert_message(session, conv: ConvModel, type: str, content: str, author: st
         content=content,
         author_email=written_by,
         timestamp=msg.created_at,
+        queued_at=queued_at,
     )
     session.add(model)
     session.flush()
@@ -175,7 +178,12 @@ def take_back(c: ConvModel, author: str | None, from_slack: bool) -> None:
 def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str, bool]:
     """Fait partir ces messages en attente : les questions, le fil Slack des mentions ; et la demande pour l'agent."""
     c.pending_messages = [entry for entry in c.pending_messages if entry not in group] or None
-    sent = [insert_message(session, c, "user", entry["content"], entry.get("author")) for entry in group]
+    sent = [
+        insert_message(
+            session, c, "user", entry["content"], entry.get("author"), datetime.fromisoformat(entry["created_at"])
+        )
+        for entry in group
+    ]
     # Why: une mention Slack attend avec le fil venu depuis la demande précédente ; il part en message à part sous
     # les questions, et la dernière demande revient telle que l'agent doit la lire, fil compris.
     threads = [entry["slack"] for entry in group if entry.get("slack")]
