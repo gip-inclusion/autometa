@@ -92,9 +92,21 @@ def test_section_with_ordinary_nested_blocks_is_not_follow_up(mocker):
     assert not templates.outline("p")[0].follow_up
 
 
+def button():
+    return {**block("unsupported"), "unsupported": {"block_type": "button"}}
+
+
+@pytest.mark.parametrize("content", [[block("callout"), button()], [block("callout", "Aide", [button()])]])
+def test_dod_1_section_with_a_template_button_is_fillable(mocker, content):
+    serve(mocker, block("heading_1", "Intention"), *content)
+    assert not templates.outline("p")[0].follow_up
+
+
 def test_outline_refuses_a_page_without_headings(mocker):
     serve(mocker, block("paragraph", "Texte libre"))
-    with pytest.raises(ValueError, match="Page sans titre : impossible de s'en servir comme modèle"):
+    with pytest.raises(
+        ValueError, match="La page n'a aucun titre de rubrique : impossible de s'en servir comme modèle"
+    ):
         templates.outline("p")
 
 

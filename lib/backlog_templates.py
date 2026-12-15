@@ -9,7 +9,8 @@ from lib import backlog, notion
 
 HEADINGS = ("heading_1", "heading_2", "heading_3")
 FOLLOW_UP_WORDS = ("recette", "retest", "reunion", "demo")
-# Why: une vue liée (Réunions, Recette) se lit child_database, ou unsupported quand sa source n'est pas partagée.
+# Why: une vue liée (Réunions, Recette) se lit child_database, ou unsupported quand sa source n'est pas partagée ;
+# un bouton de modèle se lit aussi unsupported (block_type button) : gardé dans la page, il ne marque pas le suivi.
 FOLLOW_UP_BLOCKS = ("child_database", "unsupported")
 
 
@@ -36,12 +37,19 @@ def section_key(title: str) -> str:
     return " ".join(backlog.normalize(title).replace("*", "").split())
 
 
+def is_linked_view(block: dict) -> bool:
+    """Vue liée : base intégrée, ou bloc illisible par l'API qui n'est pas un bouton."""
+    return block["type"] == "child_database" or (
+        block["type"] == "unsupported" and block["unsupported"].get("block_type") != "button"
+    )
+
+
 def is_follow_up(key: str, blocks: list[dict]) -> bool:
     """Rubrique de suivi : titre Recette, Retest, Réunion ou Démo, ou vue liée à un niveau près."""
-    if any(word in key for word in FOLLOW_UP_WORDS) or any(b["type"] in FOLLOW_UP_BLOCKS for b in blocks):
+    if any(word in key for word in FOLLOW_UP_WORDS) or any(is_linked_view(b) for b in blocks):
         return True
     return any(
-        c["type"] in FOLLOW_UP_BLOCKS
+        is_linked_view(c)
         for b in blocks
         if b["has_children"] and b["type"] != "child_database"
         for c in children(b["id"])
@@ -73,7 +81,9 @@ def outline(page_id: str) -> list[Section]:
             Section(title, key, heading["id"], int(heading["type"][-1]), toggle, is_follow_up(key, content), content)
         )
     if not sections:
-        raise ValueError("Page sans titre : impossible de s'en servir comme modèle ; utiliser le format Autometa")
+        raise ValueError(
+            "La page n'a aucun titre de rubrique : impossible de s'en servir comme modèle ; utiliser le format Autometa"
+        )
     return sections
 
 
