@@ -397,6 +397,13 @@ function startStream({ quiet = false } = {}) {
   });
   listen('returned', (e) => takeReturned(convId, JSON.parse(e.data).returned));
 
+  // Why: the reader lost the right to read while the turn ran. The stream stops there, and the page gives way to
+  // the refusal, as it would at its next request.
+  listen('refused', () => {
+    closeEventSource();
+    window.location.reload();
+  });
+
   // Why: the server rotates the stream every few minutes while the agent keeps working.
   listen('timeout', () => startStream({ quiet: turnState === 'idle' }));
 
@@ -425,8 +432,9 @@ function startStream({ quiet = false } = {}) {
   source.onerror = whileShown(async () => {
     closeEventSource();
     brought?.();
-    // Why: an EventSource does not say why it failed. A plain request does: refused, it reloads the page (utils.js).
-    fetch('/api/conversations/running').catch(() => {});
+    // Why: an EventSource does not say why it failed. A plain request to the conversation does: refused, because the
+    // session ended or the conversation is no longer theirs to read, it reloads the page (utils.js).
+    fetch(`/api/conversations/${convId}/tags`).catch(() => {});
 
     if (retryCount >= MAX_RETRIES) {
       if (turnState === 'idle') return;

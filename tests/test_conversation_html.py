@@ -11,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from lib import permalinks
 from web import conversation_html
 from web.conversation_html import Live, answer_block, file_blocks, file_size, output, progress, thread, user_html
+from web.stores.conversations import FROM_CHANNEL
 
 CONV = "abcd2345"
 TEMPLATES = Environment(
@@ -805,6 +806,23 @@ def test_a_member_s_line_names_them_or_else_the_start_of_their_address_after_the
     assert shape(found) == [(U, [1], False, False), (A, [2, 4], False, True), (kind, [3], False, False)]
     assert "<p>Début, et fin.</p>" in found[1]["html"]
     assert found[2]["html"] == f"<span>{said}</span>"
+
+
+@pytest.mark.parametrize(
+    "kind, said",
+    [
+        ("member_joined", "Les membres du canal Slack ont rejoint la conversation."),
+        ("member_left", "slack-channel ne fait plus partie de la conversation."),
+        (U, "slack-channel"),
+        (A, "slack-channel"),
+    ],
+)
+def test_only_the_line_of_the_members_of_a_slack_channel_reads_its_marker_as_that_line(kind, said):
+    [found] = blocks(CONV, [(1, kind, FROM_CHANNEL)])
+
+    assert found["kind"] == kind
+    assert said in found["html"]
+    assert ("Les membres du canal" in found["html"]) is (kind == "member_joined")
 
 
 def test_an_answer_still_growing_after_a_member_s_line_stays_partial():

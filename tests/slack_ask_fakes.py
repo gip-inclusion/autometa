@@ -52,6 +52,7 @@ def slack(mocker, replies=(), info=None):
     web.users_info.side_effect = users_info
     web.conversations_replies.return_value = {"messages": list(replies)}
     web.conversations_info.return_value = {"channel": info or {"is_channel": True, "is_private": False}}
+    web.conversations_members.return_value = {"members": []}
     web.chat_postMessage.side_effect = lambda **given: {
         "channel": given["channel"],
         "ts": f"17000009{next(posted):02d}.0",
@@ -70,7 +71,7 @@ class Store:
         found = [c.id for c in self.convs.values() if (c.slack_channel, c.slack_thread_ts) == (channel, thread_ts)]
         return found[0] if found else None
 
-    def slack_thread_conversation(self, channel, thread_ts, user_id):
+    def slack_thread_conversation(self, channel, thread_ts, user_id, private=False):
         existing = self.slack_conversation(channel, thread_ts)
         if existing:
             return existing, False
@@ -81,10 +82,16 @@ class Store:
             origin="slack",
             slack_channel=channel,
             slack_thread_ts=thread_ts,
-            access=access.OPEN,
+            access=access.RESTRICTED if private else access.OPEN,
         )
         self.messages[conv_id] = []
         return conv_id, True
+
+    def invite_at_creation(self, conv_id, emails, added_by):
+        conv = self.convs[conv_id]
+        self.update_conversation(
+            conv_id, members=[*conv.members, *(e for e in emails if not access.is_member(conv, e))]
+        )
 
     def get_conversation(self, conv_id, include_messages=True):
         return self.convs.get(conv_id)

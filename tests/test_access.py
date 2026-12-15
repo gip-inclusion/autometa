@@ -22,6 +22,7 @@ READS = {
     access.SHARED: set(PEOPLE),
     access.OPEN: set(PEOPLE),
 }
+SHOWN_IN_LISTS = READS | {access.RESTRICTED: MEMBERS}
 WRITES = {
     access.RESTRICTED: MEMBERS,
     access.SHARED: MEMBERS,
@@ -47,6 +48,13 @@ def test_who_reads_and_who_writes_at_each_level(level, email):
     assert access.can_write(conv, email) is (email in WRITES[level])
 
 
+@pytest.mark.parametrize("level, email", itertools.product(LEVELS, PEOPLE))
+def test_what_a_list_shows_is_what_one_reads_without_being_an_admin(level, email):
+    conv = Record(user_id=OWNER, access=level, members=[MEMBER])
+
+    assert access.can_read_as_anyone(conv, email) is (email in SHOWN_IN_LISTS[level])
+
+
 @pytest.mark.parametrize("level", LEVELS)
 def test_nobody_owns_a_conversation_without_owner(level):
     conv = Record(user_id=None, access=level)
@@ -67,7 +75,7 @@ def test_a_guest_is_a_member_who_does_not_own_the_conversation(email):
 def conversations_of_every_kind() -> dict:
     """Une conversation par réglage, par propriétaire, avec et sans membre."""
     made = {}
-    for level, owner, guest in itertools.product(LEVELS, (OWNER, OTHER, None, ""), (MEMBER, None)):
+    for level, owner, guest in itertools.product(LEVELS, (OWNER, OWNER.title(), OTHER, None, ""), (MEMBER, None)):
         conv = store.create_conversation(user_id=owner)
         store.update_conversation(conv.id, access=level)
         if guest:
@@ -88,10 +96,22 @@ def listed(made: dict, sql_filter) -> set[str]:
 def test_the_sql_filter_lists_exactly_what_the_rule_lets_read(email):
     made = conversations_of_every_kind()
 
-    readable = listed(made, access.readable_by(email))
+    readable = listed(made, access.readable_by(email, as_admin=True))
 
     assert readable == {conv_id for conv_id, conv in made.items() if access.can_read(conv, email)}
     assert len(readable) < len(made) or email == ADMIN
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("_db")
+@pytest.mark.parametrize("email", PEOPLE)
+def test_the_sql_filter_of_lists_shows_exactly_what_the_rule_lets_read_without_being_an_admin(email):
+    made = conversations_of_every_kind()
+
+    shown = listed(made, access.readable_by(email, as_admin=False))
+
+    assert shown == {conv_id for conv_id, conv in made.items() if access.can_read_as_anyone(conv, email)}
+    assert len(shown) < len(made)
 
 
 @pytest.mark.integration

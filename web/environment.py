@@ -52,6 +52,11 @@ class Environment(StrEnum):
         return self is Environment.PROD
 
     @property
+    def messages_people(self) -> bool:
+        """True only for prod: nobody gets a Slack message about a conversation of a staging, review or local instance."""
+        return self is Environment.PROD
+
+    @property
     def answers_public_dashboard_links(self) -> bool:
         """True only for prod: one Slack app serves every instance, and a single one must answer for the public site."""
         return self is Environment.PROD

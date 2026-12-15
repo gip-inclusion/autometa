@@ -47,7 +47,11 @@ class Can:
             if item is None:
                 return None
         if not self.rule(item, email):
-            raise Refused
+            refusal = Refused()
+            # Why: une règle qui ne regarde que la personne ne lit aucun objet ; rien ne dit alors qu'il est illisible.
+            readable = item is None or self.pair[1] != "conversation" or access.can_read(item, email)
+            refusal.unreadable = not readable
+            raise refusal
         return item
 
 
@@ -68,12 +72,25 @@ def require_rule(request: Request) -> None:
 
 
 def refuse(request: Request, exc: Refused) -> Response:
-    """Un refus dit qu'il en est un, sans dire à qui est l'objet."""
-    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+    """Un refus dit qu'il en est un, sans dire à qui est l'objet ; celui d'une conversation propose d'en demander l'accès."""
+    page = request.method == "GET" and "text/html" in request.headers.get("accept", "")
+    if page and exc.unreadable:
+        return templates.TemplateResponse(
+            request, "refused.html", {"conv_id": request.path_params["conv_id"], "asked": None}, status_code=403
+        )
+    if page:
         return templates.TemplateResponse(
             request,
             "login_message.html",
             {"title": "Accès refusé", "text": REFUSED, "retry": "Revenir à l'accueil", "href": "/"},
             status_code=403,
         )
-    return JSONResponse({"error": REFUSED}, status_code=403)
+    headers = {}
+    if exc.unreadable and request.method == "GET" and request.headers.get("HX-Boosted"):
+        # Why: un lien suivi sans recharger la page (htmx) ne montrerait rien d'un refus ; il part vers sa page.
+        headers = {"HX-Redirect": request.url.path}
+    elif exc.unreadable:
+        # Why: la page de qui ne lit plus la conversation n'a plus rien à y faire ; htmx et `fetch` (utils.js) la
+        # rechargent sur cet en-tête, et la page rechargée est celle du refus.
+        headers = {"HX-Refresh": "true"}
+    return JSONResponse({"error": REFUSED}, status_code=403, headers=headers)

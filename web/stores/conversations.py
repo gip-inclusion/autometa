@@ -8,7 +8,7 @@ from datetime import datetime
 from itertools import takewhile
 from typing import Optional
 
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from web import access, config, session_sync, slack_context
@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 # Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
+# Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
+FROM_CHANNEL = "slack-channel"
 
 
 def insert_conversation(session, model: ConvModel) -> str:
@@ -204,6 +206,7 @@ class ConversationsMixin:
         conv_type: str = "exploration",
         file_path: Optional[str] = None,
         slack_thread: tuple[str, str] | None = None,
+        private: bool = False,
     ) -> Conversation:
         """Une conversation neuve ; avec `slack_thread` (canal, fil), elle vient de Slack et garde son fil."""
         conv = Conversation(
@@ -213,8 +216,9 @@ class ConversationsMixin:
             origin="slack" if slack_thread else "web",
             slack_channel=slack_thread[0] if slack_thread else None,
             slack_thread_ts=slack_thread[1] if slack_thread else None,
-            # Why: une conversation venue de Slack prend les demandes de toute personne admise dans son fil.
-            access=access.OPEN if slack_thread else access.SHARED,
+            # Why: une conversation venue de Slack prend les demandes de toute personne admise dans son fil, sauf née
+            # hors d'un canal public : elle est alors privée.
+            access=access.RESTRICTED if private else access.OPEN if slack_thread else access.SHARED,
         )
 
         with get_db() as session:
@@ -310,11 +314,12 @@ class ConversationsMixin:
                 updated_at=c.updated_at,
             )
 
-    def get_conversations_by_ids(self, conv_ids: list[str]) -> dict[str, Conversation]:
+    def get_conversations_by_ids(self, conv_ids: list[str], readable: ColumnElement[bool]) -> dict[str, Conversation]:
+        """Celles de ces conversations que `readable` laisse passer, par identifiant."""
         if not conv_ids:
             return {}
         with get_db() as session:
-            models = session.scalars(select(ConvModel).where(ConvModel.id.in_(conv_ids))).all()
+            models = session.scalars(select(ConvModel).where(ConvModel.id.in_(conv_ids), readable)).all()
             return {
                 c.id: Conversation(
                     id=c.id,
@@ -368,6 +373,8 @@ class ConversationsMixin:
                 file_path=source.file_path,
                 status="active",
                 forked_from=source_conv_id,
+                # Why: la table d'accès refuse de dupliquer une conversation privée ; si elle le permet un jour, ou si
+                # l'on passe à côté d'elle, la copie ne devient pas lisible de tous pour autant.
                 access=access.RESTRICTED if source.access == access.RESTRICTED else access.SHARED,
                 created_at=now,
                 updated_at=now,
@@ -436,13 +443,13 @@ class ConversationsMixin:
             rows = session.execute(stmt).all()
             return [conv_with_report_row(conv, report_id, report_title) for conv, report_id, report_title in rows]
 
-    def list_conversation_authors(self) -> list[dict]:
-        """Personnes ayant des conversations, avec leur nombre — les plus prolifiques d'abord."""
+    def list_conversation_authors(self, readable: ColumnElement[bool]) -> list[dict]:
+        """Personnes ayant des conversations que `readable` laisse passer, avec leur nombre — les plus prolifiques d'abord."""
         with get_db() as session:
             stmt = (
                 select(ConvModel.user_id, func.count(ConvModel.id))
                 .where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)))
-                .where(ConvModel.user_id.is_not(None))
+                .where(ConvModel.user_id.is_not(None), readable)
                 .group_by(ConvModel.user_id)
                 .order_by(func.count(ConvModel.id).desc(), ConvModel.user_id)
             )
@@ -486,27 +493,6 @@ class ConversationsMixin:
                 for c in rows
             ]
 
-    def list_pinned_conversations(self) -> list[Conversation]:
-        with get_db() as session:
-            stmt = (
-                select(ConvModel, PinModel.pinned_at, PinModel.label)
-                .join(PinModel, (PinModel.item_id == ConvModel.id) & (PinModel.item_type == "conversation"))
-                .order_by(PinModel.pinned_at)
-            )
-            rows = session.execute(stmt).all()
-            return [
-                Conversation(
-                    id=c.id,
-                    user_id=c.user_id,
-                    title=c.title,
-                    pinned_at=p_at,
-                    pinned_label=p_label,
-                    created_at=c.created_at,
-                    updated_at=c.updated_at,
-                )
-                for c, p_at, p_label in rows
-            ]
-
     def get_active_knowledge_conversation(
         self, file_path: str, user_id: Optional[str] = None
     ) -> Optional[Conversation]:
@@ -542,11 +528,11 @@ class ConversationsMixin:
                 updated_at=c.updated_at,
             )
 
-    def list_active_knowledge_conversations(self) -> list[Conversation]:
+    def list_active_knowledge_conversations(self, readable: ColumnElement[bool]) -> list[Conversation]:
         with get_db() as session:
             models = session.scalars(
                 select(ConvModel)
-                .where(ConvModel.conv_type == "knowledge", ConvModel.status == "active")
+                .where(ConvModel.conv_type == "knowledge", ConvModel.status == "active", readable)
                 .order_by(ConvModel.updated_at.desc())
             ).all()
 
@@ -575,14 +561,32 @@ class ConversationsMixin:
                 query = query.where(or_(ConvModel.user_id == user_id, ConvModel.user_id.is_(None)))
             return list(session.scalars(query).all())
 
-    def slack_thread_conversation(self, channel: str, thread_ts: str, user_id: str) -> tuple[str, bool]:
+    def slack_thread_conversation(
+        self, channel: str, thread_ts: str, user_id: str, private: bool = False
+    ) -> tuple[str, bool]:
         """La conversation de ce fil Slack, ouverte pour cette personne si le fil n'en a pas ; et si elle est neuve."""
         try:
-            return self.create_conversation(user_id=user_id, slack_thread=(channel, thread_ts)).id, True
+            return self.create_conversation(
+                user_id=user_id, slack_thread=(channel, thread_ts), private=private
+            ).id, True
         except IntegrityError:
             # Why: l'index unique du fil a refusé une seconde conversation : une autre mention vient de l'ouvrir.
             logger.info("Fil Slack déjà ouvert par une autre demande, conversation reprise")
             return self.slack_conversation(channel, thread_ts), False
+
+    def invite_at_creation(self, conv_id: str, emails: list[str], added_by: str) -> None:
+        """Fait membres d'une conversation qui vient de naître ceux qui y assistent déjà, sous une seule ligne du fil."""
+        with get_db() as session:
+            conv = lock_conversation(session, conv_id)
+            invited = [e for e in dict.fromkeys(e.lower() for e in emails) if not access.is_member(conv, e)]
+            # Why: ajoutés à l'instant de la création, c'est à cela que le panneau de partage les reconnaît.
+            conv.memberships += [
+                MemberModel(email=email, added_by=added_by.lower(), added_at=conv.created_at) for email in invited
+            ]
+            if invited:
+                # Why: une seule ligne du fil pour tous, au lieu d'une par personne avant la première question.
+                line = {"type": "member_joined", "role": "member_joined", "content": FROM_CHANNEL}
+                session.add(MsgModel(conversation_id=conv.id, timestamp=conv.created_at, **line))
 
     def clear_slack_message(self, conv_id: str, message_ts: str) -> bool:
         """Oublie le message du bot à compléter si c'est encore celui-ci ; faux si un autre l'a remplacé."""

@@ -45,7 +45,9 @@
               <button type="button" class="conv-action-btn" id="editTitleBtn"><i class="ri-pencil-line"></i> Renommer</button>
               <button type="button" class="conv-action-btn d-none" id="autoTitleBtn"><i class="ri-magic-line"></i> Générer titre</button>
               {% endif %}
+              {% if current_conv.access != "restricted" %}
               <button type="button" class="conv-action-btn" id="forkConvBtn"><i class="ri-git-branch-line"></i> Dupliquer</button>
+              {% endif %}
               {% if is_admin %}
                 {% if current_conv.pinned_at %}
               <button type="button" class="conv-action-btn" id="unpinConvBtn"><i class="ri-unpin-line"></i> Désépingler</button>
@@ -280,17 +282,21 @@
         <button type="button" class="btn btn-primary btn-sm" id="relaunchBtn">
           <i class="ri-restart-line"></i> Relancer
         </button>
-        <span class="text-muted">La dernière réponse n'a pas abouti</span>
+        <span class="text-muted">La dernière réponse n'a pas abouti{% if current_conv.access == "restricted" %} · Lecture en tant qu'admin.{% endif %}</span>
         {% include "_flag_button.html" %}
       </div>
       {% else %}
       <!-- Read-only notice for shared conversations -->
       <div class="chat-bar chat-bar-readonly">
+        {% if is_admin and current_conv.access == "restricted" %}
+        <span class="text-muted" id="adminReading">Lecture en tant qu'admin.</span>
+        {% else %}
         <span class="text-muted">Lecture seule. Dupliquez la conversation pour continuer de votre côté.</span>
         <button type="button" class="btn btn-sm btn-outline-primary btn-ico" id="forkFromNotice">
           <i class="ri-git-branch-line" aria-hidden="true"></i>
           <span>Dupliquer</span>
         </button>
+        {% endif %}
         {% include "_flag_button.html" %}
       </div>
       {% endif %}

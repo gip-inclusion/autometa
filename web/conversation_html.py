@@ -14,7 +14,7 @@ from web import conversation_actions
 from web.database import store
 from web.helpers import format_day, to_local
 from web.slack_context import left_out
-from web.stores.conversations import MEMBER_LINES
+from web.stores.conversations import FROM_CHANNEL, MEMBER_LINES
 
 logger = logging.getLogger(__name__)
 
@@ -367,7 +367,10 @@ def thread(
             following = next((later for later, _ in grouped[index + 1 :] if later not in ("user", *MEMBER_LINES)), None)
             shown["slack"] = following == "slack_context"
         # Why: a block is read whole, so one that `after` cuts is given again from its first message.
-        if parts[-1][0] > after and kind in MEMBER_LINES:
+        if parts[-1][0] > after and kind == "member_joined" and parts[0][1] == FROM_CHANNEL:
+            line = "Les membres du canal Slack ont rejoint la conversation."
+            found.append(shown | {"html": Markup("<span>{}</span>").format(line), "references": []})
+        elif parts[-1][0] > after and kind in MEMBER_LINES:
             who = name or (author or parts[0][1]).split("@")[0]
             said = (
                 "a rejoint la conversation." if kind == "member_joined" else "ne fait plus partie de la conversation."

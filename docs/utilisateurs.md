@@ -51,11 +51,11 @@ de la table `conversation_members`.
 
 La règle vit dans `web/access.py` (voir « Qui peut faire quoi » plus bas). Les gestes d'écriture y passent,
 depuis le site comme depuis Slack, et la lecture d'une conversation aussi : sa page, son flux, ses pièces jointes,
-sa copie, son signalement. Les listes et les recherches ne la suivent pas encore.
+sa copie, son signalement. Les listes, les recherches et ce qui sort d'Autometa la suivent aussi : voir
+« Conversations privées » plus bas.
 
 Le bouton de partage, en haut de la conversation, dit le réglage et ouvre le panneau : le réglage, puis les membres.
-Tout lecteur l'ouvre ; seule la propriétaire y change quelque chose. « Privé » existe dans la règle, mais le panneau
-ne le propose pas : les listes ne la suivent pas encore.
+Tout lecteur l'ouvre ; seule la propriétaire y change quelque chose.
 
 On devient membre de trois façons :
 
@@ -79,7 +79,8 @@ Le réglage et les membres se changent aussi hors d'une requête, par les foncti
 (`set_access`, `add_member`, `remove_member`, `leave`, `members`) : chacune prend la conversation et l'adresse de qui
 agit, et juge elle-même sa ligne de la table.
 
-La copie d'une conversation `restricted` est `restricted` elle aussi ; toute autre copie prend le réglage par défaut.
+Une conversation `restricted` ne se duplique pas, par personne, pour l'instant ; toute autre copie prend le réglage
+par défaut.
 
 Un admin (`ADMIN_USERS`, lue par `access.is_admin`) supprime, relance et épingle ; il n'écrit pas dans la
 conversation d'un autre, n'en change ni le réglage ni les membres. Sa relance rejoue la dernière question au nom
@@ -87,7 +88,7 @@ de la personne qui l'a posée, ou de la propriétaire quand son auteur n'est pas
 personne ne peut plus écrire dans la conversation : elle en a été retirée, ou la conversation est la copie d'une
 autre personne.
 
-Une conversation venue de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site, et
+Une conversation venue d'un canal public de Slack naît ouverte : toute personne admise la relance depuis son fil ou depuis le site, et
 en devient membre. Dès que sa propriétaire y écrit depuis le site, elle passe à « Visible » ; elle peut la rouvrir.
 
 Un message écrit pendant un tour, le sien ou celui d'une autre personne, attend sa fin, que la page ait su ou non
@@ -101,6 +102,56 @@ saisie de son auteur, comme l'est, sans partir, celui d'une personne qui ne peut
 retirée des membres, ou elle s'est retirée elle-même, et la conversation n'est pas ouverte. Si elle perd ce droit alors que son
 message est déjà parti et que son tour attend encore de se jouer, ce tour ne se joue pas et la file passe à la
 personne suivante.
+
+## Conversations privées
+
+Une conversation `restricted` (« Privé ») n'est lue que par ses membres. Rien d'elle n'arrive à une autre personne :
+
+- **Sur le site** : ni dans la vue des conversations, ni dans la recherche, ni dans les comptes de tags et
+  d'auteurs, ni dans les conversations similaires, ni parmi les épingles et les favoris de l'accueil. Dans la vue,
+  ses lignes portent un cadenas.
+- **Par son lien** : une page de refus (403), qui ne dit ni son titre ni à qui elle est. Le bouton « Demander
+  l'accès » envoie un message direct Slack à sa propriétaire, une fois par jour et par personne, en production
+  seulement ; la propriétaire ajoute la personne par le panneau.
+- **Pendant un tour, ou page ouverte** : le flux s'arrête pour qui perd la lecture (la conversation devient
+  privée, ou la personne en est retirée), et sa page laisse place au refus : aussitôt pendant un tour, en quelques
+  secondes sinon.
+- **Hors du site** : un lien collé dans Slack reçoit une carte d'une ligne, un cadenas et « Conversation privée »,
+  sans titre ni volet (une carte posée avant qu'elle devienne privée garde son extrait jusqu'à ce que quelqu'un
+  l'actualise, comme les réponses déjà postées dans un fil) ; un signalement va au canal d'alerte
+  sans titre ni raison ; le suivi des échecs et les propositions de tags, que toute personne connectée lit par
+  `/api/query`, n'en gardent ni titre ni extrait ; l'outil d'historique de l'agent ne la relit pas pour qui n'en est
+  pas membre.
+
+Dans une conversation privée, la propriétaire qui écrit `@` suivi du prénom d'une personne en fait un membre,
+comme ailleurs : cette personne lit alors la conversation.
+
+Ce qu'elle publie reste visible de tous : rapports, tableaux de bord, fichiers sous `/interactive/`, pages Notion.
+Ses pièces jointes suivent le réglage.
+
+Un admin lit toute conversation par son lien, sans y écrire (« Lecture en tant qu'admin. »). Les listes ne lui
+montrent les conversations privées des autres que s'il coche « Toutes les conversations » dans la vue des
+conversations, recherche comprise ; ailleurs (conversations similaires, outil d'historique), il voit ce qu'il
+verrait sans être admin.
+
+Dans Slack, une conversation demandée dans un canal privé naît privée, et ceux qui voient le canal à cet instant
+en deviennent membres, sous une seule ligne du fil (« Les membres du canal Slack ont rejoint la conversation. ») ;
+qui rejoint le canal ensuite est ajouté à la main. Dans un message direct ou une
+conversation de groupe, elle naît privée pour la seule personne qui demande. Le fil d'un canal privé n'est jamais
+lu. Si la propriétaire rend privée une conversation née dans un canal public, ses réponses suivantes ne vont plus
+dans le fil : le message y renvoie à Autometa.
+
+La réponse d'une conversation privée n'est postée dans son fil que si Slack dit à cet instant que le canal est privé
+ou un message direct ; sinon, Slack injoignable compris, le message y renvoie à Autometa. Postée, ceux qui voient ce
+fil la lisent dans Slack sans être membres de la conversation, qu'ils aient rejoint le canal ensuite, que la
+propriétaire les ait retirés, ou qu'ils soient les autres personnes d'une conversation de groupe. Les membres sont
+fixés à la création ; Slack n'est pas suivi.
+
+L'outil d'historique de l'agent ne relit une conversation privée, et n'en cite le titre, que dans une conversation
+privée que la personne du tour lit seule : ce qu'il écrit reste dans la conversation où il tourne.
+
+Ce n'est pas une barrière contre l'agent lui-même, qui a la base à sa portée, ni contre un tableau de bord servi
+sous `/interactive/`, dont le code tourne au nom de qui l'ouvre.
 
 ## Qui peut faire quoi
 
@@ -123,6 +174,6 @@ faire.
   tâche planifiée, publier un tableau de bord sont ouverts à toute personne connectée. Changer une ligne de la
   table suffit à les resserrer.
 - Le magasin et Slack, qui jugent hors de toute requête, appellent les mêmes fonctions (`access.can_write`…).
-- Les listes filtrent au lieu de refuser : `access.readable_by` est la forme SQL de `can_read`, qu'aucune liste
-  n'applique encore.
+- Les listes filtrent au lieu de refuser : `access.readable_by` est la forme SQL de `can_read`. Chaque fonction du
+  magasin qui liste, cherche ou compte des conversations exige ce filtre en argument.
 

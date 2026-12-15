@@ -87,15 +87,11 @@ def get_sidebar_data(user_email: str | None, request: Request):
                 conv.icon = "ri-chat-3-fill"
                 break
 
-    # Pinned conversations (global, visible to all users)
-    pinned_conversations = store.list_pinned_conversations()
-
     return {
         "conversations": conversations,
         "running_ids": running_ids,
         "is_admin": access.is_admin(user_email),
         "user_email": user_email,
-        "pinned_conversations": pinned_conversations,
         "shared_conversations": sharing.shared_with(user_email, limit=5) if user_email else [],
         "is_htmx_request": request.headers.get("HX-Request") == "true",
         "favorite_ids": store.get_favorite_ids(user_email) if user_email else set(),
@@ -169,7 +165,9 @@ def index(request: Request, user_email: str = Depends(get_current_user)):
 
     conv_ids = [ref.item_id for ref in pins + favs if ref.item_type == "conversation"]
     report_ids = [int(ref.item_id) for ref in pins + favs if ref.item_type == "report" and ref.item_id.isdigit()]
-    conversations_by_id = store.get_conversations_by_ids(conv_ids)
+    # Why: une épingle ou un favori sur une conversation que la personne ne lit pas, ou plus, ne lui en dit rien ;
+    # l'accueil est une liste, un admin y voit ce qu'il verrait sans l'être.
+    conversations_by_id = store.get_conversations_by_ids(conv_ids, access.readable_by(user_email, as_admin=False))
     reports_by_id = store.get_reports_by_ids(report_ids)
 
     pinned = []
@@ -290,8 +288,11 @@ def conversations(
     q: str = Query(default=""),
     tag: list[str] = Query(default=[]),
     author: list[str] = Query(default=[]),
+    everything: bool = Query(default=False, alias="toutes"),
 ):
     """Universal conversation list (also reports). Renamed from /rechercher."""
+    # Why: un admin ne trouve ici les conversations privées des autres que s'il les demande (« Toutes les conversations »).
+    readable = access.readable_by(user_email, as_admin=everything)
     # Parse show param: single value, empty = all
     show_convos = show in ("", "convos", "mine", "shared", "slack")
     origin = "slack" if show == "slack" else None
@@ -308,7 +309,7 @@ def conversations(
     used_tags = []
     if show_convos:
         used_tags += store.get_used_conversation_tags_by_type(
-            user_id=filter_user, origin=origin, member=member
+            readable, user_id=filter_user, origin=origin, member=member
         ).values()
     if show_reports:
         used_tags += store.get_used_report_tags_by_type().values()
@@ -318,7 +319,7 @@ def conversations(
             usage[t.name] = usage.get(t.name, 0) + t.count
     active_tags = [t for t in tag if t in existing_names]
 
-    authors = store.list_conversation_authors() if show_convos else []
+    authors = store.list_conversation_authors(readable) if show_convos else []
     existing_authors = {a["user_id"] for a in authors}
     active_authors = [a for a in author if a in existing_authors]
 
@@ -328,7 +329,8 @@ def conversations(
     if show_convos:
         if q:
             conversations_with_tags = store.list_ranked_conversations_with_tags(
-                store.search_conversation_ids_by_keyword(q, user_id=filter_user, limit=100, member=member),
+                store.search_conversation_ids_by_keyword(q, readable, user_id=filter_user, limit=100, member=member),
+                readable,
                 user_id=filter_user,
                 member=member,
                 tag_names=active_tags or None,
@@ -337,6 +339,7 @@ def conversations(
             )
         else:
             conversations_with_tags = store.list_conversations_with_tags(
+                readable,
                 user_id=filter_user,
                 member=member,
                 tag_names=active_tags or None,
@@ -424,9 +427,11 @@ def conversations(
     all_tags = {}
     if show_convos:
         conv_tags = store.get_used_conversation_tags_by_type(
+            readable,
             active_tag_names=active_tags or None,
             user_id=filter_user,
             origin=origin,
+            member=member,
         )
         for tag_type, tag_list in conv_tags.items():
             all_tags.setdefault(tag_type, {})
@@ -466,6 +471,7 @@ def conversations(
             "active_authors": active_authors,
             "pinned_ids": pinned_ids,
             "show": show,
+            "everything": everything and access.is_admin(user_email),
             "q": q,
             **data,
         },
@@ -616,7 +622,7 @@ def knowledge_page(
     categories = list_knowledge_files()
     if section_filter:
         categories = {k: v for k, v in categories.items() if k == section_filter or k.startswith(section_filter + "/")}
-    active_conversations = store.list_active_knowledge_conversations()
+    active_conversations = store.list_active_knowledge_conversations(access.readable_by(user_email, as_admin=False))
     active_files = {c.file_path: c for c in active_conversations if c.file_path}
 
     return templates.TemplateResponse(

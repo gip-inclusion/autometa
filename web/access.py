@@ -8,10 +8,14 @@ from web import config
 from web.models import Conversation, ConversationMember
 
 RESTRICTED, SHARED, OPEN = "restricted", "shared", "open"
+# Ce qui tient lieu de titre d'une conversation privée là où d'autres que ses membres lisent.
+PRIVATE_TITLE = "Conversation privée"
 
 
 class Refused(Exception):
-    """La personne n'a pas le droit de faire ce geste."""
+    """La personne n'a pas le droit de faire ce geste ; `unreadable` quand elle ne peut pas non plus lire la conversation."""
+
+    unreadable = False
 
 
 def is_admin(email: str | None) -> bool:
@@ -31,8 +35,23 @@ def is_member(conv, email: str | None) -> bool:
     return is_owner(conv, email) or is_guest(conv, email)
 
 
+def can_read_as_anyone(conv, email: str | None) -> bool:
+    """Ce que la personne lit sans être admin : c'est ce que montrent les listes, et ce que l'agent relit pour elle."""
+    return conv.access != RESTRICTED or is_member(conv, email)
+
+
+def alone(conv, email: str | None) -> bool:
+    """La conversation est privée, à cette personne, sans autre membre : rien de ce qu'on y écrit n'est lu par d'autres."""
+    return bool(conv) and conv.access == RESTRICTED and is_owner(conv, email) and not conv.members
+
+
 def can_read(conv, email: str | None) -> bool:
-    return conv.access != RESTRICTED or is_member(conv, email) or is_admin(email)
+    return can_read_as_anyone(conv, email) or is_admin(email)
+
+
+def can_copy(conv, email: str | None) -> bool:
+    """Qui duplique une conversation : qui la lit, sauf privée, que personne ne duplique pour l'instant."""
+    return conv.access != RESTRICTED and can_read(conv, email)
 
 
 def can_write(conv, email: str | None) -> bool:
@@ -44,9 +63,11 @@ def mention_adds(conv, email: str | None) -> bool:
     return is_owner(conv, email)
 
 
-def readable_by(email: str | None) -> ColumnElement[bool]:
-    """Le filtre des conversations que cette personne peut lire : la même règle que `can_read`."""
-    if is_admin(email):
+def readable_by(email: str | None, *, as_admin: bool) -> ColumnElement[bool]:
+    """Le filtre des conversations que cette personne peut lire, `can_read` ; sans `as_admin`, ce qu'une liste lui montre."""
+    # Why: un admin lit tout par son lien, mais une liste ne lui montre les conversations privées des autres que s'il
+    # le demande : sans cela, il y voit ce qu'il verrait sans être admin.
+    if as_admin and is_admin(email):
         return true()
     if not email:
         return Conversation.access != RESTRICTED
@@ -103,12 +124,14 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("list", "conversation"): signed_in,
     ("create", "conversation"): signed_in,
     ("read", "conversation"): can_read,
-    ("copy", "conversation"): can_read,
+    ("copy", "conversation"): can_copy,
     ("write", "conversation"): can_write,
     ("share", "conversation"): is_owner,
     ("invite", "conversation"): is_owner,
     ("uninvite", "conversation"): is_owner,
     ("leave", "conversation"): is_guest,
+    # Why: demander l'accès est le geste de qui ne lit pas ; la route ne dit rien de la conversation à qui demande.
+    ("request", "conversation"): signed_in,
     ("search", "user"): signed_in,
     ("delete", "conversation"): owner_or_admin,
     ("flag", "conversation"): can_read,

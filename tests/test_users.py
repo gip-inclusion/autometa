@@ -92,6 +92,46 @@ def test_a_slack_account_that_changed_address_takes_its_identifier_with_it():
     assert known("alice.martin@example.com").slack_id == "U1"
 
 
+def test_a_person_heard_of_without_a_visit_has_no_visit_date_until_they_come():
+    users.heard_of("Noa@Example.com", "Noa Bernard", "U9")
+
+    assert known("noa@example.com") == ("Noa Bernard", "U9", None, None)
+
+    users.seen("noa@example.com")
+
+    name, slack_id, first, last = known("noa@example.com")
+    assert (name, slack_id, first) == ("Noa Bernard", "U9", last)
+    assert last is not None
+
+
+@pytest.mark.parametrize("email, slack_id", [("ana@example.com", "U2"), ("other@example.com", "U1")])
+def test_hearing_of_a_person_or_a_slack_account_already_there_changes_nothing(email, slack_id):
+    add_user("ana@example.com", name="Ana Lima", slack_id="U1")
+    before = known("ana@example.com")
+
+    users.heard_of(email, "Autre Nom", slack_id)
+
+    assert known("ana@example.com") == before
+    assert known("other@example.com") is None
+
+
+def test_a_system_identity_heard_of_never_becomes_a_person():
+    users.heard_of("cron@autometa", "Cron")
+
+    assert known("cron@autometa") is None
+
+
+def test_renaming_a_person_who_never_came_onto_one_who_did_keeps_the_visits_of_the_one_who_did():
+    users.heard_of("old@example.com", "Noa Bernard", "U9")
+    add_user("new@example.com")
+    _, _, first, last = known("new@example.com")
+
+    users.rename("old@example.com", "new@example.com")
+
+    assert known("new@example.com") == ("Noa Bernard", "U9", first, last)
+    assert known("old@example.com") is None
+
+
 def test_every_column_that_looks_like_an_identity_is_declared_as_holding_an_address():
     looks_like_one = re.compile(r"(^|_)(email|user|user_id|by|author|owner)$")
     undeclared = [

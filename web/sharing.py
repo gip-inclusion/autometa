@@ -1,9 +1,12 @@
 """Le partage d'une conversation, réglage et membres : chaque geste juge lui-même sa ligne de la table d'accès."""
 
+import logging
 from collections import Counter
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
+from lib import failure_detection, tag_suggestions
 from lib.ascii_text import fold
 from lib.job_mentions import job_names, mentioned_names
 from web import access
@@ -12,8 +15,9 @@ from web.helpers import utcnow
 from web.models import Conversation, ConversationMember, User
 from web.stores.conversations import join, lock_conversation, member_line
 
-# Why: « restricted » existe dans la règle, mais tant que les listes et les sorties ne la suivent pas, on ne la règle pas.
-LEVELS = (access.SHARED, access.OPEN)
+logger = logging.getLogger(__name__)
+
+LEVELS = (access.RESTRICTED, access.SHARED, access.OPEN)
 
 
 class UnknownPerson(LookupError):
@@ -79,8 +83,15 @@ def members(conv_id: str, actor: str | None) -> list[dict] | None:
             m.email for m in sorted(conv.memberships, key=lambda m: m.added_at)
         ]
         names = dict(session.execute(select(User.email, User.name).where(User.email.in_(emails))).all())
+        # Why: nés avec la conversation, ce sont ceux qui voyaient le canal privé Slack où elle a été demandée.
+        early = {m.email for m in conv.memberships if m.added_at == conv.created_at}
         return [
-            {"email": email, "name": names.get(email) or local_part(email), "owner": access.is_owner(conv, email)}
+            {
+                "email": email,
+                "name": names.get(email) or local_part(email),
+                "owner": access.is_owner(conv, email),
+                "from_channel": email in early,
+            }
             for email in emails
         ]
 
@@ -98,7 +109,24 @@ def set_access(conv_id: str, actor: str | None, level: str) -> bool:
         if conv.origin == "slack":
             conv.slack_locked = True
         conv.updated_at = utcnow()
-        return True
+    if level == access.RESTRICTED:
+        forget_elsewhere(conv_id)
+    return True
+
+
+def forget_elsewhere(conv_id: str) -> None:
+    """Retire d'une conversation devenue privée ce que des tables lues de tous en gardaient : titre, extrait d'échec."""
+    for forget in (failure_detection.hide, tag_suggestions.forget_conversation):
+        try:
+            forget(conv_id)
+        except SQLAlchemyError as error:
+            # Why: ces tables de suivi n'existent que là où leurs tâches ont tourné ; leur absence n'empêche pas de
+            # régler. Toute autre erreur laisse des traces derrière elle : elle se dit.
+            # 42P01 : le code de Postgres pour une table qui n'existe pas.
+            if getattr(getattr(error, "orig", None), "pgcode", None) == "42P01":
+                logger.info("Pas de table de suivi où retirer la conversation %s", conv_id)
+            else:
+                logger.warning("Traces de la conversation %s restées dans une table de suivi", conv_id, exc_info=True)
 
 
 def add_member(conv_id: str, actor: str | None, email: str) -> bool:

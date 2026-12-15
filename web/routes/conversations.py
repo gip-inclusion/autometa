@@ -8,13 +8,13 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import access, config, conversation_actions, conversation_html, llm, sharing
+from web import access, access_requests, config, conversation_actions, conversation_html, llm, sharing
 from web.alerts import notify_alert_channel
 from web.can import can
 from web.concurrency import run_in_thread
@@ -22,7 +22,7 @@ from web.conversation_embeddings.query_embedding import embed_query, is_embeddin
 from web.database import page_entries, store
 from web.db import get_db
 from web.deps import get_current_user, templates
-from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
+from web.helpers import KNOWLEDGE_ROOT, get_staging_dir, validate_conv_id
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
 from web.stores.conversations import MEMBER_LINES
@@ -182,12 +182,20 @@ def flag_conversation(
     is_new_flag = conv.flagged_at is None
     store.flag_conversation(conv_id, user_email, reason)
     if is_new_flag:
+        title, said = flag_words(conv, reason)
         threading.Thread(
             target=notify_alert_channel,
-            args=(_format_flag_notification(conv_id, conv.title, user_email, reason),),
+            # Why: le canal d'alerte n'est pas fait des membres d'une conversation privée : ni son titre ni la raison
+            # donnée, qui la raconte, n'y vont.
+            args=(_format_flag_notification(conv_id, title, user_email, said),),
             daemon=True,
         ).start()
     return _render_flag_button(request, conv_id, user_email)
+
+
+def flag_words(conv, reason: str) -> tuple[str | None, str]:
+    """Le titre et la raison qu'un signalement donne au canal d'alerte : rien d'une conversation privée."""
+    return (access.PRIVATE_TITLE, "") if conv.access == access.RESTRICTED else (conv.title, reason)
 
 
 def _format_flag_notification(conv_id: str, title: str | None, user_email: str, reason: str) -> str:
@@ -271,13 +279,17 @@ def similar_conversations(conv_id: str, user_email: str = Depends(get_current_us
     if not first_message.strip() or not is_embedding_model_ready():
         return {"conversations": []}
 
+    # Why: une suggestion est une liste ; un admin n'y trouve pas plus les conversations privées des autres que sur la
+    # vue des conversations. Filtrer avant de garder les trois plus proches, pas après.
+    readable = access.readable_by(user_email, as_admin=False)
     ids = store.search_conversation_ids_by_embedding(
         embed_query(first_message),
         max_distance=config.SIMILAR_CONVERSATIONS_MAX_DISTANCE,
         exclude_id=conv_id,
         limit=3,
+        readable=readable,
     )
-    conversations = store.get_conversations_by_ids(ids)
+    conversations = store.get_conversations_by_ids(ids, readable)
     return {"conversations": [{"id": cid, "title": conversations[cid].title} for cid in ids if cid in conversations]}
 
 
@@ -357,7 +369,7 @@ def conversation_sharing(conv_id: str, request: Request, user_email: str = Depen
 
 @router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
 async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    """Sa propriétaire règle qui écrit dans la conversation : ses membres (« shared ») ou tout le monde (« open »)."""
+    """Sa propriétaire règle qui lit et qui écrit dans la conversation : l'un des trois réglages."""
     from_panel = request.headers.get("HX-Request") == "true"
     level = (await request.form() if from_panel else await request.json()).get("access")
     if level not in sharing.LEVELS:
@@ -381,19 +393,36 @@ def add_conversation_member(
 
 
 @router.delete("/{conv_id}/members/{email}", dependencies=[can("uninvite", "conversation")])
-def remove_conversation_member(conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)):
+async def remove_conversation_member(
+    conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)
+):
     """Sa propriétaire retire un membre."""
     sharing.remove_member(conv_id, user_email, email)
+    # Why: le flux d'un tour en cours rejuge alors qui le lit ; celui d'un membre retiré d'une conversation privée s'arrête.
+    await runner.notify(conv_id, "queue")
     return share_fragment(request, conv_id, user_email)
 
 
 @router.delete("/{conv_id}/membership", dependencies=[can("leave", "conversation")])
-def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+async def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
     """Un membre se retire lui-même de la conversation."""
     if not sharing.leave(conv_id, user_email):
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    await runner.notify(conv_id, "queue")
     # Why: qui vient de quitter n'y écrit plus, et ne la lit peut-être plus ; sa page entière est à relire.
     return Response(headers={"HX-Refresh": "true"})
+
+
+@router.post("/{conv_id}/access-requests", dependencies=[can("request", "conversation")])
+async def request_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Qui ne lit pas une conversation demande à y entrer : sa propriétaire est prévenue, sans être nommée."""
+    conv = validate_conv_id(conv_id) and store.get_conversation(conv_id, include_messages=False)
+    if not conv:
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    if access.can_read(conv, user_email):
+        return RedirectResponse(f"/c/{conv_id}", status_code=303)
+    asked = await access_requests.ask(conv, user_email)
+    return templates.TemplateResponse(request, "refused.html", {"conv_id": conv_id, "asked": asked})
 
 
 @router.post("/{conv_id}/generate-title", dependencies=[can("write", "conversation")])
@@ -708,7 +737,17 @@ async def stream_conversation(
             ended = await runner.is_done(conv_id, question_id) or not conv.needs_response
             due = queue_due = True
             looked_at = pace = 0.0
+            judged_at, rejudge = time.monotonic(), False
             while True:
+                # Why: le droit de lire peut cesser pendant le tour (la conversation devient privée, la personne est
+                # retirée). Il est rejugé à chaque signal qui n'est pas une ligne de réponse, et toutes les cinq
+                # secondes ; le flux s'arrête alors sans rien rendre de plus.
+                if rejudge or time.monotonic() - judged_at >= fallback_interval:
+                    judged_at, rejudge = time.monotonic(), False
+                    held = await asyncio.to_thread(store.get_conversation, conv_id, False)
+                    if not held or not access.can_read(held, user_email):
+                        yield _sse_event("refused", {})
+                        return
                 # Why: une réponse qui s'écrit signale chaque ajout ; la rendre à chacun occuperait le serveur à ne
                 # faire que cela. Un regard attend donc son tour, sauf le dernier : la fin du tour se rend aussitôt.
                 # Lire les lignes après avoir appris la fin du tour — le runner les écrit avant de la signaler.
@@ -739,6 +778,7 @@ async def stream_conversation(
                     # Why: les mises à jour de réponse arrivent par dizaines par tour ; seuls les autres signaux et le
                     # sondage de secours relisent la file.
                     queue_due = queue_due or msg["data"] != "update"
+                    rejudge = rejudge or msg["data"] != "update"
                     ended = ended or (
                         msg["data"].startswith("done:") and int(msg["data"].removeprefix("done:")) >= question_id
                     )

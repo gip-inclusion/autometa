@@ -244,8 +244,8 @@ def test_the_panel_sets_the_level_with_a_form_and_gets_the_button_back_in_its_ne
     outside.notify.assert_awaited_once_with(conv_id, "queue")
 
 
-@pytest.mark.parametrize("level", ["restricted", "public", ""])
-def test_no_other_level_than_shared_and_open_is_set_from_the_panel_or_outside_a_request(client, level):
+@pytest.mark.parametrize("level", ["private", "public", ""])
+def test_no_other_level_than_the_three_is_set_from_the_panel_or_outside_a_request(client, level):
     conv_id = conversation(access.SHARED)
     panel = signed_in(OWNER)["headers"] | {"HX-Request": "true"}
 
