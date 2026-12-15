@@ -22,6 +22,7 @@ async function queueMessage(convId, message) {
 
     // Why: the stream draws what follows — the bubble, or, if the turn had just ended, the end of its answer then the
     // question. This answer can be older than what the stream already drew.
+    showAddedMembers(data.added);
     if (data.status === 'started') {
       startStream();
     } else if (data.status !== 'queued') {

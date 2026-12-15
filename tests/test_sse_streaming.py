@@ -697,16 +697,21 @@ def test_a_reader_with_nobody_waiting_gets_no_queue(app, client, conversation):
 
 
 def test_someone_who_can_no_longer_write_is_shown_the_message_handed_back_and_keeps_it(app, client, conversation):
+    from web import sharing
     from web.database import store
 
     store.update_conversation(conversation.id, access="open")
     store.queue_message(conversation.id, "de quelqu'un d'autre", "writer@example.com")
     store.update_conversation(conversation.id, access="shared")
+    sharing.remove_member(conversation.id, "test@example.com", "writer@example.com")
 
     events = _queued_stream(client, conversation.id, outcome="clean", email="writer@example.com")
 
     assert events == [
-        ("blocks", ["Hello agent"]),
+        (
+            "blocks",
+            ["Hello agent", "writer a rejoint la conversation.", "writer ne fait plus partie de la conversation."],
+        ),
         ("queue", ["de quelqu'un d'autre"]),
         ("queue", ["de quelqu'un d'autre"]),
         ("done", None),
@@ -723,7 +728,7 @@ def test_someone_else_who_writes_sees_their_own_waiting_message_and_never_the_ow
     events = _queued_stream(client, conversation.id, "q1", outcome="failed", email="writer@example.com")
 
     assert events == [
-        ("blocks", ["Hello agent"]),
+        ("blocks", ["Hello agent", "writer a rejoint la conversation."]),
         ("queue", ["de quelqu'un d'autre", {"name": "test", "count": 1}]),
         ("queue", []),
         ("returned", ["de quelqu'un d'autre"]),

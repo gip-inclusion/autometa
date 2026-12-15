@@ -9,11 +9,12 @@ import uuid
 
 from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import access, config, conversation_actions, conversation_html, llm
+from web import access, config, conversation_actions, conversation_html, llm, sharing
 from web.alerts import notify_alert_channel
 from web.can import can
 from web.concurrency import run_in_thread
@@ -24,6 +25,7 @@ from web.deps import get_current_user, templates
 from web.helpers import KNOWLEDGE_ROOT, get_staging_dir
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
+from web.stores.conversations import MEMBER_LINES
 from web.stores.turns import FAILED
 from web.uploads import (
     AVScanFailedError,
@@ -330,20 +332,68 @@ async def update_conversation(conv_id: str, request: Request, user_email: str = 
     return JSONResponse({"error": "No valid fields to update"}, status_code=400)
 
 
-@router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
-async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
-    """Sa propriétaire règle qui écrit dans la conversation : elle seule (« shared ») ou tout le monde (« open »)."""
+def share_view(conv, user_email: str) -> dict:
+    """Ce que montrent le bouton de partage et son panneau à cette personne."""
+    return {
+        "conv": conv,
+        "people": sharing.members(conv.id, user_email),
+        "is_owner": access.is_owner(conv, user_email),
+        "user_email": user_email.lower(),
+    }
+
+
+def share_fragment(request: Request, conv_id: str, user_email: str) -> Response:
     conv = store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    level = (await request.json()).get("access")
-    # Why: « restricted » existe dans la règle, mais tant que les lectures ne la suivent pas la page ne la propose pas.
-    if level not in (access.SHARED, access.OPEN):
+    return templates.TemplateResponse(request, "_share.html", {"share": share_view(conv, user_email)})
+
+
+@router.get("/{conv_id}/sharing", dependencies=[can("read", "conversation")])
+def conversation_sharing(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Le bouton de partage et son panneau : le réglage et les membres."""
+    return share_fragment(request, conv_id, user_email)
+
+
+@router.put("/{conv_id}/access", dependencies=[can("share", "conversation")])
+async def set_conversation_access(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Sa propriétaire règle qui écrit dans la conversation : ses membres (« shared ») ou tout le monde (« open »)."""
+    from_panel = request.headers.get("HX-Request") == "true"
+    level = (await request.form() if from_panel else await request.json()).get("access")
+    if level not in sharing.LEVELS:
         return JSONResponse({"error": "Réglage inconnu"}, status_code=422)
-    # Why: régler une conversation venue de Slack, c'est en reprendre la main : son fil n'y invite plus personne.
-    store.update_conversation(conv_id, access=level, **({"slack_locked": True} if conv.origin == "slack" else {}))
+    if not sharing.set_access(conv_id, user_email, level):
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
     await runner.notify(conv_id, "queue")
-    return {"access": level}
+    return share_fragment(request, conv_id, user_email) if from_panel else {"access": level}
+
+
+@router.post("/{conv_id}/members", dependencies=[can("invite", "conversation")])
+def add_conversation_member(
+    conv_id: str, request: Request, email: str = Form(max_length=320), user_email: str = Depends(get_current_user)
+):
+    """Sa propriétaire ajoute un membre, choisi parmi les personnes connues."""
+    try:
+        sharing.add_member(conv_id, user_email, email)
+    except sharing.UnknownPerson:
+        return JSONResponse({"error": "Personne inconnue"}, status_code=422)
+    return share_fragment(request, conv_id, user_email)
+
+
+@router.delete("/{conv_id}/members/{email}", dependencies=[can("uninvite", "conversation")])
+def remove_conversation_member(conv_id: str, email: str, request: Request, user_email: str = Depends(get_current_user)):
+    """Sa propriétaire retire un membre."""
+    sharing.remove_member(conv_id, user_email, email)
+    return share_fragment(request, conv_id, user_email)
+
+
+@router.delete("/{conv_id}/membership", dependencies=[can("leave", "conversation")])
+def leave_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
+    """Un membre se retire lui-même de la conversation."""
+    if not sharing.leave(conv_id, user_email):
+        return JSONResponse({"error": "Conversation not found"}, status_code=404)
+    # Why: qui vient de quitter n'y écrit plus, et ne la lit peut-être plus ; sa page entière est à relire.
+    return Response(headers={"HX-Refresh": "true"})
 
 
 @router.post("/{conv_id}/generate-title", dependencies=[can("write", "conversation")])
@@ -414,6 +464,16 @@ def fork_conversation(conv_id: str, user_email: str = Depends(get_current_user))
     }
 
 
+def add_named(conv_id: str, user_email: str, content: str) -> list[dict]:
+    """Fait membres les personnes que nomme un message déjà pris ; aucune si la base refuse."""
+    try:
+        return sharing.add_mentioned(conv_id, user_email, content)
+    except SQLAlchemyError as error:
+        # Why: le message attend ou son tour est ouvert ; une erreur le rendrait à la saisie, et il partirait deux fois.
+        logger.warning("People named in a message of %s not added: %s", conv_id, error)
+        return []
+
+
 @router.post("/{conv_id}/messages", dependencies=[can("write", "conversation")])
 async def send_message(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Send a message to start agent processing.
@@ -436,7 +496,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     waiting = page_entries(conv.pending_messages, "waiting", user_email, conv.user_id)
     full = sum(len(e["content"]) for e in waiting) + len(content) > 20_000
     queues = conv.conv_type != "knowledge" and not full
-    is_first_message = len(conv.messages) == 0
+    is_first_message = all(msg.type in MEMBER_LINES for msg in conv.messages)
     # Why: un envoi part ou attend, que la page ait su ou non qu'un tour tournait : le serveur seul le sait. Un
     # tour a pu s'ouvrir ou finir entre deux essais, d'où le second passage.
     queue = user_msg = None
@@ -447,7 +507,11 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
             break
     if queue is not None:
         await runner.notify(conv_id, "queue")
-        return {"status": "queued", "queue": queue}
+        return {
+            "status": "queued",
+            "queue": queue,
+            "added": await run_in_thread(add_named, conv_id, user_email, content),
+        }
     if user_msg is None:
         if full and conv.conv_type != "knowledge":
             return JSONResponse(
@@ -474,6 +538,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
 
     mentions = None
     try:
+        added = await run_in_thread(add_named, conv_id, user_email, content)
         # Why: le front n'ouvre le flux qu'au retour de ce POST ; un service de jobs lent ne doit pas le retenir.
         mentions = await asyncio.wait_for(run_in_thread(job_mentions.build_context, content), timeout=5)
     except TimeoutError:
@@ -523,6 +588,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     return {
         "status": "started",
         "after_id": user_msg.id,
+        "added": added,
         "links": {
             "stream": f"/api/conversations/{conv_id}/stream",
             "cancel": f"/api/conversations/{conv_id}/cancel",

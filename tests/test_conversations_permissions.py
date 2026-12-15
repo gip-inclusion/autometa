@@ -1,20 +1,23 @@
 """Chaque geste d'écriture sur une conversation passe par la règle d'accès : l'inventaire, route par route."""
 
+import re
+
 import pytest
 from sqlalchemy import select
 
 from tests.identity import signed_in
-from web import access
+from web import access, sharing
 from web.can import REFUSED
 from web.database import store
 from web.db import get_db
 from web.helpers import new_conv_id
-from web.models import Message, Turn
+from web.models import Conversation, Message, Turn
+from web.stores.conversations import join
 from web.stores.turns import FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
-OWNER, OTHER, ADMIN = "alice@example.com", "bob@example.com", "boss@example.com"
+OWNER, OTHER, ADMIN, GUEST = "alice@example.com", "bob@example.com", "boss@example.com", "chloe@example.com"
 API = "/api/conversations/{}"
 
 KNOWLEDGE = "/api/knowledge/conversations/{}"
@@ -37,6 +40,8 @@ AUTHOR_ONLY = [
 OWNER_ONLY = [
     pytest.param("DELETE", API, {}, id="supprimer"),
     pytest.param("PUT", API + "/access", {"json": {"access": "open"}}, id="changer le réglage"),
+    pytest.param("POST", API + "/members", {"data": {"email": OTHER}}, id="ajouter un membre"),
+    pytest.param("DELETE", API + "/members/" + OTHER, {}, id="retirer un membre"),
 ]
 
 
@@ -172,24 +177,31 @@ def test_setting_a_conversation_from_slack_takes_it_back_from_its_thread(client)
     [
         (access.SHARED, OWNER, True, True),
         (access.OPEN, OWNER, True, True),
+        (access.SHARED, GUEST, True, False),
         (access.SHARED, OTHER, False, False),
         (access.OPEN, OTHER, True, False),
         (access.SHARED, ADMIN, False, False),
     ],
 )
-def test_the_page_shows_the_input_bar_to_whoever_can_write_and_the_setting_to_the_owner(
+def test_the_page_shows_the_input_bar_to_whoever_can_write_and_the_sharing_controls_to_the_owner(
     client, level, email, writes, owns
 ):
     conv = store.create_conversation(user_id=OWNER)
     store.update_conversation(conv.id, access=level)
+    with get_db() as session:
+        join(session, session.get(Conversation, conv.id), GUEST)
 
     page = client.get(f"/c/{conv.id}", **signed_in(email)).text
 
     assert ('id="chatInput"' in page) is writes
-    assert ("Consultation seule" in page) is not writes
+    assert ("Lecture seule. Dupliquez la conversation pour continuer de votre côté." in page) is not writes
+    assert ('id="forkFromNotice"' in page) is not writes
     assert ('id="editTitleBtn"' in page) is writes
-    assert ('id="convAccessBtn"' in page) is owns
-    assert ('id="convAccessLabel"' in page) is (level == access.OPEN)
+    assert re.search(rf'id="convShareBtn"[^>]*data-access="{level}"', page)
+    assert ('id="convShareAdd"' in page) is owns
+    assert ("conv-share-remove" in page) is owns
+    assert (re.search(r'<fieldset class="conv-share-levels"\s+disabled', page) is None) is owns
+    assert ("data-mention-people" in page) is owns
 
 
 def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_name(client, outside):
@@ -200,7 +212,7 @@ def test_a_question_sent_by_someone_else_is_theirs_and_its_turn_runs_in_their_na
 
     assert status == 200
     kept = store.get_conversation(conv.id)
-    assert [(m.type, m.author_email) for m in kept.messages] == [("user", OTHER)]
+    assert [(m.type, m.author_email) for m in kept.messages] == [("member_joined", OTHER), ("user", OTHER)]
     assert (kept.turn_user, kept.user_id) == (OTHER, OWNER)
     assert turn_identity(conv.id) == OTHER
     outside.submit.assert_awaited_once()
@@ -227,13 +239,15 @@ def test_an_admin_s_relaunch_replays_the_last_question_in_its_author_s_name_or_e
     assert outside.submit.await_args.args[:3] == (conv.id, question.id, "sans réponse")
 
 
-def asked(owner: str, author: str, level: str) -> str:
+def asked(owner: str, author: str, level: str, removed: bool = False) -> str:
     """Une conversation de `owner` au réglage `level`, dont la dernière question, de `author`, attend sa réponse."""
     conv = store.create_conversation(user_id=owner)
     store.update_conversation(conv.id, access=access.OPEN)
     store.start_turn(conv.id, "sans réponse", author)
     store.close_turn(conv.id, FAILED)
     store.update_conversation(conv.id, access=level)
+    if removed:
+        sharing.remove_member(conv.id, owner, author)
     return conv.id
 
 
@@ -245,8 +259,8 @@ def copied_by_someone_else() -> str:
 @pytest.mark.parametrize(
     "stuck",
     [
-        pytest.param(lambda: asked(OWNER, OTHER, access.SHARED), id="l'écriture réservée à nouveau"),
-        pytest.param(lambda: asked(OWNER, OTHER, access.RESTRICTED), id="la conversation devenue privée"),
+        pytest.param(lambda: asked(OWNER, OTHER, access.SHARED, removed=True), id="retirée, écriture réservée"),
+        pytest.param(lambda: asked(OWNER, OTHER, access.RESTRICTED, removed=True), id="retirée, conversation privée"),
         pytest.param(copied_by_someone_else, id="la copie d'une autre personne"),
     ],
 )
@@ -265,7 +279,13 @@ def test_an_admin_s_relaunch_is_refused_when_the_question_s_author_can_no_longer
 
 @pytest.mark.parametrize(
     "author, level",
-    [(OWNER, access.SHARED), (OWNER, access.RESTRICTED), (OTHER, access.OPEN)],
+    [
+        (OWNER, access.SHARED),
+        (OWNER, access.RESTRICTED),
+        (OTHER, access.OPEN),
+        pytest.param(OTHER, access.SHARED, id="membre pour y avoir écrit, écriture réservée depuis"),
+        pytest.param(OTHER, access.RESTRICTED, id="membre pour y avoir écrit, conversation privée depuis"),
+    ],
 )
 def test_an_admin_s_relaunch_replays_the_question_of_whoever_can_still_write(client, outside, author, level):
     conv_id = asked(OWNER, author, level)
@@ -332,6 +352,7 @@ READS = [
     pytest.param("GET", API, id="la conversation"),
     pytest.param("GET", "/c/{}", id="la page"),
     pytest.param("GET", API + "/tags", id="les tags"),
+    pytest.param("GET", API + "/sharing", id="le partage"),
     pytest.param("GET", API + "/files", id="les pièces jointes"),
     pytest.param("GET", API + "/similar", id="les conversations similaires"),
     pytest.param("GET", API + "/messages/0/value", id="la valeur d'un appel d'outil"),

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from tests.conftest import truncate_all_tables
-from web import access
+from web import access, sharing
 from web.agents.base import AgentMessage
 from web.database import page_entries, store
 from web.db import get_db
@@ -145,6 +145,7 @@ def test_the_turn_of_someone_removed_while_it_waited_is_never_played_and_the_que
         runner._running[running.turn.id] = running
         await asyncio.wait_for(runner._run_turn(running), 5)
         store.update_conversation(conv_id, access=access.SHARED)
+        sharing.remove_member(conv_id, ALICE, BOB)
         consumer = asyncio.create_task(runner._consumer_loop())
         for _ in range(100):
             if not store.get_conversation(conv_id, include_messages=False).needs_response:

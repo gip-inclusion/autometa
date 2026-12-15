@@ -1,0 +1,76 @@
+{# Le bouton de partage et son panneau : le réglage, puis les membres. Rendu dans la page et après chaque geste. #}
+{% set levels = {
+  "restricted": ("ri-lock-line", "Privé", "Réservé aux membres."),
+  "shared": ("ri-eye-line", "Visible", "Tout le monde lit, les membres écrivent."),
+  "open": ("ri-team-line", "Ouvert", "Tout le monde lit et écrit."),
+} %}
+{% set conv = share.conv %}
+{% set base = "/api/conversations/" ~ conv.id %}
+{# Why: « Privé » n'est pas encore proposé ; il n'est montré que sur une conversation qui l'est déjà. #}
+{% set offered = (["restricted"] if conv.access == "restricted" else []) + ["shared", "open"] %}
+<div class="conv-share" id="convShare">
+  <button type="button" class="btn btn-sm btn-outline-primary conv-share-btn" id="convShareBtn"
+          popovertarget="convSharePanel" data-access="{{ conv.access }}" title="Partage de la conversation">
+    <i class="{{ levels[conv.access][0] }}" aria-hidden="true"></i>
+    <span class="conv-share-word">{{ levels[conv.access][1] }}</span>
+    {% if conv.access != "open" and share.people | length > 1 %}
+    <span class="conv-share-count" id="convShareCount" title="{{ share.people | length }} personnes y écrivent"><span aria-hidden="true">·</span> <span>{{ share.people | length }}</span></span>
+    {% endif %}
+    <i class="ri-arrow-down-s-line conv-share-caret" aria-hidden="true"></i>
+  </button>
+  <div class="conv-share-panel" id="convSharePanel" popover>
+    <div class="conv-share-head">
+      <h2>Partage</h2>
+      <button type="button" class="btn-close" popovertarget="convSharePanel" popovertargetaction="hide" aria-label="Fermer"></button>
+    </div>
+    {% if conv.origin == "slack" %}
+    <p class="conv-share-note">Née dans Slack. Le fil Slack suit ce réglage : y demande qui peut écrire ici.</p>
+    {% endif %}
+    <fieldset class="conv-share-levels"{% if not share.is_owner %} disabled{% endif %}>
+      <legend class="visually-hidden">Qui lit et qui écrit</legend>
+      {% for level in offered %}
+      <label class="conv-share-level">
+        <input type="radio" name="access" value="{{ level }}"{% if conv.access == level %} checked{% endif %}
+               {% if level == "restricted" %}disabled{% endif %}
+               hx-put="{{ base }}/access" hx-target="#convShare" hx-swap="outerHTML">
+        <i class="{{ levels[level][0] }}" aria-hidden="true"></i>
+        <strong>{{ levels[level][1] }}</strong>
+        <span>{{ levels[level][2] }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <div class="conv-share-part">
+    <h3>Membres{% if share.people | length > 7 %} <span class="text-muted fw-normal">({{ share.people | length }})</span>{% endif %}</h3>
+    {% if share.is_owner %}
+    <div class="conv-share-add">
+      <input type="text" class="form-control form-control-sm" id="convShareAdd" placeholder="Ajouter une personne…"
+             autocomplete="off" role="combobox" aria-expanded="false" aria-controls="convSharePeople"
+             aria-label="Ajouter une personne" data-add-url="{{ base }}/members">
+      <ul class="people-options" id="convSharePeople" role="listbox" hidden></ul>
+    </div>
+    {% endif %}
+    <ul class="conv-share-members" id="convShareMembers">
+      {% for person in share.people %}
+      <li data-member="{{ person.email }}">
+        <span class="conv-share-name">{{ person.name }}{% if person.email == share.user_email %} (vous){% endif %}</span>
+        {% if person.owner %}
+        <span class="text-muted small">Propriétaire</span>
+        {% elif share.is_owner %}
+        <button type="button" class="btn-close conv-share-remove" aria-label="Retirer {{ person.name }}"
+                hx-delete="{{ base }}/members/{{ person.email | urlencode }}" hx-target="#convShare" hx-swap="outerHTML"></button>
+        {% elif person.email == share.user_email %}
+        <button type="button" class="btn btn-sm btn-link" id="convShareLeave"
+                hx-delete="{{ base }}/membership" hx-target="#convShare" hx-swap="outerHTML">Quitter</button>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    </div>
+    <div class="conv-share-part">
+    <button type="button" class="btn btn-sm btn-link btn-ico conv-share-link" id="convShareLink" data-link="/c/{{ conv.id }}">
+      <i class="ri-link" aria-hidden="true"></i>
+      <span>Copier le lien</span>
+    </button>
+    </div>
+  </div>
+</div>

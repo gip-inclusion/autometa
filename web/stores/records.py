@@ -202,6 +202,8 @@ class Conversation:
     slack_question_id: Optional[int] = None
     slack_locked: bool = False
     access: str = "shared"
+    # Why: les adresses des membres, sans la propriétaire ; lues par web.access comme sur la ligne de base.
+    members: list[str] = field(default_factory=list)
     turn_user: Optional[str] = None
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)

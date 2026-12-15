@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from tests.conftest import truncate_all_tables
-from web import access
+from web import access, sharing
 from web.database import store
 from web.db import get_db
 from web.models import Turn as TurnModel
@@ -49,9 +49,11 @@ def questions(conv_id: str) -> list[str]:
     return [m.content for m in store.get_conversation(conv_id).messages if m.type == "user"]
 
 
-def exclude(conv_id: str, *_: str) -> None:
-    """Retire le droit d'écrire à qui n'est pas la propriétaire."""
+def exclude(conv_id: str, *people: str) -> None:
+    """Retire le droit d'écrire à ces personnes : la conversation n'est plus ouverte, et elles n'en sont plus membres."""
     store.update_conversation(conv_id, access=access.SHARED)
+    for person in people:
+        sharing.remove_member(conv_id, ALICE, person)
 
 
 def test_a_stop_meant_for_a_turn_that_has_just_ended_leaves_the_next_person_s_turn_alone():
@@ -108,7 +110,8 @@ def test_a_refused_turn_closes_with_its_note_and_the_queue_goes_on_past_it():
     closed = store.close_turn(conv_id, REFUSED, refused.id, "*Non envoyé.*")
 
     assert (closed.next.user, closed.next.prompt) == (ALICE, "d'Alice")
-    assert [m.content for m in store.get_conversation(conv_id).messages][-3:] == ["de Bob", "*Non envoyé.*", "d'Alice"]
+    said = [m.content for m in store.get_conversation(conv_id).messages if m.type in ("user", "assistant")]
+    assert said[-3:] == ["de Bob", "*Non envoyé.*", "d'Alice"]
     assert [(t.user_email, t.outcome) for t in turns(conv_id)] == [(ALICE, "clean"), (BOB, "refused"), (ALICE, None)]
 
 

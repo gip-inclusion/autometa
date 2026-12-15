@@ -94,6 +94,12 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     messages: Mapped[list["Message"]] = relationship(back_populates="conversation", cascade="all, delete-orphan")
+    memberships: Mapped[list["ConversationMember"]] = relationship(cascade="all, delete-orphan")
+
+    @property
+    def members(self) -> list[str]:
+        """Les adresses de ses membres, sans sa propriétaire : la forme que lit web.access."""
+        return [m.email for m in self.memberships]
 
     __table_args__ = (
         Index("idx_conversations_updated", "updated_at"),
@@ -111,6 +117,22 @@ class Conversation(Base):
         Index("idx_conversations_flagged", "flagged_at", postgresql_where="flagged_at IS NOT NULL"),
         CheckConstraint("access IN ('restricted', 'shared', 'open')", name="ck_conversations_access"),
     )
+
+
+class ConversationMember(Base):
+    """Une personne ajoutée à une conversation, ou qui y a écrit : elle y écrit, et la lit quand elle est restreinte."""
+
+    __tablename__ = "conversation_members"
+
+    conversation_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    email: Mapped[str] = mapped_column(Text, primary_key=True, info=EMAIL)
+    # Why: qui l'a ajoutée ; elle-même quand elle est entrée en écrivant dans une conversation ouverte.
+    added_by: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("idx_conversation_members_email", "email"),)
 
 
 class Message(Base):

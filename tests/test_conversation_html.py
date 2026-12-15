@@ -692,8 +692,8 @@ def test_the_thread_is_grouped_for_excerpts_exactly_as_for_the_page():
 
     page = [b["ids"] for b in blocks(CONV, messages) if b["kind"] == "assistant"]
     assert [[i for i, _ in parts] for kind, parts in grouped if kind == "assistant"] == page == [[2, 4], [7], [9]]
-    assert joining is True
-    assert conversation_html.grouping(messages[:6])[1] is False
+    assert joining == 4
+    assert conversation_html.grouping(messages[:6])[1] is None
 
 
 def test_the_finished_turns_leave_out_the_one_still_running(mocker):
@@ -783,3 +783,35 @@ def test_a_stream_reads_times_and_authors_again_only_when_a_message_comes_withou
     messages += [(2, A, "Réponse"), (3, CALL, "{}")]
     assert stream.look(True)["blocks"][0]["time"] == "09:06"
     assert read.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "kind, known, said",
+    [
+        ("member_joined", ("noa.b@example.org", "Noa Bernard"), "Noa Bernard a rejoint la conversation."),
+        ("member_left", ("noa.b@example.org", "Noa Bernard"), "Noa Bernard ne fait plus partie de la conversation."),
+        ("member_joined", ("noa.b@example.org", None), "noa.b a rejoint la conversation."),
+        pytest.param("member_left", None, "noa.b ne fait plus partie de la conversation.", id="read without details"),
+    ],
+)
+def test_a_member_s_line_names_them_or_else_the_start_of_their_address_after_the_answer_it_does_not_cut(
+    kind, known, said
+):
+    messages = [(1, U, "Question"), (2, A, "Début,"), (3, kind, "noa.b@example.org"), (4, A, " et fin.")]
+    details = {3: (datetime(2026, 5, 4, 9, 0, tzinfo=timezone.utc), *known)} if known else {}
+
+    found = blocks(CONV, messages, details=details)
+
+    assert shape(found) == [(U, [1], False, False), (A, [2, 4], False, True), (kind, [3], False, False)]
+    assert "<p>Début, et fin.</p>" in found[1]["html"]
+    assert found[2]["html"] == f"<span>{said}</span>"
+
+
+def test_an_answer_still_growing_after_a_member_s_line_stays_partial():
+    messages = [(1, U, "Question"), (2, A, "Début,"), (3, "member_joined", "noa.b@example.org")]
+
+    first = blocks(CONV, messages, question=1)
+    later = blocks(CONV, [*messages, (4, A, " et fin.")], question=1)
+
+    assert [(b["ids"], b["partial"]) for b in first] == [([1], False), ([2], True), ([3], False)]
+    assert [(b["ids"], b["partial"]) for b in later] == [([1], False), ([2, 4], True), ([3], False)]

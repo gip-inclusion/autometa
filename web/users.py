@@ -9,10 +9,11 @@ import time
 
 from sqlalchemy import Column, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import aliased
 
 from web.db import get_db
 from web.helpers import utcnow
-from web.models import Base, Conversation, User, UserFavorite
+from web.models import Base, Conversation, ConversationMember, User, UserFavorite
 
 noted: dict[tuple, float] = {}
 
@@ -83,12 +84,31 @@ def rename(old: str, new: str) -> dict[str, int]:
             .subquery()
         )
         session.execute(delete(UserFavorite).where(UserFavorite.id.in_(select(ranked.c.id).where(ranked.c.rank > 1))))
+        # Why: de même, membre d'une conversation sous ses deux adresses, la personne ne l'est qu'une fois.
+        twin_member = aliased(ConversationMember)
+        session.execute(
+            delete(ConversationMember).where(
+                ConversationMember.email == old,
+                select(twin_member.email)
+                .where(twin_member.email == new, twin_member.conversation_id == ConversationMember.conversation_id)
+                .exists(),
+            )
+        )
         renamed = {
             f"{column.table.name}.{column.name}": session.execute(
                 update(column.table).where(func.lower(column) == old).values({column.name: new})
             ).rowcount
             for column in email_columns()
         }
+        # Why: membre sous une adresse d'une conversation qu'elle possède sous l'autre, elle n'en est que la propriétaire.
+        session.execute(
+            delete(ConversationMember).where(
+                ConversationMember.email == new,
+                select(Conversation.id)
+                .where(Conversation.id == ConversationMember.conversation_id, func.lower(Conversation.user_id) == new)
+                .exists(),
+            )
+        )
         waiting = 0
         for conv in session.scalars(select(Conversation).where(Conversation.pending_messages.is_not(None))):
             # Why: une file vidée reste en base un « null » de JSON, que le filtre SQL laisse passer.

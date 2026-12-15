@@ -2,12 +2,16 @@
 
 from collections.abc import Callable
 
-from sqlalchemy import ColumnElement, func, or_, true
+from sqlalchemy import ColumnElement, exists, func, or_, true
 
 from web import config
-from web.models import Conversation
+from web.models import Conversation, ConversationMember
 
 RESTRICTED, SHARED, OPEN = "restricted", "shared", "open"
+
+
+class Refused(Exception):
+    """La personne n'a pas le droit de faire ce geste."""
 
 
 def is_admin(email: str | None) -> bool:
@@ -18,12 +22,26 @@ def is_owner(conv, email: str | None) -> bool:
     return bool(email) and (conv.user_id or "").lower() == email.lower()
 
 
+def is_guest(conv, email: str | None) -> bool:
+    """Un membre qui n'est pas la propriétaire : ajouté par elle, ou entré en écrivant."""
+    return bool(email) and email.lower() in conv.members
+
+
+def is_member(conv, email: str | None) -> bool:
+    return is_owner(conv, email) or is_guest(conv, email)
+
+
 def can_read(conv, email: str | None) -> bool:
-    return conv.access != RESTRICTED or is_owner(conv, email) or is_admin(email)
+    return conv.access != RESTRICTED or is_member(conv, email) or is_admin(email)
 
 
 def can_write(conv, email: str | None) -> bool:
-    return conv.access == OPEN or is_owner(conv, email)
+    return conv.access == OPEN or is_member(conv, email)
+
+
+def mention_adds(conv, email: str | None) -> bool:
+    """Qui, en mentionnant une personne dans son message, en fait un membre : la propriétaire seule, pour l'instant."""
+    return is_owner(conv, email)
 
 
 def readable_by(email: str | None) -> ColumnElement[bool]:
@@ -32,7 +50,18 @@ def readable_by(email: str | None) -> ColumnElement[bool]:
         return true()
     if not email:
         return Conversation.access != RESTRICTED
-    return or_(Conversation.access != RESTRICTED, func.lower(Conversation.user_id) == email.lower())
+    return or_(
+        Conversation.access != RESTRICTED,
+        func.lower(Conversation.user_id) == email.lower(),
+        member_is(email),
+    )
+
+
+def member_is(email: str | None) -> ColumnElement[bool]:
+    """Le filtre des conversations dont cette personne est membre sans en être la propriétaire : `is_guest`."""
+    return exists().where(
+        ConversationMember.conversation_id == Conversation.id, ConversationMember.email == (email or "").lower()
+    )
 
 
 def everyone(item, email: str | None) -> bool:
@@ -77,6 +106,10 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("copy", "conversation"): can_read,
     ("write", "conversation"): can_write,
     ("share", "conversation"): is_owner,
+    ("invite", "conversation"): is_owner,
+    ("uninvite", "conversation"): is_owner,
+    ("leave", "conversation"): is_guest,
+    ("search", "user"): signed_in,
     ("delete", "conversation"): owner_or_admin,
     ("flag", "conversation"): can_read,
     ("unflag", "conversation"): reader_and_flagger_or_admin,

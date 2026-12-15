@@ -203,6 +203,7 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     } else if (response.ok) {
       // Why: the server's block for the question takes the place of the bubble that bears its id.
       if (bubble) bubble.dataset.msgId = data.after_id;
+      showAddedMembers(data.added);
       startStream();
       if (document.querySelectorAll('#chatOutput .event-user').length === 1) {
         loadSimilarConversations(convId);
@@ -312,10 +313,14 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
     if (shown?.served === block.served) continue;
     // Why: the link under the pointer may be replaced, and a removed element never sees the pointer leave.
     outlineSection(null);
-    // Why: a day's line comes with the first block of its day, which may be there already: the question as typed.
-    const opened = first.startsWith('day-') && chatOutput.querySelector(`:scope > [data-msg-id~="${first.slice(4)}"]`);
+    // Why: a day's line comes with the first block of its day, and a member's line may come from before a question:
+    // either may be there already, as typed. What the page lacks goes before the first block written after it.
+    const written = Number(first.replace('day-', ''));
+    const later = [...chatOutput.querySelectorAll(':scope > .event-block[data-msg-id]')].find(
+      (held) => Number(held.dataset.msgId.split(' ')[0]) >= written,
+    );
     if (shown) shown.replaceWith(block);
-    else chatOutput.insertBefore(block, opened || null);
+    else chatOutput.insertBefore(block, later || null);
     fresh.push(block);
   }
   // Why: a reference comes under an answer long after it; only their row is redone, and what the page drew in the

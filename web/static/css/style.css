@@ -695,72 +695,253 @@ body.has-sidebar {
   font-size: 0.9rem;
 }
 
-/* Public conversations warning banner */
-.chat-bar-warning {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  margin-bottom: 0.75rem;
-  background: #fff3cd;
-  border: 1px solid #ffc107;
-  border-radius: 0.5rem;
-  font-size: 0.8125rem;
-  color: #856404;
-}
-
-.chat-bar-warning i {
-  font-size: 1rem;
-  flex-shrink: 0;
-}
-
-.chat-bar-warning-close {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-left: auto;
-  padding: 0.25rem;
-  border: none;
-  background: transparent;
-  color: #856404;
-  cursor: pointer;
-  border-radius: 0.25rem;
-  transition: background 0.15s;
-}
-
-.chat-bar-warning-close:hover {
-  background: rgba(0, 0, 0, 0.1);
-}
-
 /* Feedback badge – inline in header row, pushed right */
 .feedback-badge {
   margin-left: auto;
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.4rem 0.75rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: #fff;
-  background: #000091;
-  border-radius: 2rem;
+  font-size: 1.25rem;
   text-decoration: none;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  transition:
-    background 0.15s,
-    transform 0.15s;
 }
 
-.feedback-badge:hover {
-  background: #000063;
-  color: #fff;
-  transform: translateY(-1px);
+/* Sharing: a flat button that bears the setting, and its panel (setting, then members) */
+.conv-share {
+  flex-shrink: 0;
 }
 
-.feedback-badge i {
+.conv-share-btn,
+.conv-share-btn:focus,
+.conv-share-count {
+  display: inline-flex;
+  gap: 0.375rem;
+  align-items: center;
+  box-shadow: none;
+}
+
+/* Why: the theme spaces a button's icon by margins; here the gap does it, the same between every part. */
+.conv-share .conv-share-btn * {
+  margin: 0;
+  line-height: 1;
+}
+
+.conv-share-count {
+  font-weight: 400;
+}
+
+.conv-share-caret {
+  transition: transform 0.15s;
+}
+
+/* The open panel belongs to its button: the button stays pressed and its caret turns. The theme sets the colours of
+   a hovered or focused button with !important, and the button that was just clicked is both. */
+.conv-share:has(.conv-share-panel:popover-open) .conv-share-btn {
+  background-color: #000091 !important;
+  border-color: #000091 !important;
+  color: #fff !important;
+}
+
+.conv-share:has(.conv-share-panel:popover-open) .conv-share-caret {
+  transform: rotate(180deg);
+}
+
+.conv-share-panel:popover-open {
+  inset: var(--share-top, 4rem) var(--share-right, 1rem) auto auto;
+  box-sizing: border-box;
+  width: 31rem;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - var(--share-top, 4rem) - 1rem);
+  margin: 0;
+  padding: 1rem;
+  overflow-y: auto;
+  border: 1px solid #dee2e6;
+  border-radius: 0.25rem;
+  background: #fff;
+  font-size: 0.875rem;
+}
+
+.conv-share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.conv-share-head h2,
+.conv-share-panel h3 {
+  margin: 0;
   font-size: 1rem;
+}
+
+.conv-share-panel h3 {
+  margin: 0 0 0.5rem;
+}
+
+.conv-share-part {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #dee2e6;
+}
+
+.conv-share-head .btn-close {
+  display: none;
+}
+
+.conv-share-note {
+  margin-bottom: 0.75rem;
+  color: #6c757d;
+}
+
+.conv-share-levels {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.conv-share-level {
+  display: grid;
+  grid-template-columns: auto auto 4.5rem 1fr;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.25rem 0;
+  cursor: pointer;
+}
+
+.conv-share-levels:disabled .conv-share-level {
+  cursor: default;
+}
+
+.conv-share-level span {
+  color: #6c757d;
+}
+
+.conv-share-add {
+  position: relative;
+  margin-bottom: 0.5rem;
+}
+
+.people-options {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  right: 0;
+  z-index: 10;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #dee2e6;
+  border-radius: 0.25rem;
+}
+
+.people-options li,
+.job-mentions li.person {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.people-options li {
+  padding: 0.375rem 0.75rem;
+  cursor: pointer;
+}
+
+.people-options li[aria-selected="true"] {
+  background: #e3e3fd;
+  color: #000091;
+}
+
+.people-options small,
+.job-mentions small {
+  overflow: hidden;
+  color: #6c757d;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A long list scrolls on its own, so the field above it and the link under it stay in view; the row cut in half
+   says there is more */
+.conv-share-members {
+  max-height: 15rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.conv-share-members li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2rem;
+}
+
+.conv-share-remove {
+  font-size: 0.65rem;
+}
+
+.conv-share-link {
+  padding-left: 0;
+}
+
+.share-notice {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  margin-bottom: 0.5rem;
+  color: #6c757d;
+  font-size: 0.875rem;
+}
+
+.share-notice button {
+  padding: 0;
+  vertical-align: baseline;
+}
+
+.sidebar-shared-title {
+  margin: 1rem 1rem 0.25rem;
+  color: var(--bs-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+/* On a phone the panel takes the whole screen instead of dropping under its button */
+@media (max-width: 767.98px) {
+  .conv-share-btn .conv-share-word {
+    display: none;
+  }
+
+  .conv-share-panel:popover-open {
+    inset: 0;
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    font-size: 1rem;
+  }
+
+  .conv-share-head .btn-close {
+    display: block;
+  }
+
+  .conv-share-level {
+    grid-template-columns: auto auto 1fr;
+    padding: 0.5rem 0;
+  }
+
+  .conv-share-level span {
+    grid-column: 3;
+  }
+
+  .conv-share-members {
+    max-height: none;
+  }
+
+  .conv-share-members li {
+    min-height: 2.75rem;
+  }
 }
 
 /* ==========================================================================
@@ -860,8 +1041,10 @@ body.has-sidebar {
   margin-top: 0;
 }
 
-/* A line where the thread enters a new day */
-.event-day {
+/* A line where the thread enters a new day, or where someone becomes a member or stops being one */
+.event-day,
+.event-member_joined,
+.event-member_left {
   display: flex;
   align-items: center;
   gap: 0.75rem;
@@ -875,10 +1058,20 @@ body.has-sidebar {
 }
 
 .event-day::before,
-.event-day::after {
+.event-day::after,
+.event-member_joined::before,
+.event-member_joined::after,
+.event-member_left::before,
+.event-member_left::after {
   content: "";
   flex: 1;
   border-top: 1px solid var(--bs-border-color);
+}
+
+.event-member_joined,
+.event-member_left {
+  padding: 0;
+  border: 0;
 }
 
 /* User messages - right-aligned, offset from assistant */

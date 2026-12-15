@@ -137,6 +137,15 @@ def test_the_complexity_alert_is_neither_the_answer_nor_glued_to_it(mocker, worl
     assert written(web.chat_update.call_args.kwargs["blocks"][0]) == "La vraie réponse."
 
 
+def test_the_line_of_someone_who_joins_as_the_answer_is_written_does_not_part_it(mocker, world):
+    web, conv_id, question = started(mocker, world)
+    answered(world, conv_id, ("assistant", "Début, "), ("member_joined", "bob@example.com"), ("assistant", "et fin."))
+
+    asyncio.run(slack_ask.finish(web, conv_id, question, LIVE))
+
+    assert written(web.chat_update.call_args.kwargs["blocks"][0]) == "Début, et fin."
+
+
 def test_an_answer_that_merely_starts_with_italics_is_an_answer(mocker, world):
     web, conv_id, question = started(mocker, world)
     answered(world, conv_id, ("assistant", "*Interrompu* n'est pas le mot : voici la réponse."))
