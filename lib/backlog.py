@@ -78,13 +78,17 @@ def relation_ids(page: dict, prop: str) -> list[str]:
 def backlog_schema() -> dict:
     """Bases Équipes et Épics, statuts et types du backlog, lus dans son schéma."""
     props = notion.notion_request("GET", f"databases/{config.NOTION_BACKLOG_DB}")["properties"]
+    # Why: la colonne réelle s'appelle « Label » avec une espace finale ; on l'écrit sous son nom réel.
+    names = {name.strip(): name for name in props}
+    column = {name: props[real] for name, real in names.items()}
     return {
-        "teams": props["Pizza team"]["relation"]["database_id"],
-        "epics": props["Epic - feuille de route"]["relation"]["database_id"],
-        "statuses": [o["name"] for o in props["Statut"]["select"]["options"]],
-        "types": [o["name"] for o in props["Type"]["multi_select"]["options"]],
-        "squads": [o["name"] for o in props["Squad(s) bizdev"]["multi_select"]["options"]],
-        "labels": [o["name"] for o in props["Label "]["multi_select"]["options"]],
+        "teams": column["Pizza team"]["relation"]["database_id"],
+        "epics": column["Epic - feuille de route"]["relation"]["database_id"],
+        "statuses": [o["name"] for o in column["Statut"]["select"]["options"]],
+        "types": [o["name"] for o in column["Type"]["multi_select"]["options"]],
+        "squads": [o["name"] for o in column["Squad(s) bizdev"]["multi_select"]["options"]],
+        "labels": [o["name"] for o in column["Label"]["multi_select"]["options"]],
+        "label_property": names["Label"],
     }
 
 

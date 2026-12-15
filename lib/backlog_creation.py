@@ -21,6 +21,20 @@ TAIL_HEADINGS = ("## À trancher", "## Pistes techniques évoquées", "## Source
 # Why: Notion recalcule ces propriétés sur la page créée ; la page modèle ne les pose pas.
 COMPUTED_TYPES = ("created_time", "last_edited_time", "formula", "unique_id")
 TAIL = "fin de ticket"
+EMPTY_VALUES = {
+    "select": None,
+    "status": None,
+    "multi_select": [],
+    "people": [],
+    "relation": [],
+    "rich_text": [],
+    "number": None,
+    "date": None,
+    "url": None,
+    "email": None,
+    "phone_number": None,
+    "checkbox": False,
+}
 
 
 @dataclass(frozen=True)
@@ -81,16 +95,17 @@ def build_properties(ticket: Ticket, schema: dict) -> dict:
         "Statut": {"select": {"name": ticket.status}},
         "Type": {"multi_select": [{"name": t} for t in ticket.types]},
     }
-    for name, values, options, kind in (
-        ("Squad(s) bizdev", ticket.squads, "squads", "Squad inconnue"),
-        # Why: the Notion column name ends with a space
-        ("Label ", ticket.labels, "labels", "Label inconnu"),
+    for values, options, kind in (
+        (ticket.squads, "squads", "Squad inconnue"),
+        (ticket.labels, "labels", "Label inconnu"),
     ):
         if values and not set(values) <= set(schema[options]):
             valid = ", ".join(schema[options])
             raise ValueError(f"{kind} : {values}. Valeurs : {valid}")
-        if values:
-            props[name] = {"multi_select": [{"name": v} for v in values]}
+    if ticket.squads:
+        props["Squad(s) bizdev"] = {"multi_select": [{"name": v} for v in ticket.squads]}
+    if ticket.labels:
+        props[schema["label_property"]] = {"multi_select": [{"name": v} for v in ticket.labels]}
     if ticket.doc_update:
         props["Documentation à maj"] = {"checkbox": True}
     if ticket.figma:
@@ -240,6 +255,9 @@ def check_tail(tail: str) -> list[dict]:
 def prepare_from_template(ticket: Ticket) -> Plan:
     """Vérifie un ticket au modèle rubrique par rubrique et renvoie ce que la création écrira, sans rien écrire."""
     check_body(ticket)
+    blank = next((name for name, markdown in ticket.sections.items() if not markdown.strip()), None)
+    if blank is not None:
+        raise ValueError(f"Rubrique vide : {blank}, la retirer du brouillon")
     drafts = {name: check_markdown(markdown) for name, markdown in ticket.sections.items()}
     tail = check_tail(ticket.tail)
     props = check_ticket(ticket)
@@ -268,8 +286,15 @@ def prepare_from_template(ticket: Ticket) -> Plan:
     presets = {
         name: value
         for name, value in notion.extract_page_properties(page).items()
-        if value and page["properties"][name]["type"] not in COMPUTED_TYPES
+        if value and page["properties"][name]["type"] not in (*COMPUTED_TYPES, "title")
     }
+    # Why: Notion recopie les propriétés de la page choisie ; celles d'un ticket exemplaire (personnes, priorité,
+    # période) ne sont pas celles du nouveau ticket.
+    if not ticket.is_backlog_template:
+        for name, value in page["properties"].items():
+            kind = value["type"]
+            if name not in props and kind in EMPTY_VALUES and value[kind] != EMPTY_VALUES[kind]:
+                props[name] = {kind: EMPTY_VALUES[kind]}
     return Plan(
         properties=props,
         fills=ordered,
@@ -294,14 +319,15 @@ def write(method: str, endpoint: str, payload: dict | None = None) -> dict:
 
 
 def applied_blocks(page_id: str) -> list[dict]:
-    """Blocs de la page créée une fois la page choisie appliquée ; aucun après 10 essais."""
-    # Why: Notion applique la page choisie après avoir répondu à la création, en 1 s environ.
+    """Blocs de la page créée, dès que deux lectures de suite en comptent autant ; la dernière lecture après 10."""
+    # Why: Notion applique la page choisie après avoir répondu à la création, en 1 s environ, et par morceaux.
+    blocks: list[dict] = []
     for _ in range(10):
-        blocks = backlog_templates.children(page_id)
-        if blocks:
+        previous, blocks = blocks, backlog_templates.children(page_id)
+        if blocks and len(blocks) == len(previous):
             return blocks
         time.sleep(1)
-    return []
+    return blocks
 
 
 def tree(blocks: list[dict]) -> list[tuple[dict, list]]:
@@ -374,7 +400,7 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
     try:
         blocks = applied_blocks(page["id"])
         if not blocks:
-            raise PartialTicket(page["url"], ["modèle non appliqué"])
+            raise PartialTicket(page["url"], ["modèle non appliqué", *missing])
         if not ticket.is_backlog_template:
             clean(tree(list(takewhile(lambda b: b["type"] not in backlog_templates.HEADINGS, blocks))), ())
         for section in backlog_templates.outline(page["id"]):

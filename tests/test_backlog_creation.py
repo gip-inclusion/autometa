@@ -41,12 +41,14 @@ def test_dod_4_build_properties_sets_only_allowed_fields():
     }
 
 
-def test_dod_5_build_properties_sets_squads_labels_and_doc_update():
+@pytest.mark.parametrize("label", ["Label ", "Label"])
+def test_dod_5_build_properties_sets_squads_labels_and_doc_update(label):
     props = creation.build_properties(
-        ticket(squads=["S1"], labels=["L1"], doc_update=True), schema(squads=["S1"], labels=["L1"])
+        ticket(squads=["S1"], labels=["L1"], doc_update=True),
+        schema(squads=["S1"], labels=["L1"], label_property=label),
     )
     assert props["Squad(s) bizdev"] == {"multi_select": [{"name": "S1"}]}
-    assert props["Label "] == {"multi_select": [{"name": "L1"}]}
+    assert props[label] == {"multi_select": [{"name": "L1"}]}
     assert props["Documentation à maj"] == {"checkbox": True}
 
 
@@ -383,6 +385,8 @@ REFUSAL_PAGE = [
         ({"Solution": "x\n\n### Sous-titre"}, "Pas de titre dans la rubrique Solution : utiliser du gras ou une liste"),
         ({"Détails": "## Même niveau"}, "Pas de titre dans la rubrique Détails : utiliser du gras ou une liste"),
         ({"Détails": "x\n\n# Plus haut"}, "Pas de titre dans la rubrique Détails"),
+        ({"Solution": ""}, "Rubrique vide : Solution, la retirer du brouillon"),
+        ({"Solution": " \n\t"}, "Rubrique vide : Solution, la retirer du brouillon"),
     ],
 )
 def test_dod_3_prepare_from_template_refuses(mocker, sections, message):
@@ -456,8 +460,63 @@ def test_dod_5_presets_keep_only_the_non_empty_properties_the_page_poses(mocker)
         "Identifiant": page_property("unique_id", {"prefix": "TCK", "number": 7}),
     }
     setup_template(mocker, properties=properties)
-    plan = creation.prepare_from_template(ticket(template="p", sections={"Solution": "Masquer"}))
+    plan = creation.prepare_from_template(
+        ticket(template="p", sections={"Solution": "Masquer"}, is_backlog_template=True)
+    )
     assert plan.presets == {"Statut": "Métier", "Type": ["Bug"]}
+
+
+ORDINARY_PROPERTIES = {
+    "Nom": page_property("title", [{"plain_text": "Ticket exemplaire"}]),
+    "Statut": page_property("select", {"name": "Métier"}),
+    "Priorité": page_property("select", {"name": "Haute"}),
+    "Phase": page_property("status", {"name": "En cours"}),
+    "Label ": page_property("multi_select", [{"name": "Urgent"}]),
+    "POM": page_property("people", [{"id": "u9", "name": "Quelqu'un"}]),
+    "Epic - feuille de route": page_property("relation", [{"id": "p9"}]),
+    "Note": page_property("rich_text", [{"plain_text": "Ancienne note"}]),
+    "Estimation": page_property("number", 0),
+    "Période": page_property("date", {"start": "2026-01-05"}),
+    "Figma": page_property("url", "https://www.figma.com/design/x"),
+    "Contact": page_property("email", "equipe@exemple.fr"),
+    "Téléphone": page_property("phone_number", "0100000000"),
+    "Documentation à maj": page_property("checkbox", True),
+    "Vide": page_property("multi_select", []),
+    "Créé le": page_property("created_time", "2026-12-01T10:00:00.000Z"),
+    "Identifiant": page_property("unique_id", {"prefix": "TCK", "number": 7}),
+    "Avancement": page_property("formula", {"type": "number", "number": 1}),
+}
+
+
+def test_dod_5_an_ordinary_page_gives_none_of_its_properties(mocker):
+    setup_template(mocker, properties=ORDINARY_PROPERTIES)
+    plan = creation.prepare_from_template(ticket(template="p", sections={"Solution": "Masquer"}))
+    assert {
+        name: value for name, value in plan.properties.items() if name not in creation.prepare(ticket())["properties"]
+    } == {
+        "Priorité": {"select": None},
+        "Phase": {"status": None},
+        "Label ": {"multi_select": []},
+        "POM": {"people": []},
+        "Epic - feuille de route": {"relation": []},
+        "Note": {"rich_text": []},
+        "Estimation": {"number": None},
+        "Période": {"date": None},
+        "Figma": {"url": None},
+        "Contact": {"email": None},
+        "Téléphone": {"phone_number": None},
+        "Documentation à maj": {"checkbox": False},
+    }
+    assert plan.properties["Statut"] == {"select": {"name": "Cadrage"}}
+    assert "Nom" not in plan.presets
+
+
+def test_dod_5_a_backlog_template_keeps_its_properties(mocker):
+    setup_template(mocker, properties=ORDINARY_PROPERTIES)
+    plan = creation.prepare_from_template(
+        ticket(template="p", sections={"Solution": "Masquer"}, is_backlog_template=True)
+    )
+    assert plan.properties == creation.prepare(ticket())["properties"]
 
 
 def test_dod_8_prepare_from_template_and_prepare_send_the_same_properties(mocker):
@@ -676,6 +735,21 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
     ]
 
 
+def test_applied_blocks_waits_until_two_reads_agree(mocker):
+    reads = [[], [heading("h1", "Solution")], [heading("h1", "Solution"), block("c1", "callout")]]
+    children = mocker.patch.object(creation.backlog_templates, "children", side_effect=[*reads, reads[-1], reads[-1]])
+    sleep = mocker.patch.object(creation.time, "sleep")
+    assert creation.applied_blocks("new") == reads[-1]
+    assert (children.call_count, sleep.call_count) == (4, 3)
+
+
+def test_applied_blocks_gives_the_last_read_when_the_page_keeps_changing(mocker):
+    reads = [[block(f"b{n}", "paragraph")] * n for n in range(10)]
+    mocker.patch.object(creation.backlog_templates, "children", side_effect=reads)
+    mocker.patch.object(creation.time, "sleep")
+    assert creation.applied_blocks("new") == reads[-1]
+
+
 def test_dod_3_tail_goes_at_the_end_of_the_page(mocker):
     tail = notion_blocks("## Sources\n- Atelier")
     writes = create(mocker, {"new": [heading("h1", "Solution")]}, {"Solution": FILLED}, tail=tail)
@@ -683,11 +757,14 @@ def test_dod_3_tail_goes_at_the_end_of_the_page(mocker):
 
 
 def test_dod_7_template_not_applied_gives_the_link_without_a_second_creation(mocker):
-    setup_creation(mocker, {"Solution": FILLED})
+    setup_creation(mocker, {"Contexte": FILLED, "Solution": FILLED}, tail=notion_blocks("## Sources\n- Atelier"))
     writes = fake_notion(mocker, {})
     with pytest.raises(creation.PartialTicket) as raised:
         creation.create_from_template(ticket(template="p", is_backlog_template=True))
-    assert (raised.value.url, raised.value.missing) == ("https://notion/new", ["modèle non appliqué"])
+    assert (raised.value.url, raised.value.missing) == (
+        "https://notion/new",
+        ["modèle non appliqué", "Contexte", "Solution", "fin de ticket"],
+    )
     assert [w[:2] for w in writes] == [("POST", "pages")]
     assert creation.notion.notion_request.call_count == 11
 

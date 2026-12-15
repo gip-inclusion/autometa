@@ -58,6 +58,22 @@ def test_active_epics_reads_every_epic_when_the_complete_group_is_empty(mocker):
     query.assert_called_once_with("epics", filter=None)
 
 
+@pytest.mark.parametrize("label", ["Label ", "Label"])
+def test_backlog_schema_finds_columns_whatever_their_edge_spaces(mocker, label):
+    mocker.patch.object(backlog.config, "NOTION_BACKLOG_DB", "backlog")
+    properties = {
+        "Pizza team ": {"relation": {"database_id": "teams"}},
+        "Epic - feuille de route": {"relation": {"database_id": "epics"}},
+        "Statut": {"select": {"options": [{"name": "Cadrage"}]}},
+        "Type": {"multi_select": {"options": [{"name": "Bug"}]}},
+        "Squad(s) bizdev": {"multi_select": {"options": []}},
+        label: {"multi_select": {"options": [{"name": "Urgent"}]}},
+    }
+    mocker.patch("lib.notion.notion_request", return_value={"properties": properties})
+    schema = backlog.backlog_schema()
+    assert (schema["teams"], schema["labels"], schema["label_property"]) == ("teams", ["Urgent"], label)
+
+
 def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
     mocker.patch.object(backlog.config, "NOTION_BACKLOG_DB", "backlog")
     schema = {
