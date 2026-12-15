@@ -535,9 +535,18 @@ def create(mocker, pages, fills, backlog_template=True, tail=(), fail=None):
     return [w[:3] for w in writes[1:]]
 
 
-def test_dod_3_fills_an_empty_callout_under_the_heading(mocker):
-    page = [heading("h1", "🌎 Contexte et besoin*"), block("c1", "callout"), block("aide", "paragraph", "Décrire")]
+@pytest.mark.parametrize(
+    ("text", "cleared"),
+    [("", []), ("\n\n\n", [("PATCH", "blocks/c1", {"callout": {"rich_text": []}})])],
+)
+def test_dod_3_fills_an_empty_callout_under_the_heading(mocker, text, cleared):
+    page = [
+        heading("h1", "🌎 Contexte et besoin*"),
+        block("c1", "callout", text),
+        block("aide", "paragraph", "Décrire"),
+    ]
     assert create(mocker, {"new": page}, {"🌎 Contexte et besoin*": FILLED}) == [
+        *cleared,
         ("PATCH", "blocks/c1/children", {"children": FILLED}),
         ("DELETE", "blocks/aide", None),
     ]
@@ -628,6 +637,7 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
         heading("h4", "📆 Espace réunions"),
         block("v1", "unsupported"),
         block("note", "paragraph", "Compte rendu du 3 mars"),
+        heading("r1", "Recette", level=1, toggle=True),
     ]
     pages = {
         "new": page,
@@ -640,6 +650,8 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
         ],
         "tg": [block("t5", "to_do", "Ouvert", checked=True), block("etape", "bulleted_list_item", "Ouvrir", True)],
         "etape": [block("sous", "paragraph", "Détail")],
+        "r1": [heading("r2", "À traiter", level=2, toggle=True)],
+        "r2": [heading("r3", "Bug ancien n°1"), block("bug", "paragraph", "Le bouton ne répond pas")],
     }
     uncheck = {"to_do": {"checked": False}}
     assert create(mocker, pages, {"Solution": FILLED}, backlog_template=False) == [
@@ -659,6 +671,8 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
         ("DELETE", "blocks/etape", None),
         ("DELETE", "blocks/ancien3", None),
         ("DELETE", "blocks/note", None),
+        ("DELETE", "blocks/r3", None),
+        ("DELETE", "blocks/bug", None),
     ]
 
 

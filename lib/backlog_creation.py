@@ -312,19 +312,19 @@ def tree(blocks: list[dict]) -> list[tuple[dict, list]]:
     ]
 
 
-def holds(node: tuple[dict, list]) -> bool:
-    """Bloc à garder : titre, case, vue liée, ou bloc qui en contient un."""
+def holds(node: tuple[dict, list], headings: tuple[str, ...]) -> bool:
+    """Bloc à garder : titre parmi `headings`, case, vue liée, ou bloc qui en contient un."""
     block, inner = node
-    return block["type"] in (*backlog_templates.HEADINGS, "to_do", *backlog_templates.FOLLOW_UP_BLOCKS) or any(
-        holds(n) for n in inner
+    return block["type"] in (*headings, "to_do", *backlog_templates.FOLLOW_UP_BLOCKS) or any(
+        holds(n, headings) for n in inner
     )
 
 
 def fill(page_id: str, section: backlog_templates.Section, nodes: list, blocks: list[dict]) -> str | None:
     """Écrit les blocs dans l'encadré vide de la rubrique, sinon sous son titre, et renvoie l'encadré rempli."""
-    callout = next(
+    box = next(
         (
-            block["id"]
+            block
             for block, inner in nodes
             if block["type"] == "callout"
             and not notion.extract_block_text(block).strip()
@@ -332,25 +332,28 @@ def fill(page_id: str, section: backlog_templates.Section, nodes: list, blocks: 
         ),
         None,
     )
-    if callout or section.toggle:
-        write("PATCH", f"blocks/{callout or section.block_id}/children", {"children": blocks})
+    # Why: l'encadré « vide » d'un modèle du Backlog porte des retours à la ligne, affichés au-dessus du contenu.
+    if box and notion.extract_block_text(box):
+        write("PATCH", f"blocks/{box['id']}", {"callout": {"rich_text": []}})
+    if box or section.toggle:
+        write("PATCH", f"blocks/{box['id'] if box else section.block_id}/children", {"children": blocks})
     else:
         position = {"type": "after_block", "after_block": {"id": section.block_id}}
         write("PATCH", f"blocks/{page_id}/children", {"children": blocks, "position": position})
-    return callout
+    return box["id"] if box else None
 
 
-def clean(nodes: list, keep: str | None = None) -> None:
+def clean(nodes: list, headings: tuple[str, ...], keep: str | None = None) -> None:
     """Retire le texte d'aide à toute profondeur et décoche les cases, en gardant aussi l'encadré `keep`."""
     for block, inner in nodes:
         if block["id"] == keep:
             continue
-        if not holds((block, inner)):
+        if not holds((block, inner), headings):
             write("DELETE", f"blocks/{block['id']}")
             continue
         if block["type"] == "to_do" and block["to_do"].get("checked"):
             write("PATCH", f"blocks/{block['id']}", {"to_do": {"checked": False}})
-        clean(inner)
+        clean(inner, headings)
 
 
 def create_from_template(ticket: Ticket) -> tuple[str, str]:
@@ -373,7 +376,7 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
         if not blocks:
             raise PartialTicket(page["url"], ["modèle non appliqué"])
         if not ticket.is_backlog_template:
-            clean(tree(list(takewhile(lambda b: b["type"] not in backlog_templates.HEADINGS, blocks))))
+            clean(tree(list(takewhile(lambda b: b["type"] not in backlog_templates.HEADINGS, blocks))), ())
         for section in backlog_templates.outline(page["id"]):
             if section.key not in fills and ticket.is_backlog_template:
                 continue
@@ -383,7 +386,9 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
                 title, content = fills.pop(section.key)
                 callout = fill(page["id"], section, nodes, content)
                 missing.remove(title)
-            clean(nodes, keep=callout)
+            # Why: sur une page quelconque, un titre plus profond que le sous-titre est un contenu de l'ancien ticket.
+            headings = backlog_templates.HEADINGS if ticket.is_backlog_template else (f"heading_{section.level + 1}",)
+            clean(nodes, headings, keep=callout)
         if plan.tail:
             write("PATCH", f"blocks/{page['id']}/children", {"children": plan.tail})
             missing.remove(TAIL)
