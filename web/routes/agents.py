@@ -10,7 +10,6 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from lib import agent_config, agent_delivery
-from web.config import ADMIN_USERS
 from web.db import get_db
 from web.deps import get_current_user, templates
 from web.models import Agent, AgentDelivery, AgentRun
@@ -27,10 +26,6 @@ DECIDED = ("pending_send", "sending", "sent", "failed", "refused", "rejected")
 Slug = Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9-]{2,40}$")]
 
 
-def may_review(user_email: str, owner_email: str) -> bool:
-    return user_email == owner_email or user_email in ADMIN_USERS
-
-
 def modes(agent: Agent) -> list[str]:
     return sorted({c["mode"] for c in agent.config["destinations"]})
 
@@ -45,7 +40,11 @@ def review_queue(user_email: str) -> list[dict]:
             .order_by(AgentDelivery.id)
         ).all()
         return [
-            {**agent_delivery.as_dict(d), "agent": a.slug, "may_review": may_review(user_email, a.owner_email)}
+            {
+                **agent_delivery.as_dict(d),
+                "agent": a.slug,
+                "warning": agent_delivery.warning(a.slug, a.owner_email, user_email),
+            }
             for d, a in rows
         ]
 
@@ -114,10 +113,11 @@ def agent_page(slug: Slug, request: Request, user_email: str = Depends(get_curre
                 "agent": agent,
                 "lines": agent_config.describe(agent.config),
                 "runs": runs,
+                "retired": agent.status != "active",
                 "deliveries": [
                     {
                         **agent_delivery.as_dict(d),
-                        "may_review": agent.status == "active" and may_review(user_email, agent.owner_email),
+                        "warning": agent_delivery.warning(agent.slug, agent.owner_email, user_email),
                     }
                     for d in deliveries
                 ],
@@ -126,19 +126,17 @@ def agent_page(slug: Slug, request: Request, user_email: str = Depends(get_curre
         )
 
 
-def reviewed(delivery_id: int, user_email: str) -> JSONResponse | None:
-    """The answer refusing this reviewer, or None when they may decide on the delivery."""
+def reviewed(delivery_id: int) -> JSONResponse | None:
+    """The answer refusing a decision on this delivery, or None when anyone may take it."""
     with get_db() as session:
         row = session.execute(
-            select(Agent.owner_email, Agent.status)
+            select(Agent.status)
             .join(AgentRun, AgentRun.agent_id == Agent.id)
             .join(AgentDelivery, AgentDelivery.run_id == AgentRun.id)
             .where(AgentDelivery.id == delivery_id)
         ).first()
     if row is None:
         return JSONResponse({"error": "envoi introuvable"}, status_code=404)
-    if not may_review(user_email, row.owner_email):
-        return JSONResponse({"error": "seul le propriétaire de l'agent ou un administrateur décide"}, status_code=403)
     if row.status != "active":
         return JSONResponse({"error": "agent retiré : plus aucune décision"}, status_code=409)
     return None
@@ -156,7 +154,7 @@ def not_pending(exc: agent_delivery.DeliveryNotPending) -> JSONResponse:
 
 @router.post("/api/agents/deliveries/{delivery_id}/approve")
 def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
-    if refused := reviewed(delivery_id, user_email):
+    if refused := reviewed(delivery_id):
         return refused
     try:
         status = agent_delivery.approve(delivery_id, user_email)
@@ -167,7 +165,7 @@ def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_use
 
 @router.post("/api/agents/deliveries/{delivery_id}/reject")
 def reject_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
-    if refused := reviewed(delivery_id, user_email):
+    if refused := reviewed(delivery_id):
         return refused
     try:
         agent_delivery.reject(delivery_id, user_email)

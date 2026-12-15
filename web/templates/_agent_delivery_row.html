@@ -22,14 +22,14 @@
     {% endfor %}
   </td>
   <td>
-    {% if d.status == "pending_review" and d.may_review %}
+    {% if d.status == "pending_review" and not retired %}
     <div class="d-flex gap-1">
-      <button class="btn btn-sm btn-primary agent-review" data-delivery="{{ d.id }}" data-decision="approve">Approuver</button>
-      <button class="btn btn-sm btn-outline-danger agent-review" data-delivery="{{ d.id }}" data-decision="reject">Refuser</button>
+      <button class="btn btn-sm btn-primary agent-review" data-delivery="{{ d.id }}" data-decision="approve" data-warning="{{ d.warning or '' }}">Approuver</button>
+      <button class="btn btn-sm btn-outline-danger agent-review" data-delivery="{{ d.id }}" data-decision="reject" data-warning="{{ d.warning or '' }}">Refuser</button>
     </div>
+    {% if d.warning %}<div class="text-danger small">{{ d.warning }}</div>{% endif %}
     {% else %}
     <span class="badge bg-{{ status_classes.get(d.status, 'secondary') }}">{{ d.status }}</span>
-    {% if d.status == "pending_review" %}<div class="text-muted small">propriétaire ou admin</div>{% endif %}
     {% if d.approved_by %}<div class="text-muted small">par {{ d.approved_by }}</div>{% endif %}
     {% if d.error %}<div class="text-muted small">{{ d.error }}</div>{% endif %}
     {% endif %}
