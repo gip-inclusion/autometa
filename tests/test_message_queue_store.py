@@ -319,9 +319,9 @@ def test_a_queued_mention_without_thread_still_keeps_how_far_the_thread_was_read
     conv = make_conversation()
     store.queue_message(conv.id, "q1", slack=thread(through="5.0"), author=ALICE)
 
-    following = store.close_turn(conv.id, CLEAN).next
+    assert store.close_turn(conv.id, CLEAN).next.prompt == "q1"
 
-    assert (following.prompt, kinds(conv.id)[1]) == ("q1", ("user", "q1"))
+    assert kinds(conv.id)[1] == ("user", "q1")
     assert json.loads(store.slack_contexts(conv.id)[0])["through"] == "5.0"
 
 
