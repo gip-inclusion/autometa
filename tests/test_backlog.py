@@ -66,6 +66,8 @@ def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
             "Epic - feuille de route": {"relation": {"database_id": "epics"}},
             "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}, {"name": "Annulé"}]}},
             "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Bug"}]}},
+            "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": [{"name": "Inclusion"}]}},
+            "Label": {"type": "multi_select", "multi_select": {"options": [{"name": "Urgent"}, {"name": "UX"}]}},
         }
     }
     payloads = {}
@@ -103,6 +105,7 @@ def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
     mocker.patch("lib.notion.notion_request", side_effect=notion)
     context = backlog.load_context()
     assert (context["statuses"], context["types"]) == (["Cadrage", "Annulé"], ["Bug"])
+    assert (context["squads"], context["labels"]) == (["Inclusion"], ["Urgent", "UX"])
     assert context["teams"] == [
         {
             "id": "e1",
@@ -135,6 +138,8 @@ def test_format_context_lists_allowed_statuses_types_and_sorted_teams():
         "generated_at": "2026-10-30T02:00:00+00:00",
         "statuses": ["Archivé", "Bac à sable 🏝️", "Cadrage", "𝗗𝗘𝗩 En prod"],
         "types": ["Fonctionnalité", "Bug"],
+        "squads": ["Inclusion"],
+        "labels": ["Urgent", "UX"],
         "teams": [
             {"id": "e2", "name": "Prescription", "epics": [], "recent_titles": ["Modale DORA"]},
             {"id": "e1", "name": "Emplois", "epics": [{"id": "p", "name": "RUN EMPLOIS"}], "recent_titles": []},
@@ -142,7 +147,8 @@ def test_format_context_lists_allowed_statuses_types_and_sorted_teams():
     }
     assert backlog.format_context(context) == (
         "# Backlog unifié (au 2026-10-30)\n\n"
-        "- Statuts proposables : Bac à sable 🏝️ ; Cadrage\n- Types : Fonctionnalité ; Bug\n\n"
+        "- Statuts proposables : Bac à sable 🏝️ ; Cadrage\n- Types : Fonctionnalité ; Bug\n"
+        "- Squads bizdev : Inclusion\n- Labels : Urgent ; UX\n\n"
         "# Équipes produit actives\n\n"
         "## Emplois\n- Épics actifs : RUN EMPLOIS\n- Tickets récents : aucun\n\n"
         "## Prescription\n- Tickets récents :\n  - Modale DORA\n"

@@ -20,6 +20,10 @@ STATUSES = ["Archivé", "Bac à sable 🏝️", "Métier", "Cadrage", "𝗗𝗘�
 SCHEMA = {"teams": "te-ams", "epics": "e-pics", "statuses": STATUSES, "types": ["Fonctionnalité", "Bug"]}
 
 
+def schema(**fields):
+    return {**SCHEMA, **fields}
+
+
 def test_dod_4_build_properties_sets_only_allowed_fields():
     props = creation.build_properties(ticket(figma=FIGMA, epic="p1", author_field="UX", author_notion_id="u1"), SCHEMA)
     assert props == {
@@ -31,6 +35,29 @@ def test_dod_4_build_properties_sets_only_allowed_fields():
         "Epic - feuille de route": {"relation": [{"id": "p1"}]},
         "UX": {"people": [{"id": "u1"}]},
     }
+
+
+def test_dod_5_build_properties_sets_squads_labels_and_doc_update():
+    props = creation.build_properties(
+        ticket(squads=["S1"], labels=["L1"], doc_update=True), schema(squads=["S1"], labels=["L1"])
+    )
+    assert props["Squad(s) bizdev"] == {"multi_select": [{"name": "S1"}]}
+    assert props["Label"] == {"multi_select": [{"name": "L1"}]}
+    assert props["Documentation à maj"] == {"checkbox": True}
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [({"squads": ["X"]}, "Squad inconnue : .* Valeurs : S1"), ({"labels": ["X"]}, "Label inconnu : .* Valeurs : L1")],
+)
+def test_dod_5_build_properties_refuses_values_outside_the_schema(fields, message):
+    with pytest.raises(ValueError, match=message):
+        creation.build_properties(ticket(**fields), schema(squads=["S1"], labels=["L1"]))
+
+
+def test_build_properties_omits_empty_extra_fields():
+    props = creation.build_properties(ticket(), schema(squads=["S1"], labels=["L1"]))
+    assert not {"Squad(s) bizdev", "Label", "Documentation à maj"} & props.keys()
 
 
 @pytest.mark.parametrize(

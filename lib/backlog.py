@@ -83,6 +83,8 @@ def backlog_schema() -> dict:
         "epics": props["Epic - feuille de route"]["relation"]["database_id"],
         "statuses": [o["name"] for o in props["Statut"]["select"]["options"]],
         "types": [o["name"] for o in props["Type"]["multi_select"]["options"]],
+        "squads": [o["name"] for o in props["Squad(s) bizdev"]["multi_select"]["options"]],
+        "labels": [o["name"] for o in props["Label"]["multi_select"]["options"]],
     }
 
 
@@ -137,6 +139,8 @@ def load_context() -> dict:
         "generated_at": datetime.now(UTC).isoformat(),
         "statuses": schema["statuses"],
         "types": schema["types"],
+        "squads": schema["squads"],
+        "labels": schema["labels"],
         "teams": [
             {
                 "id": team["id"],
@@ -158,6 +162,8 @@ def format_context(context: dict) -> str:
         "",
         "- Statuts proposables : " + " ; ".join(s for s in context["statuses"] if s in ALLOWED_STATUSES),
         "- Types : " + " ; ".join(context["types"]),
+        "- Squads bizdev : " + " ; ".join(context["squads"]),
+        "- Labels : " + " ; ".join(context["labels"]),
         "",
         "# Équipes produit actives",
         "",

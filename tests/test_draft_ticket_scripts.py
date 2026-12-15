@@ -17,6 +17,8 @@ CONTEXT = {
     "generated_at": "2026-10-30T02:00:00+00:00",
     "statuses": ["Cadrage"],
     "types": ["Fonctionnalité"],
+    "squads": ["Inclusion"],
+    "labels": ["Urgent"],
     "teams": [
         {
             "id": "e1",
@@ -58,6 +60,17 @@ def setup_create(mocker):
     mocker.patch("lib.notion.query_database", return_value=[])
     creation = mocker.patch.object(create.backlog_creation, "create_ticket", return_value=("p", "https://notion/p"))
     return create, creation
+
+
+def test_resolve_passes_squads_labels_and_doc_update_to_the_ticket():
+    values = {"title": "T", "body": "B", "teams": ["Emplois inclusifs et dispositifs réglementés"]}
+    values |= {"status": "Cadrage", "types": ["Fonctionnalité"]}
+    ticket = create.resolve(
+        {**values, "squads": ["Inclusion"], "labels": ["Urgent"], "doc_update": True}, CONTEXT, None
+    )
+    assert (ticket.squads, ticket.labels, ticket.doc_update) == (["Inclusion"], ["Urgent"], True)
+    bare = create.resolve(values, CONTEXT, None)
+    assert (bare.squads, bare.labels, bare.doc_update) == ([], [], False)
 
 
 def test_dod_5_create_without_go_creates_nothing(mocker, tmp_path):
@@ -623,6 +636,8 @@ def notion_answers(method, path, payload=None, version=None):
                 "Epic - feuille de route": {"relation": {"database_id": "epics-db"}},
                 "Statut": {"select": {"options": [{"name": "Cadrage"}, {"name": "𝗗𝗘𝗩 En prod"}]}},
                 "Type": {"multi_select": {"options": [{"name": "Fonctionnalité"}]}},
+                "Squad(s) bizdev": {"multi_select": {"options": []}},
+                "Label": {"multi_select": {"options": []}},
             }
         },
         ("POST", "databases/teams-db/query"): {"results": [{"id": "e1", "properties": title}], "has_more": False},

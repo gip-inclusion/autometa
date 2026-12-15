@@ -27,6 +27,9 @@ class Ticket:
     author_field: str | None = None
     author_notion_id: str | None = None
     names: dict[str, str] = field(default_factory=dict)
+    squads: list[str] = field(default_factory=list)
+    labels: list[str] = field(default_factory=list)
+    doc_update: bool = False
 
 
 def build_properties(ticket: Ticket, schema: dict) -> dict:
@@ -45,6 +48,17 @@ def build_properties(ticket: Ticket, schema: dict) -> dict:
         "Statut": {"select": {"name": ticket.status}},
         "Type": {"multi_select": [{"name": t} for t in ticket.types]},
     }
+    for name, values, options, kind in (
+        ("Squad(s) bizdev", ticket.squads, "squads", "Squad inconnue"),
+        ("Label", ticket.labels, "labels", "Label inconnu"),
+    ):
+        if values and not set(values) <= set(schema[options]):
+            valid = ", ".join(schema[options])
+            raise ValueError(f"{kind} : {values}. Valeurs : {valid}")
+        if values:
+            props[name] = {"multi_select": [{"name": v} for v in values]}
+    if ticket.doc_update:
+        props["Documentation à maj"] = {"checkbox": True}
     if ticket.figma:
         props["Figma"] = {"url": ticket.figma}
     if ticket.epic:
