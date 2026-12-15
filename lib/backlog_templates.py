@@ -31,6 +31,11 @@ def children(block_id: str) -> list[dict]:
     return notion.block_children(block_id, version=notion.DATA_SOURCES_VERSION)
 
 
+def section_key(title: str) -> str:
+    """Titre de rubrique comparable : minuscules, sans accents, emoji, astérisque ni espaces en trop."""
+    return " ".join(backlog.normalize(title).replace("*", "").split())
+
+
 def is_follow_up(key: str, blocks: list[dict]) -> bool:
     """Rubrique de suivi : titre Recette, Retest, Réunion ou Démo, ou vue liée à un niveau près."""
     if any(word in key for word in FOLLOW_UP_WORDS) or any(b["type"] in FOLLOW_UP_BLOCKS for b in blocks):
@@ -58,7 +63,7 @@ def outline(page_id: str) -> list[Section]:
         if heading["type"] not in HEADINGS:
             continue
         title = notion.extract_block_text(heading).strip()
-        key = " ".join(backlog.normalize(title).replace("*", "").split())
+        key = section_key(title)
         toggle = heading[heading["type"]].get("is_toggleable", False)
         if toggle:
             content = children(heading["id"]) if heading["has_children"] else []

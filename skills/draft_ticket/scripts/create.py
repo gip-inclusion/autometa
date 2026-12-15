@@ -17,12 +17,19 @@ LIST_FIELDS = ("teams", "types")
 def check_fields(draft: dict) -> None:
     if not isinstance(draft, dict):
         raise ValueError("Le brouillon doit être un objet JSON")
-    for field in ("title", "body", "status", *LIST_FIELDS):
+    body = () if draft.get("template") else ("body",)
+    for field in ("title", *body, "status", *LIST_FIELDS):
         if not draft.get(field):
             raise ValueError(f"Champ manquant dans le brouillon : {field}")
     for field in LIST_FIELDS:
         if not isinstance(draft[field], list):
             raise ValueError(f"Le champ {field} du brouillon doit être une liste")
+    if draft.get("template"):
+        sections = draft.get("sections")
+        if not sections or not isinstance(sections, dict) or not all(isinstance(v, str) for v in sections.values()):
+            raise ValueError("Le champ sections du brouillon doit être un objet non vide : rubrique → Markdown")
+        if not isinstance(draft.get("tail") or "", str):
+            raise ValueError("Le champ tail du brouillon doit être un texte")
 
 
 def opening(blocks: list[dict]) -> str:
@@ -41,6 +48,12 @@ def resolve(draft: dict, context: dict, author: backlog.Author | None) -> backlo
     if unknown:
         raise ValueError(f"Équipe inconnue : {', '.join(unknown)}")
     ids = [teams[n]["id"] for n in draft["teams"]]
+    template = None
+    if draft.get("template"):
+        try:
+            template = notion.db_id_from_url(draft["template"])
+        except ValueError as error:
+            raise ValueError(f"Ce n'est pas un lien de page Notion : {draft['template']}") from error
     epic = None
     if draft.get("epic"):
         epics = {e["name"]: e["id"] for n in draft["teams"] for e in teams[n]["epics"]}
@@ -49,7 +62,7 @@ def resolve(draft: dict, context: dict, author: backlog.Author | None) -> backlo
         epic = epics[draft["epic"]]
     return backlog_creation.Ticket(
         title=draft["title"],
-        body=draft["body"],
+        body=draft.get("body") or "",
         teams=ids,
         status=draft["status"],
         types=draft["types"],
@@ -61,7 +74,27 @@ def resolve(draft: dict, context: dict, author: backlog.Author | None) -> backlo
         author_field=draft.get("author_field") or (backlog.author_field(author, ids) if author else None),
         author_notion_id=author.notion_id if author else None,
         names={**{teams[n]["id"]: n for n in draft["teams"]}, **({epic: draft["epic"]} if epic else {})},
+        template=template,
+        sections=draft.get("sections") or {},
+        tail=draft.get("tail") or "",
+        is_backlog_template=template in {notion.db_id_from_url(t["id"]) for t in context["templates"]},
     )
+
+
+def template_lines(ticket: backlog_creation.Ticket, plan: backlog_creation.Plan) -> list[str]:
+    """Ce que la page pose, ce que le brouillon remplace, puis le ticket rubrique par rubrique."""
+    presets = json.dumps(plan.presets, ensure_ascii=False) if plan.presets else "rien"
+    replaced = ", ".join(name for name in plan.presets if name in plan.properties) or "rien"
+    lines = [f"La page pose : {presets}", f"Le brouillon remplace : {replaced}"]
+    lines += [f"## {section.title} : {len(blocks)} blocs" for section, blocks in plan.fills]
+    lines.append(opening(plan.fills[0][1]))
+    if plan.tail:
+        lines.append(f"Fin du ticket : {len(plan.tail)} blocs")
+    if plan.follow_up:
+        lines.append(f"Rubriques de suivi laissées vides : {', '.join(plan.follow_up)}")
+    if not ticket.is_backlog_template:
+        lines.append("Page quelconque : son contenu ne sera pas recopié")
+    return lines
 
 
 def run(args: argparse.Namespace) -> str:
@@ -83,16 +116,23 @@ def run(args: argparse.Namespace) -> str:
     if not args.go:
         if not ticket.author_notion_id and not warnings:
             warnings.append("Auteur non inscrit : pas de compte Notion.")
-        payload = backlog_creation.prepare(ticket)
+        if ticket.template:
+            plan = backlog_creation.prepare_from_template(ticket)
+            properties, details = plan.properties, template_lines(ticket, plan)
+        else:
+            payload = backlog_creation.prepare(ticket)
+            properties = payload["properties"]
+            details = [f"Corps : {len(payload['children'])} blocs", opening(payload["children"])]
         return "\n".join([
             "Vérification seulement (sans --go) : rien n'est créé.",
-            json.dumps(payload["properties"], ensure_ascii=False, indent=2),
+            json.dumps(properties, ensure_ascii=False, indent=2),
             "Noms résolus :",
             json.dumps(ticket.names, ensure_ascii=False, indent=2),
-            f"Corps : {len(payload['children'])} blocs",
-            opening(payload["children"]),
+            *details,
             *warnings,
         ])
+    if ticket.template:
+        raise ValueError("Création au modèle pas encore disponible : relancer sans --go")
     _, url = backlog_creation.create_ticket(ticket)
     path.unlink(missing_ok=True)
     return "\n".join([f"Ticket créé : {url}", *warnings])

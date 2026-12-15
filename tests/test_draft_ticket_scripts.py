@@ -735,3 +735,106 @@ def test_dod_1_template_script_marks_a_page_outside_the_backlog_templates(mocker
 def test_template_script_says_why_a_page_is_not_read(mocker, link, error, expected):
     setup_template(mocker).side_effect = error
     assert template.run(Namespace(link=link)).startswith(expected)
+
+
+TEMPLATE_ID = "11111111-2222-3333-4444-555555555555"
+TEMPLATE_SECTIONS = {"Contexte et besoin": "Les employeurs gardent l'accès.\n\n- Après 2 ans", "Solution": "Masquer"}
+
+
+def template_draft(tmp_path, **fields):
+    return draft(tmp_path, **{"body": None, "template": TEMPLATE_ID, "sections": TEMPLATE_SECTIONS, **fields})
+
+
+def setup_template_create(mocker, properties=None):
+    create, creation = setup_create(mocker)
+    sections = [
+        backlog_templates.Section("🌎 Contexte et besoin*", "contexte et besoin", "b1", 3, False, False, []),
+        backlog_templates.Section("Solution", "solution", "b2", 3, False, False, []),
+        backlog_templates.Section("💬 Espace recette", "espace recette", "b3", 3, True, True, []),
+    ]
+    mocker.patch.object(create.backlog_creation.backlog_templates, "outline", return_value=sections)
+    mocker.patch("lib.notion.data_sources", return_value=[{"id": "ds", "name": "Backlog"}])
+    mocker.patch("lib.notion.notion_request", return_value={"properties": properties or {}})
+    return create, creation
+
+
+def test_dod_5_presets_and_overrides_are_shown_by_the_dry_run(mocker, tmp_path, capsys):
+    properties = {
+        "Statut": {"type": "select", "select": {"name": "Métier"}},
+        "Label": {"type": "multi_select", "multi_select": [{"name": "Urgent"}]},
+    }
+    create, creation = setup_template_create(mocker, properties)
+    tail = "## À trancher\n- Délai ?"
+    call_main(mocker, create, template_draft(tmp_path, tail=tail))
+    lines = capsys.readouterr().out.strip().split("\n")
+    creation.assert_not_called()
+    assert lines[0] == "Vérification seulement (sans --go) : rien n'est créé."
+    assert lines[-7:] == [
+        'La page pose : {"Statut": "Métier", "Label": ["Urgent"]}',
+        "Le brouillon remplace : Statut",
+        "## 🌎 Contexte et besoin* : 2 blocs",
+        "## Solution : 1 blocs",
+        f"{create.backlog_creation.MARKER} Les employeurs gardent l'accès.",
+        "Fin du ticket : 2 blocs",
+        "Rubriques de suivi laissées vides : 💬 Espace recette",
+    ]
+
+
+def test_dod_6_dry_run_says_a_page_outside_the_backlog_templates_is_not_copied(mocker, tmp_path):
+    create, _ = setup_template_create(mocker)
+    output = create.run(Namespace(draft=template_draft(tmp_path, template=OTHER_LINK), go=False))
+    assert "La page pose : rien\nLe brouillon remplace : rien" in output
+    assert output.endswith("Page quelconque : son contenu ne sera pas recopié")
+
+
+def test_dod_8_draft_without_template_keeps_the_body_path(mocker, tmp_path):
+    create, _ = setup_create(mocker)
+    prepare = mocker.spy(create.backlog_creation, "prepare")
+    from_template = mocker.spy(create.backlog_creation, "prepare_from_template")
+    output = create.run(Namespace(draft=draft(tmp_path), go=False))
+    prepare.assert_called_once()
+    from_template.assert_not_called()
+    assert "Corps : 1 blocs" in output
+    assert "La page pose" not in output
+
+
+@pytest.mark.parametrize(
+    ("template", "page_id", "is_backlog_template"),
+    [
+        (TEMPLATE_ID, TEMPLATE_ID, True),
+        ("https://www.notion.so/espace/Ticket-PM-11111111222233334444555555555555?pvs=4", TEMPLATE_ID, True),
+        ("11111111222233334444555555555555", TEMPLATE_ID, True),
+        (OTHER_LINK, "99999999-8888-7777-6666-555555555555", False),
+    ],
+)
+def test_dod_4_resolve_reads_the_template_link_or_id(template, page_id, is_backlog_template):
+    values = {"title": "T", "teams": ["Emplois inclusifs et dispositifs réglementés"], "status": "Cadrage"}
+    values |= {"types": ["Fonctionnalité"], "template": template, "sections": {"Solution": "x"}, "tail": "## Sources"}
+    ticket = create.resolve(values, CONTEXT, None)
+    assert (ticket.template, ticket.is_backlog_template) == (page_id, is_backlog_template)
+    assert (ticket.body, ticket.sections, ticket.tail) == ("", {"Solution": "x"}, "## Sources")
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"sections": None}, "Le champ sections du brouillon doit être un objet non vide"),
+        ({"sections": {}}, "Le champ sections du brouillon doit être un objet non vide"),
+        ({"sections": ["Solution"]}, "Le champ sections du brouillon doit être un objet non vide"),
+        ({"sections": {"Solution": ["x"]}}, "Le champ sections du brouillon doit être un objet non vide"),
+        ({"tail": ["## Sources"]}, "Le champ tail du brouillon doit être un texte"),
+        ({"template": "https://www.notion.so/espace/sans-identifiant"}, "Ce n'est pas un lien de page Notion"),
+    ],
+)
+def test_create_refuses_a_malformed_template_draft(mocker, tmp_path, fields, message):
+    create, creation = setup_template_create(mocker)
+    with pytest.raises(ValueError, match=message):
+        create.run(Namespace(draft=template_draft(tmp_path, **fields), go=False))
+    creation.assert_not_called()
+
+
+def test_create_with_go_refuses_a_template_draft_for_now(mocker, tmp_path):
+    create, creation = setup_template_create(mocker)
+    with pytest.raises(ValueError, match="Création au modèle pas encore disponible"):
+        create.run(Namespace(draft=template_draft(tmp_path), go=True))
+    creation.assert_not_called()

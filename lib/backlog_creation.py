@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from lib import backlog, figma, notion
+from lib import backlog, backlog_templates, figma, notion
 from web import config
 
 logger = logging.getLogger(__name__)
@@ -13,6 +13,9 @@ logger = logging.getLogger(__name__)
 MARKER = ":autometa:"
 MAX_TEXT_LENGTH = 2000
 MAX_BLOCKS = 100
+TAIL_HEADINGS = ("## À trancher", "## Pistes techniques évoquées", "## Sources")
+# Why: Notion recalcule ces propriétés sur la page créée ; la page modèle ne les pose pas.
+COMPUTED_TYPES = ("created_time", "last_edited_time", "formula", "unique_id")
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,22 @@ class Ticket:
     squads: list[str] = field(default_factory=list)
     labels: list[str] = field(default_factory=list)
     doc_update: bool = False
+    template: str | None = None
+    sections: dict[str, str] = field(default_factory=dict)
+    tail: str = ""
+    is_backlog_template: bool = False
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Tout ce que la création au modèle écrira : propriétés, rubriques remplies et fin du ticket."""
+
+    properties: dict
+    fills: list[tuple[backlog_templates.Section, list[dict]]]
+    tail: list[dict]
+    presets: dict
+    follow_up: list[str]
+    data_source_id: str
 
 
 def build_properties(ticket: Ticket, schema: dict) -> dict:
@@ -160,9 +179,8 @@ def check_relations(ticket: Ticket, schema: dict) -> None:
                 raise ValueError("Relation refusée : l'épic n'appartient à aucune des équipes choisies")
 
 
-def prepare(ticket: Ticket) -> dict:
-    """Vérifie le ticket et renvoie le payload exact de la création, sans rien écrire."""
-    check_body(ticket)
+def check_ticket(ticket: Ticket) -> dict:
+    """Vérifie propriétés, relations et absence de doublon récent, et renvoie les propriétés."""
     schema = backlog.backlog_schema()
     props = build_properties(ticket, schema)
     check_relations(ticket, schema)
@@ -183,8 +201,61 @@ def prepare(ticket: Ticket) -> dict:
             f"Un ticket au même titre vient d'être créé : {existing[0].get('url', '')}. "
             "Corriger dans Notion plutôt que relancer --go."
         )
+    return props
+
+
+def prepare(ticket: Ticket) -> dict:
+    """Vérifie le ticket et renvoie le payload exact de la création, sans rien écrire."""
+    check_body(ticket)
+    props = check_ticket(ticket)
     blocks = place_marker(notion.markdown_to_blocks(ticket.body), autometa_emoji())
     return {"parent": {"database_id": config.NOTION_BACKLOG_DB}, "properties": props, "children": blocks}
+
+
+def check_tail(tail: str) -> list[dict]:
+    """Refuse une fin de ticket qui ne s'ouvre pas sur l'un des trois titres admis ou en porte un autre."""
+    # Why: un titre indenté n'est pas lu comme un titre par markdown_to_blocks, il partirait en paragraphe.
+    rows = [row.rstrip() for row in tail.splitlines() if row.strip()]
+    headings = {row for row in rows if re.match(r"#+\s", row)}
+    if rows and (rows[0] not in TAIL_HEADINGS or not headings <= set(TAIL_HEADINGS)):
+        raise ValueError(f"Fin de ticket refusée : ses titres sont {', '.join(TAIL_HEADINGS)}")
+    return check_markdown(tail)
+
+
+def prepare_from_template(ticket: Ticket) -> Plan:
+    """Vérifie un ticket au modèle rubrique par rubrique et renvoie ce que la création écrira, sans rien écrire."""
+    check_body(ticket)
+    drafts = {name: check_markdown(markdown) for name, markdown in ticket.sections.items()}
+    tail = check_tail(ticket.tail)
+    props = check_ticket(ticket)
+    sections = backlog_templates.outline(ticket.template)
+    fills = {}
+    for name, blocks in drafts.items():
+        found = [s for s in sections if s.key == backlog_templates.section_key(name)]
+        if not found:
+            fillable = ", ".join(s.title for s in sections if not s.follow_up)
+            raise ValueError(f"Rubrique inconnue : {name}. Rubriques : {fillable}")
+        if len(found) > 1:
+            raise ValueError(f"Rubrique ambiguë : {name}")
+        if found[0].follow_up:
+            raise ValueError(f"Rubrique de suivi, laissée vide : {name}")
+        fills[found[0].block_id] = blocks
+    ordered = [(s, fills[s.block_id]) for s in sections if s.block_id in fills]
+    place_marker(ordered[0][1], autometa_emoji())
+    page = notion.notion_request("GET", f"pages/{ticket.template}", version=notion.DATA_SOURCES_VERSION)
+    presets = {
+        name: value
+        for name, value in notion.extract_page_properties(page).items()
+        if value and page["properties"][name]["type"] not in COMPUTED_TYPES
+    }
+    return Plan(
+        properties=props,
+        fills=ordered,
+        tail=tail,
+        presets=presets,
+        follow_up=[s.title for s in sections if s.follow_up],
+        data_source_id=notion.data_sources(config.NOTION_BACKLOG_DB)[0]["id"],
+    )
 
 
 def create_ticket(ticket: Ticket) -> tuple[str, str]:

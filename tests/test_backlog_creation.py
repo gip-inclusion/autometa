@@ -1,6 +1,9 @@
+import re
+
 import pytest
 
 from lib import backlog_creation as creation
+from lib import backlog_templates as templates
 
 
 def ticket(**fields):
@@ -315,3 +318,131 @@ def test_prepare_refuses_a_recent_ticket_with_the_same_title(mocker):
     assert {"property": "Statut", "select": {"does_not_equal": "Annulé"}} in filters
     recent = next(f for f in filters if f.get("timestamp") == "created_time")
     assert len(recent["created_time"]["on_or_after"]) == len("2026-10-30T10:00:00+00:00")
+
+
+def section(title, follow_up=False, block_id=None):
+    return templates.Section(title, templates.section_key(title), block_id or title, 3, False, follow_up, [])
+
+
+PAGE = [section("🌎 Contexte et besoin*"), section("Solution"), section("💬 Espace recette", follow_up=True)]
+
+
+def page_property(kind, value):
+    return {"type": kind, kind: value}
+
+
+def setup_template(mocker, sections=PAGE, properties=None):
+    mocker.patch.object(creation.backlog, "backlog_schema", return_value=SCHEMA)
+    mocker.patch.object(creation.config, "NOTION_BACKLOG_DB", "backlog")
+    mocker.patch.object(creation, "check_relations")
+    mocker.patch.object(creation, "autometa_emoji", return_value="emoji-1")
+    mocker.patch("lib.notion.query_database", return_value=[])
+    mocker.patch("lib.notion.data_sources", return_value=[{"id": "ds", "name": "Backlog"}])
+    outline = mocker.patch.object(creation.backlog_templates, "outline", return_value=sections)
+    page = mocker.patch("lib.notion.notion_request", return_value={"properties": properties or {}})
+    return outline, page
+
+
+def test_dod_6_prepare_from_template_matches_sections_by_normalized_title(mocker):
+    outline, page = setup_template(mocker)
+    plan = creation.prepare_from_template(
+        ticket(template="p", sections={"Solution": "Masquer", "Contexte et besoin": "Texte"})
+    )
+    outline.assert_called_once_with("p")
+    page.assert_called_once_with("GET", "pages/p", version=creation.notion.DATA_SOURCES_VERSION)
+    assert [(s.key, len(blocks)) for s, blocks in plan.fills] == [("contexte et besoin", 1), ("solution", 1)]
+    assert plan.fills[0][1][0]["paragraph"]["rich_text"][0] == MENTION
+    assert plan.fills[1][1][0]["paragraph"]["rich_text"][0]["text"]["content"] == "Masquer"
+    assert plan.properties["Nom"]["title"][0]["text"]["content"] == "Masquer les candidatures anciennes"
+    assert (plan.follow_up, plan.data_source_id, plan.tail) == (["💬 Espace recette"], "ds", [])
+
+
+@pytest.mark.parametrize(
+    ("sections", "message"),
+    [
+        (
+            {"Inconnue": "x"},
+            re.escape(
+                "Rubrique inconnue : Inconnue. Rubriques : 🌎 Contexte et besoin*, Solution, Contexte, 📍 Contexte"
+            ),
+        ),
+        ({"Espace recette": "x"}, "Rubrique de suivi, laissée vide : Espace recette"),
+        ({"Contexte": "x"}, "Rubrique ambiguë : Contexte"),
+        ({"Solution": "# Titre"}, "le titre ne va pas dans le corps"),
+        ({"Solution": "[lien](/relatif)"}, "Lien refusé"),
+    ],
+)
+def test_dod_3_prepare_from_template_refuses(mocker, sections, message):
+    page = [*PAGE, section("Contexte", block_id="c1"), section("📍 Contexte", block_id="c2")]
+    setup_template(mocker, sections=page)
+    with pytest.raises(ValueError, match=message):
+        creation.prepare_from_template(ticket(template="p", sections=sections))
+
+
+@pytest.mark.parametrize(
+    ("tail", "refused"),
+    [
+        ("## À trancher\n- Délai ?\n\n## Pistes techniques évoquées\n- Index\n\n## Sources\n- Atelier", False),
+        ("## Sources  \n- Atelier", False),
+        ("  ## Sources\n- Atelier", True),
+        ("", False),
+        ("## Questions\n- Délai ?", True),
+        ("### À trancher\n- Délai ?", True),
+        ("- Délai ?\n\n## À trancher", True),
+        ("## À trancher\n- Délai ?\n\n#### Détail", True),
+    ],
+)
+def test_dod_3_tail_accepts_only_the_three_headings(mocker, tail, refused):
+    setup_template(mocker)
+    draft = ticket(template="p", sections={"Solution": "Masquer"}, tail=tail)
+    if refused:
+        message = "Fin de ticket refusée : ses titres sont ## À trancher, ## Pistes techniques évoquées, ## Sources"
+        with pytest.raises(ValueError, match=message):
+            creation.prepare_from_template(draft)
+    else:
+        assert creation.prepare_from_template(draft).tail == creation.notion.markdown_to_blocks(tail)
+
+
+def test_dod_6_prepare_from_template_writes_nothing(mocker):
+    mocker.patch.object(creation.backlog, "backlog_schema", return_value=SCHEMA)
+    mocker.patch.object(creation.config, "NOTION_BACKLOG_DB", "backlog")
+    mocker.patch.object(creation, "check_relations")
+    heading = {"type": "heading_3", "heading_3": {"rich_text": [{"plain_text": "Besoin"}], "is_toggleable": False}}
+    answers = {
+        "blocks/p/children?page_size=100": {"results": [{"id": "h1", "has_children": False, **heading}]},
+        "pages/p": {"properties": {}},
+        "databases/backlog": {"data_sources": [{"id": "ds", "name": "Backlog"}]},
+        "custom_emojis?name=autometa": {"results": []},
+        "databases/backlog/query": {"results": []},
+    }
+    request = mocker.patch(
+        "lib.notion.notion_request", side_effect=lambda method, endpoint, payload=None, version=None: answers[endpoint]
+    )
+    plan = creation.prepare_from_template(ticket(template="p", sections={"Besoin": "Texte"}))
+    assert plan.data_source_id == "ds"
+    calls = [c.args[:2] for c in request.call_args_list]
+    assert ("POST", "databases/backlog/query") in calls
+    assert all(
+        method == "GET" or (method, endpoint) == ("POST", "databases/backlog/query") for method, endpoint in calls
+    )
+
+
+def test_dod_5_presets_keep_only_the_non_empty_properties_the_page_poses(mocker):
+    properties = {
+        "Statut": page_property("select", {"name": "Métier"}),
+        "Type": page_property("multi_select", [{"name": "Bug"}]),
+        "Label": page_property("multi_select", []),
+        "Figma": page_property("url", None),
+        "Documentation à maj": page_property("checkbox", False),
+        "Créé le": page_property("created_time", "2026-12-01T10:00:00.000Z"),
+        "Identifiant": page_property("unique_id", {"prefix": "TCK", "number": 7}),
+    }
+    setup_template(mocker, properties=properties)
+    plan = creation.prepare_from_template(ticket(template="p", sections={"Solution": "Masquer"}))
+    assert plan.presets == {"Statut": "Métier", "Type": ["Bug"]}
+
+
+def test_dod_8_prepare_from_template_and_prepare_send_the_same_properties(mocker):
+    setup_template(mocker)
+    plan = creation.prepare_from_template(ticket(template="p", sections={"Solution": "Masquer"}))
+    assert plan.properties == creation.prepare(ticket())["properties"]
