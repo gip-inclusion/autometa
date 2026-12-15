@@ -7,7 +7,7 @@ import sys
 
 from sqlalchemy.exc import OperationalError
 
-from web import audit_marks, config
+from web import access, audit_marks, config
 from web.database import store
 from web.helpers import CONV_ID, validate_conv_id
 
@@ -16,8 +16,8 @@ EXCHANGES = ("user", "assistant", "report")
 SEARCHED = (*EXCHANGES, "slack_context")
 
 
-def cited_conversation(cited: str):
-    """La conversation que désigne un identifiant complet ou une adresse ; sort en erreur si aucune."""
+def cited_conversation(cited: str, user_email: str, here_alone: bool):
+    """La conversation que désigne un identifiant complet ou une adresse ; sort en erreur si aucune ou si elle reste close."""
     cited = cited.strip()
     # Why: comme les routes de partage, une conversation ne s'ouvre que par son identifiant complet, jamais par un
     # préfixe ; 8 caractères ne la désignent que dans une de ses adresses, pas comme un mot (`datasets`) ; et une
@@ -28,8 +28,15 @@ def cited_conversation(cited: str):
         else re.findall(rf"/(?:c/|explorations/|explorations\?conv=)({CONV_ID.pattern})(?![\w-])", cited)
     )
     conversation = next(filter(None, (store.get_conversation(i, include_messages=False) for i in ids)), None)
-    if not conversation:
+    # Why: l'agent relit pour la personne du tour ce qu'elle lirait sans être admin ; une conversation privée dont
+    # elle n'est pas membre se dit introuvable, comme une conversation qui n'existe pas.
+    if not conversation or not access.can_read_as_anyone(conversation, user_email):
         print(f"Error: conversation not found: {cited}", file=sys.stderr)
+        sys.exit(1)
+    if conversation.access == access.RESTRICTED and not here_alone:
+        print(
+            "Error: private conversation: it is only reread from a private conversation of yours alone", file=sys.stderr
+        )
         sys.exit(1)
     return conversation
 
@@ -82,9 +89,9 @@ def outcome(output: str | None) -> str:
     return " [échec]" if failed else " [ok]"
 
 
-def search(text: str, types: tuple[str, ...], user_email: str) -> None:
+def search(text: str, types: tuple[str, ...], user_email: str, here_alone: bool) -> None:
     words = list(dict.fromkeys(re.findall(r"\w+", text)))
-    hits = store.search_passages(words, user_email, types, exclude_id=config.agent_conversation_id())
+    hits = store.search_passages(words, user_email, types, config.agent_conversation_id(), private=here_alone)
     if not hits:
         print(
             "Aucun passage pour ces mots. Cela ne prouve pas que l'historique ne contient rien sur le sujet : "
@@ -131,9 +138,14 @@ def main() -> None:
         print("Error: missing env var AUTOMETA_USER_EMAIL", file=sys.stderr)
         sys.exit(2)
 
+    # Why: ce que l'outil écrit reste dans la conversation du tour. Rien d'une conversation privée n'y entre, sauf si
+    # la personne est seule à la lire : privée, à elle, sans autre membre.
+    here_alone = access.alone(
+        store.get_conversation(config.agent_conversation_id() or "", include_messages=False), user_email
+    )
     if text is not None:
         try:
-            search(text, SEARCHED if args.search is not None else ("tool_use",), user_email)
+            search(text, SEARCHED if args.search is not None else ("tool_use",), user_email, here_alone)
         except OperationalError as error:
             # 57014 : requête annulée, ici par le délai que le store fixe à la recherche.
             if error.orig.pgcode != "57014":
@@ -146,7 +158,7 @@ def main() -> None:
     elif args.read:
         if args.at is None:
             parser.error("--read needs --at, the position given by --search or --queries")
-        conversation = cited_conversation(args.read)
+        conversation = cited_conversation(args.read, user_email, here_alone)
         first, last = max(args.at - args.span, 1), args.at + args.span
         # Why: les appels d'outils, leurs sorties et le fil Slack ne se relisent que dans ses propres conversations ;
         # d'une conversation citée par son lien, seuls les échanges se lisent, comme avec --show.
@@ -155,7 +167,7 @@ def main() -> None:
         print(f"# {conversation.title or 'Sans titre'} — messages #{first} à #{last}")
         print_messages(store.read_messages(conversation.id, types, first, last), corrected=own)
     else:
-        conversation = cited_conversation(args.show)
+        conversation = cited_conversation(args.show, user_email, here_alone)
         print(f"# {conversation.title or 'Sans titre'} ({conversation.user_id})")
         # Why: les appels d'outils et leurs sorties noieraient les échanges, que l'agent tronque au-delà d'une taille.
         print_messages(store.read_messages(conversation.id, EXCHANGES), corrected=conversation.user_id == user_email)

@@ -3,27 +3,37 @@
 import hashlib
 import json
 import re
+import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from web import users
 from web.database import store
-from web.db import get_db
+from web.db import get_db, get_engine
 from web.helpers import utcnow
-from web.models import Base, Conversation, Message, User, UserFavorite
+from web.models import Base, Conversation, ConversationMember, Message, User, UserFavorite
+from web.stores.conversations import join
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
-@pytest.fixture(autouse=True)
-def fresh():
+def empty() -> None:
     users.noted.clear()
     with get_db() as session:
         session.query(User).delete()
         session.query(UserFavorite).delete()
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    empty()
+    yield
+    # Why: les fichiers suivants lisent la table users entière ; une ligne laissée ici y deviendrait une personne.
+    empty()
 
 
 def known(email: str):
@@ -91,6 +101,76 @@ def test_a_slack_account_that_changed_address_takes_its_identifier_with_it():
     assert known("alice.martin@example.com").slack_id == "U1"
 
 
+def test_a_person_heard_of_without_a_visit_has_no_visit_date_until_they_come():
+    users.heard_of("Noa@Example.com", "Noa Bernard", "U9")
+
+    assert known("noa@example.com") == ("Noa Bernard", "U9", None, None)
+
+    users.seen("noa@example.com")
+
+    name, slack_id, first, last = known("noa@example.com")
+    assert (name, slack_id, first) == ("Noa Bernard", "U9", last)
+    assert last is not None
+
+
+@pytest.mark.parametrize("email, slack_id", [("ana@example.com", "U2"), ("other@example.com", "U1")])
+def test_hearing_of_a_person_or_a_slack_account_already_there_changes_nothing(email, slack_id):
+    add_user("ana@example.com", name="Ana Lima", slack_id="U1")
+    before = known("ana@example.com")
+
+    users.heard_of(email, "Autre Nom", slack_id)
+
+    assert known("ana@example.com") == before
+    assert known("other@example.com") is None
+
+
+def done_or_held(future: Future) -> None:
+    """Attend que cet appel ait fini, ou qu'il attende un verrou de la base."""
+    held = text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+    while not future.done():
+        with get_engine().connect() as conn:
+            if conn.scalar(held):
+                return
+        time.sleep(0.01)
+
+
+def test_a_slack_account_heard_of_at_once_under_two_addresses_is_kept_once_without_an_error():
+    with ThreadPoolExecutor(1) as pool:
+        with get_db() as session:
+            users.heard_of("ana@example.com", "Ana Lima", "U1", session=session)
+            later = pool.submit(users.heard_of, "ana.lima@example.com", "Ana Lima", "U1")
+            done_or_held(later)
+        later.result()
+
+    assert known("ana@example.com") == ("Ana Lima", "U1", None, None)
+    assert known("ana.lima@example.com") is None
+
+
+def test_a_person_heard_of_within_a_transaction_that_is_undone_is_not_kept():
+    with get_db() as session:
+        users.heard_of("noa@example.com", "Noa Bernard", "U9", session=session)
+        session.rollback()
+
+    assert known("noa@example.com") is None
+
+
+def test_a_system_identity_heard_of_never_becomes_a_person():
+    users.heard_of("cron@autometa", "Cron")
+
+    assert known("cron@autometa") is None
+
+
+def test_renaming_a_person_who_never_came_onto_one_who_did_keeps_the_visits_of_the_one_who_did():
+    users.heard_of("old@example.com", "Noa Bernard", "U9")
+    add_user("new@example.com")
+    _, _, first, last = known("new@example.com")
+
+    users.rename("old@example.com", "new@example.com")
+
+    assert known("new@example.com") == ("Noa Bernard", "U9", first, last)
+    assert known("old@example.com") is None
+
+
 def test_every_column_that_looks_like_an_identity_is_declared_as_holding_an_address():
     looks_like_one = re.compile(r"(^|_)(email|user|user_id|by|author|owner)$")
     undeclared = [
@@ -108,6 +188,7 @@ def test_renaming_an_address_rewrites_every_declared_column_and_the_waiting_mess
     old, new = f"Alice.{tag}@Example.com", f"alice.martin.{tag}@example.com"
     add_user(old.lower(), name="Alice Martin", slack_id="U1")
     conv = store.create_conversation(user_id=old)
+    store.update_conversation(conv.id, access="open")
     store.start_turn(conv.id, "q0")
     store.queue_message(conv.id, "en attente", slack="{}", author=old, slack_user="U1")
     store.queue_message(conv.id, "d'une autre", slack="{}", author="bob@example.com", slack_user="U2")
@@ -144,6 +225,51 @@ def test_renaming_onto_an_address_already_seen_merges_the_two_people():
     assert (alice.name, alice.slack_id, alice.first_seen_at) == ("Alice Martin", "U1", then)
     with get_db() as session:
         assert session.scalars(select(UserFavorite.user_id)).all() == ["alice.martin@example.com"]
+
+
+def conversation_with_members(owner: str, *members: str) -> str:
+    conv = store.create_conversation(user_id=owner)
+    with get_db() as session:
+        for member in members:
+            join(session, session.get(Conversation, conv.id), member, added_by=owner)
+    return conv.id
+
+
+def member_rows(conv_id: str) -> list[tuple[str, str]]:
+    member = ConversationMember
+    with get_db() as session:
+        found = session.execute(select(member.email, member.added_by).where(member.conversation_id == conv_id))
+        return sorted(tuple(row) for row in found)
+
+
+def test_a_person_member_of_a_conversation_under_both_addresses_is_a_member_once_under_the_new_one():
+    tag = uuid.uuid4().hex[:8]
+    old, new, bob = f"alice.{tag}@example.com", f"alice.martin.{tag}@example.com", f"bob.{tag}@example.com"
+    add_user(old)
+    add_user(new)
+    under_both = conversation_with_members(bob, old, new)
+    under_the_old = conversation_with_members(bob, old)
+    invited_by_her = conversation_with_members(old, bob)
+
+    counts = users.rename(old, new)
+
+    assert member_rows(under_both) == [(new, bob)]
+    assert member_rows(under_the_old) == [(new, bob)]
+    assert member_rows(invited_by_her) == [(bob, new)]
+    assert (counts["conversation_members.email"], counts["conversation_members.added_by"]) == (1, 1)
+
+
+def test_a_person_member_under_one_address_of_a_conversation_they_own_under_the_other_is_only_its_owner():
+    tag = uuid.uuid4().hex[:8]
+    old, new = f"alice.{tag}@example.com", f"alice.martin.{tag}@example.com"
+    add_user(old)
+    add_user(new)
+    hers = conversation_with_members(new, old)
+
+    users.rename(old, new)
+
+    assert store.get_conversation(hers).user_id == new
+    assert member_rows(hers) == []
 
 
 def test_renaming_an_address_to_its_own_lowercase_keeps_the_person_and_their_favorites():

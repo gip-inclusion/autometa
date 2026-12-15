@@ -12,4 +12,12 @@ if [ "${AUTOMETA_ENV:-}" = "review" ] && [ -n "${REVIEW_APP_HTPASSWD:-}" ]; then
     export OAUTH2_PROXY_HTPASSWD_FILE="$htpasswd_file"
 fi
 
+# AUTH_MODE=app : l'application connecte elle-même (web/config.py lit la même variable). Le lanceur
+# d'oauth2-proxy, premier argument du Procfile, est sauté, et le serveur écoute sur le port du routeur
+# à la place du 8080 que le proxy lui réservait.
+if [ "${AUTH_MODE:-proxy}" = "app" ]; then
+    shift
+    exec "${@/%8080/$PORT}"
+fi
+
 exec "$@"

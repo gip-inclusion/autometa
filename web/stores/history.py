@@ -2,6 +2,7 @@
 
 from sqlalchemy import func, or_, select, text
 
+from web import access
 from web.db import get_db
 from web.models import Conversation as ConvModel
 from web.models import Message as MsgModel
@@ -23,7 +24,7 @@ RANKED_PASSAGES = text("""
             else m.content end, 100000)) as tsv
         from messages m join conversations c on c.id = m.conversation_id
         where c.user_id = :user_id and (c.conv_type = 'exploration' or c.conv_type is null)
-          and c.id is distinct from :exclude_id and m.type = any(:types)
+          and c.id is distinct from :exclude_id and m.type = any(:types) and (:private or c.access <> 'restricted')
     ),
     terms as (
         select distinct lexeme
@@ -91,14 +92,27 @@ STATEMENT_TIMEOUT = text("set local statement_timeout = '5s'")
 
 class HistoryMixin:
     def search_passages(
-        self, words: list[str], user_id: str, types: tuple[str, ...], exclude_id: str | None = None, limit: int = 400
+        self,
+        words: list[str],
+        user_id: str,
+        types: tuple[str, ...],
+        exclude_id: str | None = None,
+        private: bool = False,
+        limit: int = 400,
     ) -> list:
-        """Messages de la personne contenant au moins un des mots, les mieux classés d'abord."""
+        """Messages de la personne contenant un des mots, les mieux classés d'abord ; ses privées avec `private`."""
         with get_db() as session:
             session.execute(STATEMENT_TIMEOUT)
             return session.execute(
                 RANKED_PASSAGES,
-                {"words": words, "user_id": user_id, "types": list(types), "exclude_id": exclude_id, "limit": limit},
+                {
+                    "words": words,
+                    "user_id": user_id,
+                    "types": list(types),
+                    "exclude_id": exclude_id,
+                    "private": private,
+                    "limit": limit,
+                },
             ).all()
 
     def passage_details(self, message_ids: list[int], words: list[str]) -> dict:
@@ -145,4 +159,8 @@ class HistoryMixin:
             .limit(limit)
         )
         with get_db() as session:
+            # Why: la liste entre dans le prompt de cette conversation ; les titres des conversations privées de la
+            # personne n'y entrent que si elle est seule à la lire.
+            if not access.alone(session.get(ConvModel, conv_id), user_id):
+                stmt = stmt.where(ConvModel.access != access.RESTRICTED)
             return session.execute(stmt).all()

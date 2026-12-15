@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, Request, Response
 
 from lib import script_hosts
+from web.can import can
 
 from . import config
 from .deps import get_current_user
@@ -42,7 +43,7 @@ def without_query(url: str) -> str:
     return urlsplit(url)._replace(query="", fragment="").geturl()
 
 
-@router.post(REPORT_PATH)
+@router.post(REPORT_PATH, dependencies=[can("use", "site")])
 async def csp_report(request: Request, user_email: str = Depends(get_current_user)):
     try:
         report = json.loads(await request.body())["csp-report"]

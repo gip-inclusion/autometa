@@ -7,11 +7,11 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, select
+from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from lib.prompts import prompt
-from web import config, llm
+from web import access, config, llm
 from web.alerts import notify_alert_channel
 from web.db import get_db, get_engine
 from web.llm_errors import LLMError
@@ -68,7 +68,9 @@ def dashboard_subjects(session, limit: int | None = None, exclude_ids: frozenset
 
 
 def conversation_subjects(session, limit: int | None = None, exclude_ids: frozenset = frozenset()) -> list[Subject]:
-    stmt = select(Conversation)
+    # Why: ce qui est proposé ici se lit par /api/query (titre) et part vers un job (début de la demande) : une
+    # conversation privée n'y entre pas, et garde les tags reçus à sa création.
+    stmt = select(Conversation).where(Conversation.access != access.RESTRICTED)
     if exclude_ids:
         stmt = stmt.where(Conversation.id.not_in(exclude_ids))
     stmt = stmt.order_by(Conversation.updated_at.desc())
@@ -194,7 +196,6 @@ def ingest_job_output(csv_text: str, model: str = "autometa-jobs", apply: bool =
     valid = {term.name for terms in vocabulary.values() for term in terms}
 
     ingested = rejected = not_applied = 0
-    engine = get_engine()
     for row in csv.DictReader(io.StringIO(csv_text.strip())):
         object_type = (row.get("object_type") or "").strip()
         object_id = (row.get("object_id") or "").strip()
@@ -212,14 +213,10 @@ def ingest_job_output(csv_text: str, model: str = "autometa-jobs", apply: bool =
             "model": model,
             "suggested_at": datetime.now(timezone.utc),
         }
-        statement = pg_insert(tag_suggestions).values(**payload)
-        with engine.begin() as conn:
-            conn.execute(
-                statement.on_conflict_do_update(
-                    index_elements=["object_type", "object_id"],
-                    set_={k: statement.excluded[k] for k in payload if k not in ("object_type", "object_id")},
-                )
-            )
+        # Why: une conversation a pu devenir privée entre l'export et ce retour ; son titre ne revient pas ici.
+        if not keep(payload):
+            rejected += 1
+            continue
         ingested += 1
         if apply and not apply_tags(object_type, object_id, suggested):
             not_applied += 1
@@ -228,6 +225,34 @@ def ingest_job_output(csv_text: str, model: str = "autometa-jobs", apply: bool =
         "tag-suggestions: ingestion job ingested=%d rejected=%d non_appliques=%d", ingested, rejected, not_applied
     )
     return {"ingested": ingested, "rejected": rejected, "not_applied": not_applied}
+
+
+def keep(row: dict) -> bool:
+    """Garde une proposition ; faux, sans rien écrire, pour une conversation privée à cet instant."""
+    with get_engine().begin() as conn:
+        # Why: le niveau est lu sous verrou partagé jusqu'à l'écriture : un passage en privé attend qu'elle soit faite,
+        # puis l'efface (web.sharing.forget_elsewhere).
+        level = select(Conversation.access).where(Conversation.id == row["object_id"]).with_for_update(read=True)
+        if row["object_type"] == "conversation" and conn.scalar(level) == access.RESTRICTED:
+            return False
+        statement = pg_insert(tag_suggestions).values(**row)
+        conn.execute(
+            statement.on_conflict_do_update(
+                index_elements=["object_type", "object_id"],
+                set_={k: statement.excluded[k] for k in row if k not in ("object_type", "object_id")},
+            )
+        )
+    return True
+
+
+def forget_conversation(conversation_id: str) -> None:
+    """Retire la proposition gardée pour une conversation qui devient privée : elle porte son titre."""
+    with get_engine().begin() as conn:
+        conn.execute(
+            delete(tag_suggestions).where(
+                tag_suggestions.c.object_type == "conversation", tag_suggestions.c.object_id == conversation_id
+            )
+        )
 
 
 def already_suggested(object_type: str) -> set[str]:
@@ -270,7 +295,6 @@ def run(
 
     processed = failed = not_applied = 0
     remaining = 0
-    engine = get_engine()
     for index, subject in enumerate(subjects):
         if time_budget_s is not None and time.monotonic() - started > time_budget_s:
             remaining = len(subjects) - index
@@ -289,14 +313,9 @@ def run(
             "model": model,
             "suggested_at": datetime.now(timezone.utc),
         }
-        statement = pg_insert(tag_suggestions).values(**row)
-        with engine.begin() as conn:
-            conn.execute(
-                statement.on_conflict_do_update(
-                    index_elements=["object_type", "object_id"],
-                    set_={k: statement.excluded[k] for k in row if k not in ("object_type", "object_id")},
-                )
-            )
+        # Why: l'appel au modèle prend du temps ; une conversation devenue privée entre-temps est laissée de côté.
+        if not keep(row):
+            continue
         processed += 1
         if apply and not apply_tags(subject.object_type, subject.object_id, suggested):
             not_applied += 1

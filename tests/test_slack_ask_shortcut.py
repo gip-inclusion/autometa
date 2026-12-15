@@ -158,10 +158,10 @@ def test_someone_not_admitted_is_refused_in_direct_where_the_bot_cannot_whisper(
     web = slack(mocker)
     web.chat_postEphemeral.side_effect = refused(mocker, "no_permission")
 
-    assert slack_ask.begin(web, event(user="U2")) is None
+    assert slack_ask.begin(web, event(user="U3")) is None
 
     direct = web.chat_postMessage.call_args.kwargs
-    assert direct["channel"] == "U2" and "ouvrez Autometa une première fois" in direct["text"]
+    assert direct["channel"] == "U3" and "adresse est en inclusion.gouv.fr" in direct["text"]
 
 
 def test_every_validation_of_the_window_is_a_request_even_about_the_same_message(mocker, world):

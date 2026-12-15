@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from lib import agent_config, agent_delivery
+from web.can import can
 from web.db import get_db
-from web.deps import get_current_user, same_origin, templates
+from web.deps import get_current_user, templates
 from web.models import Agent, AgentDelivery, AgentRun
 
 from .html import get_sidebar_data
@@ -74,7 +75,7 @@ def agent_rows(queue: list[dict]) -> list[dict]:
         ]
 
 
-@router.get("/agents")
+@router.get("/agents", dependencies=[can("read", "agent")])
 def agents_page(request: Request, user_email: str = Depends(get_current_user)):
     queue = review_queue(user_email)
     return templates.TemplateResponse(
@@ -89,7 +90,7 @@ def agents_page(request: Request, user_email: str = Depends(get_current_user)):
     )
 
 
-@router.get("/agents/{slug}")
+@router.get("/agents/{slug}", dependencies=[can("read", "agent")])
 def agent_page(slug: Slug, request: Request, user_email: str = Depends(get_current_user)):
     with get_db() as session:
         agent = session.scalar(select(Agent).where(Agent.slug == slug))
@@ -152,7 +153,7 @@ def not_pending(exc: agent_delivery.DeliveryNotPending) -> JSONResponse:
     return JSONResponse({"error": "cet envoi n'attend pas de relecture"}, status_code=409)
 
 
-@router.post("/api/agents/deliveries/{delivery_id}/approve", dependencies=[Depends(same_origin)])
+@router.post("/api/agents/deliveries/{delivery_id}/approve", dependencies=[can("decide", "delivery")])
 def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
     if refused := reviewed(delivery_id):
         return refused
@@ -163,7 +164,7 @@ def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_use
     return {"id": delivery_id, "status": status, "approved_by": user_email}
 
 
-@router.post("/api/agents/deliveries/{delivery_id}/reject", dependencies=[Depends(same_origin)])
+@router.post("/api/agents/deliveries/{delivery_id}/reject", dependencies=[can("decide", "delivery")])
 def reject_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
     if refused := reviewed(delivery_id):
         return refused

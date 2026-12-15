@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select, text, update
 
 from tests.conftest import truncate_all_tables
+from web import access
 from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
@@ -129,13 +130,15 @@ def test_a_prompt_arriving_for_a_question_whose_turn_was_stopped_never_reaches_t
     assert turns(conv_id)[-1].prompt == "prompt of q1"
 
 
-@pytest.mark.parametrize(("owner", "runs_as"), [(ALICE, ALICE), (None, BOB)], ids=["owned", "ownerless"])
-def test_the_asker_names_the_turn_only_when_the_conversation_has_no_owner(owner, runs_as):
-    conv_id, question_id = asked(owner=owner)
+@pytest.mark.parametrize(("author", "runs_as"), [(None, ALICE), (BOB, BOB)], ids=["the owner", "another writer"])
+def test_a_turn_is_named_when_it_opens_after_whoever_wrote_its_question(author, runs_as):
+    conv = store.create_conversation(user_id=ALICE)
+    store.update_conversation(conv.id, access="open")
 
-    store.submit_turn(conv_id, question_id, "q0", asker=BOB)
+    question = store.start_turn(conv.id, "q0", author)
+    store.submit_turn(conv.id, question.id, "q0")
 
-    assert turns(conv_id)[0].user_email == runs_as
+    assert turns(conv.id)[0].user_email == runs_as
 
 
 def test_a_ready_turn_is_taken_once_with_what_the_runner_needs():
@@ -222,10 +225,12 @@ def test_a_clean_end_opens_the_turn_of_the_waiting_messages_ready_to_run_in_the_
 
 
 def test_in_a_conversation_without_owner_the_waiting_messages_leave_in_the_name_of_the_turn_that_ends():
-    conv_id, question_id = asked(owner=None)
-    store.submit_turn(conv_id, question_id, "q0", asker=BOB)
+    conv_id = store.create_conversation(user_id=None).id
+    store.update_conversation(conv_id, access=access.OPEN)
+    question_id = store.start_turn(conv_id, "q0", BOB).id
+    store.submit_turn(conv_id, question_id, "q0")
     running = store.take_turn("w")
-    store.queue_message(conv_id, "q1")
+    store.queue_message(conv_id, "q1", BOB)
 
     closed = store.close_turn(conv_id, CLEAN, running.id)
 
@@ -390,25 +395,24 @@ def test_a_conversation_running_without_a_turn_row_is_still_freed():
     assert returned(conv.id) == ["q1"]
 
 
-def test_the_follower_opens_the_turn_of_the_first_person_waiting_ready_to_run():
+def test_a_clean_end_opens_the_turn_of_another_person_s_slack_mention_ready_to_run_in_their_name():
     conv = store.create_conversation(user_id=ALICE, slack_thread=("C1", "2.0"))
-    store.start_turn(conv.id, "q0", ALICE)
+    store.update_conversation(conv.id, access="open")
+    store.start_turn(conv.id, "q0", ALICE, from_slack=True)
     store.queue_message(conv.id, "q1", slack='{"messages": []}', author=BOB, slack_user="U2")
-    store.close_turn(conv.id, CLEAN)
 
-    opened = store.next_turn(conv.id)
+    opened = store.close_turn(conv.id, CLEAN).next
 
     assert (opened.user, opened.from_slack) == (BOB, True)
     assert store.take_turn("w").id == opened.id
-    assert store.next_turn(conv.id) is None
 
 
 def test_replaying_a_question_opens_a_turn_for_it_unless_one_runs():
     conv_id, question_id = asked()
     store.close_turn(conv_id, FAILED)
 
-    assert store.restart_turn(conv_id, question_id)
-    assert not store.restart_turn(conv_id, question_id)
+    assert store.restart_turn(conv_id, question_id, ALICE)
+    assert not store.restart_turn(conv_id, question_id, ALICE)
     assert (turns(conv_id)[-1].question_id, turns(conv_id)[-1].status) == (question_id, "opening")
 
 

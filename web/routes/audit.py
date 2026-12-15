@@ -9,10 +9,10 @@ from fastapi.responses import RedirectResponse
 from pydantic import StringConstraints
 from sqlalchemy import Text, case, cast, func, select
 
-from web import audit_notify, audit_ticket, audit_triage
-from web.config import ADMIN_USERS
+from web import access, audit_notify, audit_ticket, audit_triage
+from web.can import can
 from web.db import get_db
-from web.deps import get_current_user, same_origin, templates
+from web.deps import get_current_user, templates
 from web.helpers import utcnow
 from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun, AuditSend, Conversation
 
@@ -48,13 +48,13 @@ FACETS = {
 
 def admin_only(user_email: str = Depends(get_current_user)) -> None:
     """Why: 404 and not 403, the page describes colleagues' errors and its existence is not everyone's business."""
-    if user_email not in ADMIN_USERS:
+    if not access.is_admin(user_email):
         raise HTTPException(status_code=404)
 
 
 # Why: checked before the parameters, so a stranger gets the same 404 whatever they send; only a body that is not
 # JSON at all is refused before, by FastAPI, with a 422 that says no more than the code of this public repository.
-router = APIRouter(dependencies=[Depends(admin_only)])
+router = APIRouter(dependencies=[Depends(admin_only), can("audit", "conversation")])
 
 
 def columns(row) -> dict:
@@ -236,7 +236,7 @@ def issues_page(
     )
 
 
-@router.post("/api/audit/issues/{code}/status", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/issues/{code}/status")
 def decide_issue(
     code: str,
     status: Literal["to_triage", "watched", "resolved", "ignored"] = Body(embed=True),
@@ -246,7 +246,7 @@ def decide_issue(
     return {"code": code, "status": status}
 
 
-@router.post("/api/audit/issues/{code}/title", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/issues/{code}/title")
 def rename_issue(
     code: str,
     title: str = Body(embed=True, min_length=1, max_length=200),
@@ -256,19 +256,19 @@ def rename_issue(
     return {"code": code, "title": title}
 
 
-@router.post("/api/audit/issues/{code}/theme", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/issues/{code}/theme")
 def file_issue(code: str, theme: str = Body(embed=True, max_length=80), user_email: str = Depends(get_current_user)):
     audit_triage.file_under(code, theme)
     return {"code": code, "theme": theme}
 
 
-@router.post("/api/audit/issues/{code}/merge", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/issues/{code}/merge")
 def merge_issue(code: str, into: str = Body(embed=True), user_email: str = Depends(get_current_user)):
     audit_triage.merge(code, into, user_email)
     return {"code": into}
 
 
-@router.post("/api/audit/findings/{finding_id}/issue", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/findings/{finding_id}/issue")
 def regroup_finding(
     finding_id: int,
     issue: str = Body(""),
@@ -311,7 +311,7 @@ def criteria_page(request: Request, user_email: str = Depends(get_current_user))
     return page(request, user_email, {"view": "criteria", "criteria": criteria})
 
 
-@router.post("/api/audit/criteria/{code}/status", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/criteria/{code}/status")
 def decide_criterion(
     code: str,
     status: Literal["active", "retired"] = Body(embed=True),
@@ -326,7 +326,7 @@ def draft_ticket(code: str, user_email: str = Depends(get_current_user)):
     return audit_ticket.draft(code)
 
 
-@router.post("/api/audit/issues/{code}/ticket", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/issues/{code}/ticket")
 def create_ticket(
     code: str,
     title: str = Body(min_length=1, max_length=200),
@@ -342,7 +342,7 @@ def draft_notice(conversation_id: str, user_email: str = Depends(get_current_use
     return audit_notify.notice(conversation_id)
 
 
-@router.post("/api/audit/conversations/{conversation_id}/notice", dependencies=[Depends(same_origin)])
+@router.post("/api/audit/conversations/{conversation_id}/notice")
 def send_notice(
     conversation_id: str,
     kind: Literal["dm", "thread", "stamp"] = Body(),

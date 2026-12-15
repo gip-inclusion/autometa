@@ -9,10 +9,11 @@ import time
 
 from sqlalchemy import Column, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session, aliased
 
-from web.db import get_db
+from web.db import get_db, within
 from web.helpers import utcnow
-from web.models import Base, Conversation, User, UserFavorite
+from web.models import Base, Conversation, ConversationMember, User, UserFavorite
 
 noted: dict[tuple, float] = {}
 
@@ -38,6 +39,7 @@ def seen(email: str | None, name: str | None = None, slack_id: str | None = None
             row.on_conflict_do_update(
                 index_elements=[User.email],
                 set_={
+                    "first_seen_at": func.coalesce(User.first_seen_at, now),
                     "last_seen_at": now,
                     "name": func.coalesce(row.excluded.name, User.name),
                     "slack_id": func.coalesce(row.excluded.slack_id, User.slack_id),
@@ -45,6 +47,16 @@ def seen(email: str | None, name: str | None = None, slack_id: str | None = None
             )
         )
     noted[known] = time.monotonic() + 3600
+
+
+def heard_of(email: str, name: str | None = None, slack_id: str | None = None, session: Session | None = None) -> None:
+    """Note une personne qu'on apprend sans qu'elle soit venue : sans date de visite, et sans rien changer à qui est déjà là."""
+    email = email.lower()
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        with within(session) as session:
+            # Why: une adresse ou un compte Slack déjà connus, même d'un autre processus à l'instant, ne font pas une
+            # seconde personne : sous une autre adresse, c'est la même.
+            session.execute(insert(User).values(email=email, name=name, slack_id=slack_id).on_conflict_do_nothing())
 
 
 def email_columns() -> list[Column]:
@@ -60,8 +72,8 @@ def rename(old: str, new: str) -> dict[str, int]:
         if left and kept and left is not kept:
             # Why: la personne est déjà revenue sous sa nouvelle adresse ; les deux lignes n'en font plus qu'une.
             slack_id = kept.slack_id or left.slack_id
-            kept.first_seen_at = min(kept.first_seen_at, left.first_seen_at)
-            kept.last_seen_at = max(kept.last_seen_at, left.last_seen_at)
+            kept.first_seen_at = min(filter(None, (kept.first_seen_at, left.first_seen_at)), default=None)
+            kept.last_seen_at = max(filter(None, (kept.last_seen_at, left.last_seen_at)), default=None)
             kept.name = kept.name or left.name
             session.delete(left)
             session.flush()
@@ -83,12 +95,31 @@ def rename(old: str, new: str) -> dict[str, int]:
             .subquery()
         )
         session.execute(delete(UserFavorite).where(UserFavorite.id.in_(select(ranked.c.id).where(ranked.c.rank > 1))))
+        # Why: de même, membre d'une conversation sous ses deux adresses, la personne ne l'est qu'une fois.
+        twin_member = aliased(ConversationMember)
+        session.execute(
+            delete(ConversationMember).where(
+                ConversationMember.email == old,
+                select(twin_member.email)
+                .where(twin_member.email == new, twin_member.conversation_id == ConversationMember.conversation_id)
+                .exists(),
+            )
+        )
         renamed = {
             f"{column.table.name}.{column.name}": session.execute(
                 update(column.table).where(func.lower(column) == old).values({column.name: new})
             ).rowcount
             for column in email_columns()
         }
+        # Why: membre sous une adresse d'une conversation qu'elle possède sous l'autre, elle n'en est que la propriétaire.
+        session.execute(
+            delete(ConversationMember).where(
+                ConversationMember.email == new,
+                select(Conversation.id)
+                .where(Conversation.id == ConversationMember.conversation_id, func.lower(Conversation.user_id) == new)
+                .exists(),
+            )
+        )
         waiting = 0
         for conv in session.scalars(select(Conversation).where(Conversation.pending_messages.is_not(None))):
             # Why: une file vidée reste en base un « null » de JSON, que le filtre SQL laisse passer.

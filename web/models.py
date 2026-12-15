@@ -3,7 +3,19 @@
 from datetime import datetime
 
 import sqlalchemy as sa
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import UserDefinedType
@@ -35,8 +47,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(Text, primary_key=True, info=EMAIL)
     name: Mapped[str | None] = mapped_column(Text)
     slack_id: Mapped[str | None] = mapped_column(Text, unique=True)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Why: vides pour une personne qu'on connaît sans qu'elle soit jamais venue (ajoutée depuis un fil Slack).
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Conversation(Base):
@@ -70,14 +83,24 @@ class Conversation(Base):
     slack_channel: Mapped[str | None] = mapped_column(Text)
     slack_thread_ts: Mapped[str | None] = mapped_column(Text)
     slack_message_ts: Mapped[str | None] = mapped_column(Text)
+    # Why: le message qui vit dans le fil appartient au tour d'une question ; un suivi relancé repart de celle-là.
+    slack_question_id: Mapped[int | None] = mapped_column(Integer)
     # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus que ses demandes.
     slack_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # Why: qui lit et qui écrit, jugé par web.access : restricted, shared (tout le monde lit) ou open (tout le monde écrit).
+    access: Mapped[str] = mapped_column(Text, nullable=False, default="shared", server_default="shared")
     # Why: un tour se joue au nom de qui l'a demandé ; sans valeur, de la propriétaire de la conversation.
     turn_user: Mapped[str | None] = mapped_column(Text, info=EMAIL)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     messages: Mapped[list["Message"]] = relationship(back_populates="conversation", cascade="all, delete-orphan")
+    memberships: Mapped[list["ConversationMember"]] = relationship(cascade="all, delete-orphan")
+
+    @property
+    def members(self) -> list[str]:
+        """Les adresses de ses membres, sans sa propriétaire : la forme que lit web.access."""
+        return [m.email for m in self.memberships]
 
     __table_args__ = (
         Index("idx_conversations_updated", "updated_at"),
@@ -93,7 +116,24 @@ class Conversation(Base):
         Index("idx_conversations_user_updated", "user_id", "updated_at"),
         Index("idx_conversations_needs_response", "needs_response", postgresql_where="needs_response = 1"),
         Index("idx_conversations_flagged", "flagged_at", postgresql_where="flagged_at IS NOT NULL"),
+        CheckConstraint("access IN ('restricted', 'shared', 'open')", name="ck_conversations_access"),
     )
+
+
+class ConversationMember(Base):
+    """Une personne ajoutée à une conversation, ou qui y a écrit : elle y écrit, et la lit quand elle est restreinte."""
+
+    __tablename__ = "conversation_members"
+
+    conversation_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    email: Mapped[str] = mapped_column(Text, primary_key=True, info=EMAIL)
+    # Why: qui l'a ajoutée ; elle-même quand elle est entrée en écrivant dans une conversation ouverte.
+    added_by: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("idx_conversation_members_email", "email"),)
 
 
 class Message(Base):

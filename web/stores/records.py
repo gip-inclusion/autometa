@@ -199,7 +199,11 @@ class Conversation:
     slack_channel: Optional[str] = None
     slack_thread_ts: Optional[str] = None
     slack_message_ts: Optional[str] = None
+    slack_question_id: Optional[int] = None
     slack_locked: bool = False
+    access: str = "shared"
+    # Why: les adresses des membres, sans la propriétaire ; lues par web.access comme sur la ligne de base.
+    members: list[str] = field(default_factory=list)
     turn_user: Optional[str] = None
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
@@ -324,6 +328,7 @@ def conv_with_report_row(row, report_id, report_title) -> Conversation:
         status=row.status or "active",
         needs_response=bool(row.needs_response) if row.needs_response else False,
         origin=row.origin,
+        access=row.access,
         messages=[],
         report=Report(id=report_id, title=report_title or "") if report_id else None,
         created_at=row.created_at,
@@ -331,6 +336,7 @@ def conv_with_report_row(row, report_id, report_title) -> Conversation:
     )
 
 
-def page_entries(pending: list[dict] | None, status: str) -> list[dict]:
-    """Les messages en attente que la page a écrits, dans cet état : ceux d'une mention Slack ne sont pas les siens."""
-    return [entry for entry in with_status(pending or [], status) if not entry.get("slack")]
+def page_entries(pending: list[dict] | None, status: str, reader: str | None, owner: str | None) -> list[dict]:
+    """Les messages en attente que `reader` a écrits sur la page, dans cet état ; sans auteur, ils sont de `owner`."""
+    written = [entry for entry in with_status(pending or [], status) if not entry.get("slack")]
+    return [entry for entry in written if reader and (entry.get("author") or owner or "").lower() == reader.lower()]

@@ -3,16 +3,19 @@
 import json
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime
+from itertools import takewhile
 from typing import Optional
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import ColumnElement, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from web import config, session_sync, slack_context
+from web import access, config, session_sync, slack_context
 from web.db import get_db
 from web.helpers import new_conv_id, utcnow
 from web.models import Conversation as ConvModel
+from web.models import ConversationMember as MemberModel
 from web.models import Message as MsgModel
 from web.models import PinnedItem as PinModel
 from web.models import Report as ReportModel
@@ -30,9 +33,15 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
-from web.stores.turns import CLEAN, LOST, Closed, Turn, open_turn
+from web.stores.turns import CLEAN, LOST, REFUSED, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
+
+# Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
+# pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
+MEMBER_LINES = ("member_joined", "member_left")
+# Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
+FROM_CHANNEL = "slack-channel"
 
 
 def insert_conversation(session, model: ConvModel) -> str:
@@ -59,6 +68,9 @@ def insert_message(
     # Why: les sorties d'outil arrivent telles quelles — DSN, jeton Matomo, JWT ont été retrouvés en clair en base.
     content = redact(content)
     written_by = (author or conv.user_id or "").lower() or None if type == "user" else None
+    # Why: qui devient membre en écrivant voit sa ligne juste avant son message.
+    if written_by:
+        join(session, conv, written_by)
     msg = Message(conversation_id=conv.id, type=type, content=content, author_email=written_by)
     model = MsgModel(
         conversation_id=conv.id,
@@ -76,6 +88,39 @@ def insert_message(
         conv.title = content[:80] + ("..." if len(content) > 80 else "")
     conv.updated_at = utcnow()
     return msg
+
+
+def join(session, conv: ConvModel, email: str, added_by: str | None = None) -> bool:
+    """Fait de cette personne un membre, ajoutée par `added_by` ou entrée d'elle-même ; faux si elle l'était déjà."""
+    email = email.lower()
+    if access.is_member(conv, email):
+        return False
+    conv.memberships.append(MemberModel(email=email, added_by=(added_by or email).lower(), added_at=utcnow()))
+    member_line(session, conv, "member_joined", email)
+    return True
+
+
+def unjoin(session, conv: ConvModel, email: str) -> None:
+    """Retire, avec sa ligne, qui n'est entré qu'en mettant des messages en attente, une fois tous retirés sans partir."""
+    email = email.lower()
+    entered = [m for m in conv.memberships if m.email == email and m.added_by == email]
+    if not entered or any(author_of(conv, e) == email for e in conv.pending_messages or []):
+        return
+    theirs = select(MsgModel.id).where(MsgModel.conversation_id == conv.id, MsgModel.author_email == email)
+    if session.scalar(theirs.where(MsgModel.type == "user").limit(1)):
+        return
+    conv.memberships = [m for m in conv.memberships if m not in entered]
+    line = session.scalar(theirs.where(MsgModel.type == "member_joined").order_by(MsgModel.id.desc()).limit(1))
+    session.execute(delete(MsgModel).where(MsgModel.id == line))
+
+
+def member_line(session, conv: ConvModel, type: str, email: str) -> None:
+    """Écrit dans le fil que cette personne devient membre ou cesse de l'être : son adresse, sous l'un des `MEMBER_LINES`."""
+    line = MsgModel(
+        conversation_id=conv.id, type=type, role=type, content=email, author_email=email, timestamp=utcnow()
+    )
+    session.add(line)
+    session.flush()
 
 
 def claim_turn(session, c: ConvModel, author: str | None = None) -> TurnModel | None:
@@ -98,7 +143,7 @@ def begin_turn(session, c: ConvModel, author: str | None, trace_headers: dict | 
     """La ligne d'un tour qui s'ouvre : son identité est fixée ici, une fois, pour le runner comme pour l'audit."""
     turn = TurnModel(
         conversation_id=c.id,
-        user_email=author or c.user_id,
+        user_email=(author or c.user_id or "").lower() or None,
         trace_headers=trace_headers,
         status="opening",
         created_at=utcnow(),
@@ -112,16 +157,22 @@ def author_of(c: ConvModel, entry: dict | None = None) -> str:
     return ((entry.get("author") if entry else c.turn_user) or c.user_id or "").lower()
 
 
-def shut_out(c: ConvModel, author: str | None) -> bool:
-    """Vrai pour la demande Slack d'une autre que la propriétaire, une fois la conversation verrouillée."""
-    return bool(c.slack_locked and author and author.lower() != (c.user_id or "").lower())
+def sendable(c: ConvModel) -> list[dict]:
+    """Les messages en attente de qui peut encore écrire ; ceux des autres attendent d'être écartés ou rendus."""
+    return [e for e in with_status(c.pending_messages or [], "waiting") if access.can_write(c, author_of(c, e))]
 
 
-def first_group(c: ConvModel) -> list[dict]:
-    """Les messages en attente de la personne arrivée la première : un tour se joue au nom d'une seule."""
-    # Why: verrouillée, la conversation ne joue plus les mentions des autres ; elles attendent d'être écartées.
-    waiting = [e for e in with_status(c.pending_messages or [], "waiting") if not shut_out(c, e.get("author"))]
-    return [entry for entry in waiting if author_of(c, entry) == author_of(c, waiting[0])]
+def head_run(c: ConvModel) -> list[dict]:
+    """Les messages d'une même personne en tête de la file : un tour se joue au nom d'une seule, dans l'ordre d'envoi."""
+    waiting = sendable(c)
+    return list(takewhile(lambda entry: author_of(c, entry) == author_of(c, waiting[0]), waiting))
+
+
+def take_back(c: ConvModel, author: str | None, from_slack: bool) -> None:
+    """Dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack n'est plus ouverte à son fil."""
+    if c.origin == "slack" and not from_slack and not c.slack_locked and access.is_owner(c, author or c.user_id):
+        c.slack_locked = True
+        c.access = access.SHARED if c.access == access.OPEN else c.access
 
 
 def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str, bool]:
@@ -163,6 +214,7 @@ class ConversationsMixin:
         conv_type: str = "exploration",
         file_path: Optional[str] = None,
         slack_thread: tuple[str, str] | None = None,
+        private: bool = False,
     ) -> Conversation:
         """Une conversation neuve ; avec `slack_thread` (canal, fil), elle vient de Slack et garde son fil."""
         conv = Conversation(
@@ -172,6 +224,9 @@ class ConversationsMixin:
             origin="slack" if slack_thread else "web",
             slack_channel=slack_thread[0] if slack_thread else None,
             slack_thread_ts=slack_thread[1] if slack_thread else None,
+            # Why: une conversation venue de Slack prend les demandes de toute personne admise dans son fil, sauf née
+            # hors d'un canal public : elle est alors privée.
+            access=access.RESTRICTED if private else access.OPEN if slack_thread else access.SHARED,
         )
 
         with get_db() as session:
@@ -185,6 +240,7 @@ class ConversationsMixin:
                 origin=conv.origin,
                 slack_channel=conv.slack_channel,
                 slack_thread_ts=conv.slack_thread_ts,
+                access=conv.access,
                 created_at=conv.created_at,
                 updated_at=conv.updated_at,
             )
@@ -257,17 +313,21 @@ class ConversationsMixin:
                 slack_channel=c.slack_channel,
                 slack_thread_ts=c.slack_thread_ts,
                 slack_message_ts=c.slack_message_ts,
+                slack_question_id=c.slack_question_id,
                 slack_locked=bool(c.slack_locked),
+                access=c.access,
+                members=c.members,
                 turn_user=c.turn_user,
                 created_at=c.created_at,
                 updated_at=c.updated_at,
             )
 
-    def get_conversations_by_ids(self, conv_ids: list[str]) -> dict[str, Conversation]:
+    def get_conversations_by_ids(self, conv_ids: list[str], readable: ColumnElement[bool]) -> dict[str, Conversation]:
+        """Celles de ces conversations que `readable` laisse passer, par identifiant."""
         if not conv_ids:
             return {}
         with get_db() as session:
-            models = session.scalars(select(ConvModel).where(ConvModel.id.in_(conv_ids))).all()
+            models = session.scalars(select(ConvModel).where(ConvModel.id.in_(conv_ids), readable)).all()
             return {
                 c.id: Conversation(
                     id=c.id,
@@ -280,6 +340,7 @@ class ConversationsMixin:
                     status=c.status or "active",
                     pr_url=c.pr_url,
                     forked_from=c.forked_from,
+                    access=c.access,
                     created_at=c.created_at,
                     updated_at=c.updated_at,
                 )
@@ -320,14 +381,19 @@ class ConversationsMixin:
                 file_path=source.file_path,
                 status="active",
                 forked_from=source_conv_id,
+                # Why: la table d'accès refuse de dupliquer une conversation privée ; si elle le permet un jour, ou si
+                # l'on passe à côté d'elle, la copie ne devient pas lisible de tous pour autant.
+                access=access.RESTRICTED if source.access == access.RESTRICTED else access.SHARED,
                 created_at=now,
                 updated_at=now,
             )
             new_id = insert_conversation(session, model)
 
-            old_ids = [m.id for m in source.messages]
+            # Why: la copie n'a aucun membre ; elle ne dit donc de personne qu'il l'est devenu ou a cessé de l'être.
+            copied = [m for m in source.messages if m.type not in MEMBER_LINES]
+            old_ids = [m.id for m in copied]
             new_msgs = []
-            for msg in source.messages:
+            for msg in copied:
                 new_msg = MsgModel(
                     conversation_id=new_id,
                     type=msg.type,
@@ -346,8 +412,10 @@ class ConversationsMixin:
 
             for backend, entry in new_engine_state.items():
                 old_seen = ((source.engine_state or {}).get(backend) or {}).get("seen_through")
-                if old_seen in old_ids:
-                    entry["seen_through"] = new_msgs[old_ids.index(old_seen)].id
+                # Why: le dernier message vu peut être une ligne que la copie ne reprend pas ; elle repart de celui d'avant.
+                seen = [new.id for old, new in zip(old_ids, new_msgs) if old <= (old_seen or 0)]
+                if seen:
+                    entry["seen_through"] = seen[-1]
             model.engine_state = new_engine_state or None
 
         return self.get_conversation(new_id, include_messages=True)
@@ -358,7 +426,9 @@ class ConversationsMixin:
         limit: int = 50,
         conv_type: Optional[str] = None,
         exclude_report_containers: bool = True,
+        member: Optional[str] = None,
     ) -> list[Conversation]:
+        """Les conversations de `user_id`, ou celles dont `member` est membre sans en être la propriétaire."""
         with get_db() as session:
             stmt = select(ConvModel, ReportModel.id, ReportModel.title).outerjoin(
                 ReportModel, ReportModel.conversation_id == ConvModel.id
@@ -366,6 +436,8 @@ class ConversationsMixin:
 
             if user_id:
                 stmt = stmt.where(ConvModel.user_id == user_id)
+            if member:
+                stmt = stmt.where(access.member_is(member))
 
             if conv_type:
                 stmt = stmt.where(ConvModel.conv_type == conv_type)
@@ -379,13 +451,13 @@ class ConversationsMixin:
             rows = session.execute(stmt).all()
             return [conv_with_report_row(conv, report_id, report_title) for conv, report_id, report_title in rows]
 
-    def list_conversation_authors(self) -> list[dict]:
-        """Personnes ayant des conversations, avec leur nombre — les plus prolifiques d'abord."""
+    def list_conversation_authors(self, readable: ColumnElement[bool]) -> list[dict]:
+        """Personnes ayant des conversations que `readable` laisse passer, avec leur nombre — les plus prolifiques d'abord."""
         with get_db() as session:
             stmt = (
                 select(ConvModel.user_id, func.count(ConvModel.id))
                 .where(or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)))
-                .where(ConvModel.user_id.is_not(None))
+                .where(ConvModel.user_id.is_not(None), readable)
                 .group_by(ConvModel.user_id)
                 .order_by(func.count(ConvModel.id).desc(), ConvModel.user_id)
             )
@@ -429,27 +501,6 @@ class ConversationsMixin:
                 for c in rows
             ]
 
-    def list_pinned_conversations(self) -> list[Conversation]:
-        with get_db() as session:
-            stmt = (
-                select(ConvModel, PinModel.pinned_at, PinModel.label)
-                .join(PinModel, (PinModel.item_id == ConvModel.id) & (PinModel.item_type == "conversation"))
-                .order_by(PinModel.pinned_at)
-            )
-            rows = session.execute(stmt).all()
-            return [
-                Conversation(
-                    id=c.id,
-                    user_id=c.user_id,
-                    title=c.title,
-                    pinned_at=p_at,
-                    pinned_label=p_label,
-                    created_at=c.created_at,
-                    updated_at=c.updated_at,
-                )
-                for c, p_at, p_label in rows
-            ]
-
     def get_active_knowledge_conversation(
         self, file_path: str, user_id: Optional[str] = None
     ) -> Optional[Conversation]:
@@ -485,11 +536,11 @@ class ConversationsMixin:
                 updated_at=c.updated_at,
             )
 
-    def list_active_knowledge_conversations(self) -> list[Conversation]:
+    def list_active_knowledge_conversations(self, readable: ColumnElement[bool]) -> list[Conversation]:
         with get_db() as session:
             models = session.scalars(
                 select(ConvModel)
-                .where(ConvModel.conv_type == "knowledge", ConvModel.status == "active")
+                .where(ConvModel.conv_type == "knowledge", ConvModel.status == "active", readable)
                 .order_by(ConvModel.updated_at.desc())
             ).all()
 
@@ -518,14 +569,32 @@ class ConversationsMixin:
                 query = query.where(or_(ConvModel.user_id == user_id, ConvModel.user_id.is_(None)))
             return list(session.scalars(query).all())
 
-    def slack_thread_conversation(self, channel: str, thread_ts: str, user_id: str) -> tuple[str, bool]:
+    def slack_thread_conversation(
+        self, channel: str, thread_ts: str, user_id: str, private: bool = False
+    ) -> tuple[str, bool]:
         """La conversation de ce fil Slack, ouverte pour cette personne si le fil n'en a pas ; et si elle est neuve."""
         try:
-            return self.create_conversation(user_id=user_id, slack_thread=(channel, thread_ts)).id, True
+            return self.create_conversation(
+                user_id=user_id, slack_thread=(channel, thread_ts), private=private
+            ).id, True
         except IntegrityError:
             # Why: l'index unique du fil a refusé une seconde conversation : une autre mention vient de l'ouvrir.
             logger.info("Fil Slack déjà ouvert par une autre demande, conversation reprise")
             return self.slack_conversation(channel, thread_ts), False
+
+    def invite_at_creation(self, conv_id: str, emails: list[str], added_by: str) -> None:
+        """Fait membres d'une conversation qui vient de naître ceux qui y assistent déjà, sous une seule ligne du fil."""
+        with get_db() as session:
+            conv = lock_conversation(session, conv_id)
+            invited = [e for e in dict.fromkeys(e.lower() for e in emails) if not access.is_member(conv, e)]
+            # Why: ajoutés à l'instant de la création, c'est à cela que le panneau de partage les reconnaît.
+            conv.memberships += [
+                MemberModel(email=email, added_by=added_by.lower(), added_at=conv.created_at) for email in invited
+            ]
+            if invited:
+                # Why: une seule ligne du fil pour tous, au lieu d'une par personne avant la première question.
+                line = {"type": "member_joined", "role": "member_joined", "content": FROM_CHANNEL}
+                session.add(MsgModel(conversation_id=conv.id, timestamp=conv.created_at, **line))
 
     def clear_slack_message(self, conv_id: str, message_ts: str) -> bool:
         """Oublie le message du bot à compléter si c'est encore celui-ci ; faux si un autre l'a remplacé."""
@@ -533,7 +602,7 @@ class ConversationsMixin:
             cleared = session.execute(
                 update(ConvModel)
                 .where(ConvModel.id == conv_id, ConvModel.slack_message_ts == message_ts)
-                .values(slack_message_ts=None)
+                .values(slack_message_ts=None, slack_question_id=None)
                 .returning(ConvModel.id)
             )
             return cleared.first() is not None
@@ -557,36 +626,33 @@ class ConversationsMixin:
             )
 
     def slack_live_conversations(self) -> list[str]:
-        """Les conversations venues de Slack dont un message du bot attend sa réponse, ou des demandes leur tour."""
+        """Les conversations venues de Slack à suivre : un message du bot y vit, des demandes attendent, ou sont à rendre."""
         with get_db() as session:
             unsettled = or_(ConvModel.slack_message_ts.is_not(None), ConvModel.pending_messages.is_not(None))
             stmt = select(ConvModel.id, ConvModel.slack_message_ts, ConvModel.pending_messages)
             found = session.execute(stmt.where(ConvModel.origin == "slack", unsettled)).all()
-            return [conv_id for conv_id, live, pending in found if live or with_status(pending or [], "waiting")]
+            return [
+                conv_id
+                for conv_id, live, pending in found
+                if live or with_status(pending or [], "waiting") or any(e.get("slack") for e in pending or [])
+            ]
 
     def turned_away(self, conv_id: str) -> list[dict]:
-        """Retire et rend les mentions en attente d'autres que la propriétaire, une fois la conversation verrouillée."""
+        """Retire et rend les mentions en attente de qui ne peut plus écrire dans la conversation."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            if not c or not c.slack_locked:
+            if not c:
                 return []
-            others = [
-                e for e in c.pending_messages or [] if e.get("slack") and author_of(c, e) != (c.user_id or "").lower()
-            ]
+            pending = c.pending_messages or []
+            others = [e for e in pending if e.get("slack") and not access.can_write(c, author_of(c, e))]
             if others:
                 c.pending_messages = [e for e in c.pending_messages if e not in others] or None
             return others
 
-    def owns_conversations(self, user_id: str) -> bool:
-        """Vrai si cette personne a au moins une conversation."""
-        with get_db() as session:
-            owned = select(ConvModel.id).where(func.lower(ConvModel.user_id) == user_id.lower()).limit(1)
-            return session.scalar(owned) is not None
-
     def update_conversation(self, conv_id: str, **kwargs) -> bool:
         allowed = {
             *("title", "session_id", "engine_state", "user_id", "status", "pr_url", "needs_response"),
-            *("slack_channel", "slack_thread_ts", "slack_message_ts", "slack_locked"),
+            *("slack_channel", "slack_thread_ts", "slack_message_ts", "slack_question_id", "slack_locked", "access"),
         }
         updates = {k: v for k, v in kwargs.items() if k in allowed}
         if not updates:
@@ -748,57 +814,68 @@ class ConversationsMixin:
                 return None
             return insert_message(session, c, type, content)
 
-    def start_turn(self, conv_id: str, content: str, author: str | None = None) -> Optional[Message]:
+    def start_turn(
+        self, conv_id: str, content: str, author: str | None = None, from_slack: bool = False
+    ) -> Optional[Message]:
         """Passe la conversation en cours, au nom de `author`, et y ajoute la question ; None si un tour y tourne."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            turn = None if not c or shut_out(c, author) else claim_turn(session, c, author)
+            # Why: le réglage a pu changer depuis que la route l'a lu ; il est jugé ici, sous le verrou.
+            turn = claim_turn(session, c, author) if c and access.can_write(c, author or c.user_id) else None
             if turn is None:
                 return None
-            # Why: dès que sa propriétaire y écrit depuis le site, une conversation venue de Slack ne prend plus
-            # les demandes des autres ; le verrou se pose avec le message accepté, pas avant.
-            c.slack_locked = c.slack_locked or (c.origin == "slack" and author is None)
+            take_back(c, author, from_slack)
             question = insert_message(session, c, "user", content, author)
             turn.question_id = question.id
             return question
 
     def next_turn(self, conv_id: str) -> Optional[Turn]:
-        """Ouvre, si rien ne tourne, le tour de la première personne en attente, prêt à jouer."""
+        """Ouvre, si rien n'y tourne, le tour des messages en tête de file, prêt à jouer."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            group = first_group(c) if c else []
+            group = head_run(c) if c else []
             turn = claim_turn(session, c, group[0].get("author")) if group else None
             return depart(session, c, turn, group) if turn else None
 
-    def restart_turn(self, conv_id: str, question_id: int) -> bool:
-        """Ouvre un tour pour rejouer cette question ; faux si un tour tourne déjà dans la conversation."""
+    def restart_turn(self, conv_id: str, question_id: int, author: str | None) -> bool | None:
+        """Ouvre un tour pour rejouer la question d'`author` ; faux si un tour y tourne, None s'il ne peut plus écrire."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            turn = claim_turn(session, c) if c else None
+            # Why: le réglage a pu changer depuis que la route l'a lu ; il est jugé ici, sous le verrou.
+            if c and not access.can_write(c, author):
+                return None
+            turn = claim_turn(session, c, author) if c else None
             if turn is None:
                 return False
             turn.question_id = question_id
             return True
 
-    def queue_message(self, conv_id: str, content: str, **slack: str) -> Optional[list[dict]]:
-        """Met le message en attente, avec le fil et l'auteur d'une mention Slack ; None si rien ne tourne ni n'attend."""
+    def queue_message(
+        self, conv_id: str, content: str, author: str | None = None, **slack: str
+    ) -> Optional[list[dict]]:
+        """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si aucun tour ne tourne."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            # Why: une mention arrivée entre deux tours attend derrière celles qui attendent déjà, sans les doubler.
-            if not c or not (c.needs_response or (slack and with_status(c.pending_messages or [], "waiting"))):
+            # Why: seule la fin d'un tour fait partir la file ; sans tour en cours, un message attendrait pour toujours.
+            if not c or not c.needs_response:
                 return None
-            if shut_out(c, slack.get("author")):
+            if not access.can_write(c, author or c.user_id):
                 return None
-            c.slack_locked = c.slack_locked or (c.origin == "slack" and not slack)
+            take_back(c, author, bool(slack))
+            # Why: qui écrit devient membre dès que son message est pris, pour qu'un réglage resserré pendant
+            # qu'il attend ne le lui rende pas.
+            if author:
+                join(session, c, author)
             entry = {
                 "id": uuid.uuid4().hex,
                 "content": content,
                 "status": "waiting",
                 "created_at": utcnow().isoformat(),
+                **({"author": author} if author else {}),
                 **slack,
             }
             c.pending_messages = [*(c.pending_messages or []), entry]
-            return page_entries(c.pending_messages, "waiting")
+            return page_entries(c.pending_messages, "waiting", author or c.user_id, c.user_id)
 
     def close_turn(
         self,
@@ -810,8 +887,9 @@ class ConversationsMixin:
         untracked: bool = False,
     ) -> Optional[Closed]:
         """Clôt le tour en cours, s'il est bien `turn_id`, celui de `question_id`, ou sans ligne avec `untracked`."""
-        # Why: une fin propre ouvre le tour des messages en attente ; toute autre les rend à leur barre de saisie
-        # et laisse `note` dans le fil, dans la même transaction que la libération.
+        # Why: une fin propre ouvre le tour des messages en tête de file, au nom de leur auteur, comme le fait un
+        # tour refusé à qui ne peut plus écrire ; toute autre rend chaque message à son auteur. `note` s'écrit dans
+        # le fil dans la même transaction.
         with get_db() as session:
             c = lock_conversation(session, conv_id)
             turn = open_turn(session, conv_id) if c else None
@@ -837,48 +915,73 @@ class ConversationsMixin:
                 session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
-            group = first_group(c) if outcome == CLEAN else []
-            # Why: la file repart ici au nom de la personne du tour qui finit, donc pour ses seuls messages. Ceux
-            # d'une autre attendent qu'un tour s'ouvre en son nom (`next_turn`).
-            if group and author_of(c, group[0]) == author_of(c):
-                c.turn_user = group[0].get("author")
-                who = group[0].get("author") or (turn and turn.user_email)
-                following = begin_turn(session, c, who, turn and turn.trace_headers)
-                return Closed(turn and turn.id, depart(session, c, following, group))
-            if not (outcome == CLEAN and waiting):
-                returned = with_status(pending, "returned")
-                c.pending_messages = [*returned, *({**e, "status": "returned"} for e in waiting)] or None
-            c.needs_response = 0
-            c.updated_at = utcnow()
+            flush = outcome in (CLEAN, REFUSED)
+            # Why: le message de qui ne peut plus écrire, du site ou de Slack, lui est rendu : resté en attente, il
+            # partirait plus tard, après des messages plus récents, si le droit d'écrire lui revenait.
+            kept = sendable(c) if flush else []
+            handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
+            c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
             if note:
                 insert_message(session, c, "assistant", note)
+            group = head_run(c) if flush else []
+            # Why: un seul endroit ouvre le tour suivant, du site comme de Slack ; le suivi Slack n'a plus qu'à
+            # poser dans le fil le message du tour qu'il voit s'ouvrir.
+            if group:
+                author = group[0].get("author")
+                c.turn_user = author
+                # Why: la trace d'une demande suit les tours de la personne qui l'a faite, pas ceux d'une autre.
+                same = turn and (turn.user_email or "").lower() == author_of(c, group[0])
+                following = begin_turn(session, c, author, turn.trace_headers if same else None)
+                return Closed(turn and turn.id, depart(session, c, following, group))
+            c.needs_response = 0
+            c.updated_at = utcnow()
             return Closed(turn and turn.id)
 
-    def take_queued(self, conv_id: str, entry_id: str, slack: bool = False) -> Optional[str]:
-        """Retire un message en attente ou rendu et donne son texte ; None s'il est parti ou n'est pas de ce côté."""
+    def take_queued(self, conv_id: str, entry_id: str, reader: str | None = None) -> Optional[str]:
+        """Retire un message en attente ou rendu et donne son texte à `reader`, son auteur ; sans lui, à Slack."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            pending = (c.pending_messages if c else None) or []
-            # Why: la page ne retire que ses messages ; une mention Slack en attente n'est rendue qu'à Slack.
-            entry = next((e for e in pending if e["id"] == entry_id and bool(e.get("slack")) is slack), None)
+            if not c:
+                return None
+            pending = c.pending_messages or []
+            # Why: la page ne retire que les messages de qui la lit ; une mention Slack en attente n'est rendue qu'à Slack.
+            mine = [e for e in pending if e.get("slack")]
+            if reader is not None:
+                mine = [e for s in ("waiting", "returned") for e in page_entries(pending, s, reader, c.user_id)]
+            entry = next((e for e in mine if e["id"] == entry_id), None)
             if entry is None:
                 return None
             c.pending_messages = [e for e in pending if e is not entry] or None
+            unjoin(session, c, author_of(c, entry))
             return entry["content"]
 
-    def ack_returned(self, conv_id: str, entry_ids: list[str]) -> list[dict]:
-        """Oublie les messages rendus demandés et donne ceux qui restaient : un seul onglet les remet dans sa barre."""
+    def ack_returned(self, conv_id: str, entry_ids: list[str], reader: str) -> list[dict]:
+        """Oublie les messages rendus à `reader` qu'il demande, et les donne : un seul onglet les remet dans sa barre."""
         with get_db() as session:
             c = lock_conversation(session, conv_id)
-            pending = (c.pending_messages if c else None) or []
-            taken = [e for e in page_entries(pending, "returned") if e["id"] in entry_ids]
+            if not c:
+                return []
+            pending = c.pending_messages or []
+            taken = [e for e in page_entries(pending, "returned", reader, c.user_id) if e["id"] in entry_ids]
             if taken:
                 c.pending_messages = [e for e in pending if e not in taken] or None
+                unjoin(session, c, reader)
             return taken
 
     def pending_messages(self, conv_id: str) -> list[dict]:
         with get_db() as session:
             return session.scalar(select(ConvModel.pending_messages).where(ConvModel.id == conv_id)) or []
+
+    def others_waiting(self, conv_id: str, reader: str | None) -> list[dict]:
+        """Les autres personnes dont des messages partiront, sans leur texte : leur nom et combien, dans l'ordre d'arrivée."""
+        with get_db() as session:
+            c = session.get(ConvModel, conv_id)
+            counts = Counter(author_of(c, e) for e in (sendable(c) if c else []))
+            counts.pop((reader or "").lower(), None)
+            names = dict(
+                session.execute(select(UserModel.email, UserModel.name).where(UserModel.email.in_(counts))).all()
+            )
+            return [{"name": names.get(who) or who.split("@")[0], "count": count} for who, count in counts.items()]
 
     def last_user_message_id(self, conv_id: str) -> int:
         """Id de la dernière question de la conversation, 0 sans question."""
@@ -934,7 +1037,7 @@ class ConversationsMixin:
                 select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
-                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context")))
+                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)))
                 .order_by(MsgModel.timestamp, MsgModel.id)
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
@@ -963,10 +1066,11 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
+        """Le type du dernier message, sans les lignes des membres : une question suivie d'une ligne reste sans réponse."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
-                .where(MsgModel.conversation_id == conversation_id)
+                .where(MsgModel.conversation_id == conversation_id, MsgModel.type.not_in(MEMBER_LINES))
                 .order_by(MsgModel.id.desc())
                 .limit(1)
             ).first()

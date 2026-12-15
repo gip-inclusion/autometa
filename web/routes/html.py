@@ -14,8 +14,8 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import audit_notify, conversation_html, helpers, slack_ask
-from web.config import ADMIN_USERS
+from web import access, audit_notify, conversation_html, helpers, sharing, slack_ask
+from web.can import can
 from web.database import store
 from web.deps import get_current_user, templates
 from web.helpers import (
@@ -24,6 +24,7 @@ from web.helpers import (
     validate_conv_id,
     validate_knowledge_path,
 )
+from web.routes.conversations import share_view
 from web.search_filters import build_search_facets
 
 logger = logging.getLogger(__name__)
@@ -86,15 +87,12 @@ def get_sidebar_data(user_email: str | None, request: Request):
                 conv.icon = "ri-chat-3-fill"
                 break
 
-    # Pinned conversations (global, visible to all users)
-    pinned_conversations = store.list_pinned_conversations()
-
     return {
         "conversations": conversations,
         "running_ids": running_ids,
-        "is_admin": user_email in ADMIN_USERS,
+        "is_admin": access.is_admin(user_email),
         "user_email": user_email,
-        "pinned_conversations": pinned_conversations,
+        "shared_conversations": sharing.shared_with(user_email, limit=5) if user_email else [],
         "is_htmx_request": request.headers.get("HX-Request") == "true",
         "favorite_ids": store.get_favorite_ids(user_email) if user_email else set(),
     }
@@ -155,7 +153,7 @@ def resolve_item(
     }
 
 
-@router.get("/")
+@router.get("/", dependencies=[can("use", "site")])
 def index(request: Request, user_email: str = Depends(get_current_user)):
     """Home page — navigation, admin pins, and the user's own favorites."""
     data = get_sidebar_data(user_email, request)
@@ -167,7 +165,9 @@ def index(request: Request, user_email: str = Depends(get_current_user)):
 
     conv_ids = [ref.item_id for ref in pins + favs if ref.item_type == "conversation"]
     report_ids = [int(ref.item_id) for ref in pins + favs if ref.item_type == "report" and ref.item_id.isdigit()]
-    conversations_by_id = store.get_conversations_by_ids(conv_ids)
+    # Why: une épingle ou un favori sur une conversation que la personne ne lit pas, ou plus, ne lui en dit rien ;
+    # l'accueil est une liste, un admin y voit ce qu'il verrait sans l'être.
+    conversations_by_id = store.get_conversations_by_ids(conv_ids, access.readable_by(user_email, as_admin=False))
     reports_by_id = store.get_reports_by_ids(report_ids)
 
     pinned = []
@@ -273,14 +273,14 @@ def group_items_by_date(items):
     return OrderedDict((k, v) for k, v in groups.items() if v)
 
 
-@router.get("/rechercher")
+@router.get("/rechercher", dependencies=[can("use", "site")])
 def rechercher_redirect(request: Request):
     """Legacy alias — kept for old links / bookmarks. Redirects to /conversations preserving query string."""
     qs = f"?{request.url.query}" if request.url.query else ""
     return RedirectResponse(f"/conversations{qs}", status_code=301)
 
 
-@router.get("/conversations")
+@router.get("/conversations", dependencies=[can("list", "conversation")])
 def conversations(
     request: Request,
     user_email: str = Depends(get_current_user),
@@ -288,15 +288,19 @@ def conversations(
     q: str = Query(default=""),
     tag: list[str] = Query(default=[]),
     author: list[str] = Query(default=[]),
+    everything: bool = Query(default=False, alias="toutes"),
 ):
     """Universal conversation list (also reports). Renamed from /rechercher."""
+    # Why: un admin ne trouve ici les conversations privées des autres que s'il les demande (« Toutes les conversations »).
+    readable = access.readable_by(user_email, as_admin=everything)
     # Parse show param: single value, empty = all
-    show_convos = show in ("", "convos", "mine", "slack")
+    show_convos = show in ("", "convos", "mine", "shared", "slack")
     origin = "slack" if show == "slack" else None
     show_mine = show == "mine"
     show_reports = show in ("", "reports")
 
     filter_user = user_email if show_mine else None
+    member = user_email if show == "shared" else None
 
     # Drop tags that no longer match any conversation or report, so a stale link cannot
     # silently empty the list or leave a "ghost" filter marked active.
@@ -304,7 +308,9 @@ def conversations(
     usage: dict[str, int] = {}
     used_tags = []
     if show_convos:
-        used_tags += store.get_used_conversation_tags_by_type(user_id=filter_user, origin=origin).values()
+        used_tags += store.get_used_conversation_tags_by_type(
+            readable, user_id=filter_user, origin=origin, member=member
+        ).values()
     if show_reports:
         used_tags += store.get_used_report_tags_by_type().values()
     for used in used_tags:
@@ -313,7 +319,7 @@ def conversations(
             usage[t.name] = usage.get(t.name, 0) + t.count
     active_tags = [t for t in tag if t in existing_names]
 
-    authors = store.list_conversation_authors() if show_convos else []
+    authors = store.list_conversation_authors(readable) if show_convos else []
     existing_authors = {a["user_id"] for a in authors}
     active_authors = [a for a in author if a in existing_authors]
 
@@ -323,15 +329,19 @@ def conversations(
     if show_convos:
         if q:
             conversations_with_tags = store.list_ranked_conversations_with_tags(
-                store.search_conversation_ids_by_keyword(q, user_id=filter_user, limit=100),
+                store.search_conversation_ids_by_keyword(q, readable, user_id=filter_user, limit=100, member=member),
+                readable,
                 user_id=filter_user,
+                member=member,
                 tag_names=active_tags or None,
                 authors=active_authors or None,
                 origin=origin,
             )
         else:
             conversations_with_tags = store.list_conversations_with_tags(
+                readable,
                 user_id=filter_user,
+                member=member,
                 tag_names=active_tags or None,
                 limit=100,
                 authors=active_authors or None,
@@ -417,9 +427,11 @@ def conversations(
     all_tags = {}
     if show_convos:
         conv_tags = store.get_used_conversation_tags_by_type(
+            readable,
             active_tag_names=active_tags or None,
             user_id=filter_user,
             origin=origin,
+            member=member,
         )
         for tag_type, tag_list in conv_tags.items():
             all_tags.setdefault(tag_type, {})
@@ -459,13 +471,14 @@ def conversations(
             "active_authors": active_authors,
             "pinned_ids": pinned_ids,
             "show": show,
+            "everything": everything and access.is_admin(user_email),
             "q": q,
             **data,
         },
     )
 
 
-@router.get("/explorations")
+@router.get("/explorations", dependencies=[can("use", "site")])
 def explorations(
     conv: str | None = Query(default=None),
     mine: str | None = Query(default=None),
@@ -482,9 +495,9 @@ def explorations(
     return RedirectResponse(target, status_code=301)
 
 
-@router.get("/explorations/{conv_id}")
-@router.get("/explorations/{conv_id}/{message:message}")
-@router.get("/explorations/{conv_id}/{message:message}/{anchor}")
+@router.get("/explorations/{conv_id}", dependencies=[can("use", "site")])
+@router.get("/explorations/{conv_id}/{message:message}", dependencies=[can("use", "site")])
+@router.get("/explorations/{conv_id}/{message:message}/{anchor}", dependencies=[can("use", "site")])
 def explorations_redirect(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Les adresses d'avant /c/ mènent à leur équivalent, segments et paramètres conservés."""
     # Why: ne jamais retirer cette route : les anciennes adresses vivent sans date de fin dans Slack, Notion, les
@@ -503,7 +516,7 @@ def explorations_redirect(conv_id: str, request: Request, user_email: str = Depe
     return RedirectResponse(f"{address}?{query}" if query else address, status_code=302)
 
 
-@router.get("/c/new")
+@router.get("/c/new", dependencies=[can("create", "conversation")])
 def new_conversation_page(request: Request, user_email: str = Depends(get_current_user)):
     """Start a new conversation - empty chat UI."""
     data = get_sidebar_data(user_email, request)
@@ -520,9 +533,9 @@ def new_conversation_page(request: Request, user_email: str = Depends(get_curren
     )
 
 
-@router.get("/c/{conv_id}")
-@router.get("/c/{conv_id}/{message:message}")
-@router.get("/c/{conv_id}/{message:message}/{anchor}")
+@router.get("/c/{conv_id}", dependencies=[can("read", "conversation")])
+@router.get("/c/{conv_id}/{message:message}", dependencies=[can("read", "conversation")])
+@router.get("/c/{conv_id}/{message:message}/{anchor}", dependencies=[can("read", "conversation")])
 def conversation_page(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """View a specific conversation.
 
@@ -536,19 +549,19 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
         return RedirectResponse("/conversations?show=convos", status_code=302)
 
     # Check if this is a shared conversation (owned by someone else)
-    is_shared = current_conv.user_id and current_conv.user_id != user_email
+    is_shared = not access.is_owner(current_conv, user_email)
     owner_email = current_conv.user_id if is_shared else None
 
     if current_conv.title:
         current_conv.title = humanize_title(current_conv.title)
 
-    # Determine if file uploads are allowed for this conversation
-    can_upload = not is_shared and current_conv.conv_type in ("exploration", None)
+    can_write = access.can_write(current_conv, user_email)
+    can_upload = can_write and current_conv.conv_type in ("exploration", None)
 
     # Admin can relaunch shared conversations stuck on a user message
     can_relaunch = (
         is_shared
-        and user_email in ADMIN_USERS
+        and access.is_admin(user_email)
         and not current_conv.needs_response
         and store.get_last_message_role(conv_id) == "user"
     )
@@ -561,6 +574,9 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
             "section": "explorations",
             "current_conv": current_conv,
             "is_shared": is_shared,
+            "can_write": can_write,
+            "is_owner": access.is_owner(current_conv, user_email),
+            "share": share_view(current_conv, user_email),
             "owner_email": owner_email,
             "user_email": user_email,
             "can_upload": can_upload,
@@ -580,18 +596,18 @@ def redirect_to_knowledge_file(path: str | None) -> RedirectResponse:
     return RedirectResponse("/knowledge", status_code=301)
 
 
-@router.get("/connaissances")
+@router.get("/connaissances", dependencies=[can("read", "knowledge")])
 def knowledge_legacy_redirect(request: Request, user_email: str = Depends(get_current_user)):
     """Ancienne URL française : des liens vivent dans les messages déjà enregistrés."""
     return RedirectResponse("/knowledge" + (f"?{request.url.query}" if request.url.query else ""), status_code=301)
 
 
-@router.get("/connaissances/{file_path:path}")
+@router.get("/connaissances/{file_path:path}", dependencies=[can("read", "knowledge")])
 def knowledge_file_legacy_redirect(file_path: str, user_email: str = Depends(get_current_user)):
     return redirect_to_knowledge_file(file_path)
 
 
-@router.get("/knowledge")
+@router.get("/knowledge", dependencies=[can("read", "knowledge")])
 def knowledge_page(
     request: Request,
     user_email: str = Depends(get_current_user),
@@ -606,7 +622,7 @@ def knowledge_page(
     categories = list_knowledge_files()
     if section_filter:
         categories = {k: v for k, v in categories.items() if k == section_filter or k.startswith(section_filter + "/")}
-    active_conversations = store.list_active_knowledge_conversations()
+    active_conversations = store.list_active_knowledge_conversations(access.readable_by(user_email, as_admin=False))
     active_files = {c.file_path: c for c in active_conversations if c.file_path}
 
     return templates.TemplateResponse(
@@ -622,7 +638,7 @@ def knowledge_page(
     )
 
 
-@router.get("/knowledge/{file_path:path}")
+@router.get("/knowledge/{file_path:path}", dependencies=[can("read", "knowledge")])
 def knowledge_file(
     file_path: str,
     request: Request,
@@ -654,7 +670,3 @@ def knowledge_file(
             **data,
         },
     )
-
-
-def is_admin(user_email: str | None) -> bool:
-    return user_email in ADMIN_USERS

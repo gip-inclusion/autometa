@@ -57,6 +57,8 @@ dependencies = [
     # écran en production, donc dépendance d'exécution. Le navigateur s'installe dans le Dockerfile.
     "playwright>=1.62.0",
     "slack-sdk>=3.48.0",
+    "authlib>=1.9.11",
+    "itsdangerous>=2.2.0",
 ]
 
 [project.scripts]

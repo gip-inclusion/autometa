@@ -38,3 +38,9 @@ uv run python benchmarks/turn_stress.py --repo ../other-checkout --label main --
 (default) runs every scenario with one then three server processes; `--scenarios` picks some; `--cap` is how long
 a conversation may stay running before it counts as stuck (120 s). Redis runs without persistence so that
 killing it loses its keys; `writers` only applies to code where several people can write in a conversation.
+
+The multi-writer scenarios (`writers_at_once`, `writers_idle_page`, `writer_removed`, `stop_by_other`,
+`kill_worker_mid_chain`, `deploy_mid_chain`) put two or three other writers in each conversation. The final state is
+read as each writer, since each person only sees their own waiting and returned messages, and the judge also counts a
+turn run under another name, a removed member's message that ran, a text returned to someone else, and one
+person's messages out of order.

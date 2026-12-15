@@ -197,12 +197,13 @@ function loadJobNames() {
 
 function mentionAtCaret(input) {
   const before = input.value.slice(0, input.selectionStart);
-  const match = before.match(/(?:^|\s)@([\w.-]*)$/);
+  const match = before.match(/(?:^|\s)@([\p{L}\p{N}_.-]*)$/u);
   return match ? { query: match[1], start: before.length - match[1].length } : null;
 }
 
 /**
- * `@` autocompletion of job names: the server joins the mentioned job's context to the message
+ * `@` autocompletion. A job's name: the server joins its context to the message. A person, offered to the owner
+ * only: the server makes them a member of the conversation when the message is sent.
  */
 function initJobMentions(input) {
   const list = document.createElement('ul');
@@ -237,22 +238,41 @@ function initJobMentions(input) {
     const mention = mentionAtCaret(input);
     if (!mention) return close();
     const query = mention.query.toLowerCase();
-    const names = (await loadJobNames()).filter((n) => n.toLowerCase().startsWith(query)).slice(0, 8);
-    if (!names.length || !mentionAtCaret(input)) return close();
+    const members = memberEmails();
+    const [found, jobs] = await Promise.all([
+      'mentionPeople' in input.dataset ? searchPeople(query) : [],
+      loadJobNames(),
+    ]);
+    if (mentionAtCaret(input)?.query.toLowerCase() !== query) return;
+    // Why: a word that names a job names the job; the server adds no one by it.
+    const named = new Set(jobs.map((n) => n.toLowerCase()));
+    const people = found
+      .filter((p) => p.handle && !members.has(p.email) && !named.has(p.handle.toLowerCase()))
+      .slice(0, 5);
+    const names = jobs.filter((n) => n.toLowerCase().startsWith(query)).slice(0, 8);
+    if (!people.length && !names.length) return close();
     active = 0;
-    list.replaceChildren(
+    const options = [
+      ...people.map((person) => {
+        const li = personOption(person, `@${person.handle} · ${person.name}`);
+        li.dataset.name = person.handle;
+        return li;
+      }),
       ...names.map((name) => {
         const li = document.createElement('li');
         li.setAttribute('role', 'option');
         li.dataset.name = name;
         li.textContent = `@${name}`;
-        li.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          pick(name);
-        });
         return li;
       }),
-    );
+    ];
+    for (const li of options) {
+      li.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        pick(li.dataset.name);
+      });
+    }
+    list.replaceChildren(...options);
     list.hidden = false;
     highlight();
   });
@@ -621,6 +641,7 @@ async function checkAuthStatus() {
 
 // Check auth status on page load
 document.addEventListener('DOMContentLoaded', checkAuthStatus);
+document.addEventListener('DOMContentLoaded', () => setInterval(watchWhileIdle, 5000));
 // Also check after htmx navigations
 document.body.addEventListener('htmx:afterSettle', (e) => {
   if (isMainSwap(e)) checkAuthStatus();
@@ -628,13 +649,6 @@ document.body.addEventListener('htmx:afterSettle', (e) => {
 
 // Why: handlers attached here so they survive htmx swaps —
 // explorations.html {% block scripts %} sits inside #main and isn't re-run.
-
-function dismissPublicWarning() {
-  const warning = document.getElementById('publicWarning');
-  if (!warning) return;
-  warning.style.display = 'none';
-  localStorage.setItem('publicWarningDismissed', 'true');
-}
 
 async function relaunchConversation() {
   if (!currentConversationId) return;
@@ -727,7 +741,6 @@ document.body.addEventListener('click', (e) => {
   if (e.target.closest('#pinConvBtn')) return pinConversation();
   if (e.target.closest('#unpinConvBtn')) return unpinConversation();
   if (e.target.closest('#relaunchBtn')) return relaunchConversation();
-  if (e.target.closest('.chat-bar-warning-close')) return dismissPublicWarning();
   const option = e.target.closest('.options-buttons button');
   if (option) return appendToComposer(option.dataset.prompt);
   const queued = e.target.closest('.event-queued');

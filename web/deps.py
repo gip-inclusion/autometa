@@ -2,35 +2,28 @@
 
 import os
 import re
-from urllib.parse import urlparse
 
 import markdown as md_lib
 import nh3
-from fastapi import HTTPException, Request
+from fastapi import Request
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import config, users
+from . import config, identity, users
 from .helpers import format_relative_date
 
 
 def get_current_user(request: Request) -> str:
-    email = (request.headers.get("X-Forwarded-Email") or config.DEFAULT_USER).lower()
+    email = identity.email(request)
+    if not email:
+        raise identity.LoginRequired
     users.seen(email)
     return email
 
 
-def get_current_user_name(request: Request) -> str | None:
-    return request.headers.get("X-Forwarded-User")
-
-
-def same_origin(request: Request) -> None:
-    """Why: the session is oauth2-proxy's cookie, which a form posted from another site would carry too."""
-    site = request.headers.get("sec-fetch-site")
-    origin = urlparse(request.headers.get("origin") or "").netloc
-    if site == "same-origin" or (site is None and origin and origin == request.headers.get("host")):
-        return
-    raise HTTPException(status_code=403, detail="requête venue d'une autre origine")
+def session_user(request: Request) -> dict | None:
+    """La personne connectée par Autometa, pour le gabarit ; personne derrière oauth2-proxy."""
+    return identity.signed_in(request.session) if config.AUTH_MODE == "app" else None
 
 
 templates = Jinja2Templates(directory="web/templates")
@@ -63,6 +56,8 @@ def static_url(path: str) -> str:
 
 
 templates.env.globals["static_url"] = static_url
+
+templates.env.globals["session_user"] = session_user
 
 templates.env.globals["format_relative_date"] = format_relative_date
 

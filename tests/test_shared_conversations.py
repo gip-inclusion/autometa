@@ -10,6 +10,8 @@ When accessing a shared conversation:
 
 import pytest
 
+from web.can import REFUSED
+
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
 
@@ -68,7 +70,7 @@ def test_shared_access_guest_sees_readonly_chat_bar(app, guest_client, conversat
         headers={"X-Forwarded-Email": "guest@example.com"},
     )
     assert response.status_code == 200
-    assert b"Consultation seule" in response.content
+    assert b"Lecture seule. Dupliquez la conversation" in response.content
     assert b'id="chatInput"' not in response.content
 
 
@@ -79,7 +81,7 @@ def test_shared_access_owner_sees_chat_input(app, owner_client, conversation):
         headers={"X-Forwarded-Email": "owner@example.com"},
     )
     assert response.status_code == 200
-    assert b"Consultation seule" not in response.content
+    assert b"Lecture seule. Dupliquez la conversation" not in response.content
     assert b'id="chatInput"' in response.content
 
 
@@ -129,8 +131,7 @@ def test_shared_api_guest_cannot_send_message(app, guest_client, conversation):
         },
     )
     assert response.status_code == 403
-    data = response.json()
-    assert "appartient" in data["error"]  # French error message
+    assert response.json() == {"error": REFUSED}
 
 
 def test_shared_api_owner_can_send_message(app, owner_client, conversation):
@@ -178,7 +179,7 @@ def test_relaunch_non_admin_does_not_see_relaunch(app, guest_client, stuck_conve
     )
     assert response.status_code == 200
     assert 'id="relaunchBtn"' not in response.text
-    assert "Consultation seule" in response.text
+    assert "Lecture seule. Dupliquez la conversation" in response.text
 
 
 def test_relaunch_owner_does_not_see_relaunch(app, owner_client, stuck_conversation):

@@ -17,7 +17,7 @@ TICKET = {"title": "[Audit] Totaux recopiés à la main", "body": "Plan.", "kind
 
 @pytest.fixture
 def page(client, mocker):
-    mocker.patch("web.routes.audit.ADMIN_USERS", [ADMIN])
+    mocker.patch("web.config.ADMIN_USERS", [ADMIN])
 
     def call(method: str, url: str, user: str = ADMIN, headers: dict = SAME_ORIGIN, **options):
         return client.request(method, url, headers={"X-Forwarded-Email": user, **headers}, **options)

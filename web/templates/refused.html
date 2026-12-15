@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Autometa — Accès refusé</title>
+  <style>
+    body { font-family: Marianne, system-ui, sans-serif; margin: 0; padding: 64px 16px; background: #f6f6f6; color: #161616; }
+    main { max-width: 480px; margin: 0 auto; background: #fff; padding: 32px; border-radius: 8px; }
+    h1 { font-size: 22px; margin: 0 0 12px; }
+    p { margin: 0 0 24px; line-height: 1.5; }
+    a { color: #000091; }
+    form { margin: 0 0 24px; }
+    button { font: inherit; padding: 8px 16px; border: 0; border-radius: 4px; background: #000091; color: #fff; cursor: pointer; }
+    button:hover { background: #1212ff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Accès refusé</h1>
+    <p>Vous n'avez pas accès à cette conversation. Demandez à l'un de ses membres de vous ajouter.</p>
+    {% if asked is none %}
+    <form method="post" action="/api/conversations/{{ conv_id }}/access-requests">
+      <button type="submit" id="requestAccess">Demander l'accès</button>
+    </form>
+    {% elif asked %}
+    <p id="accessRequested" role="status"><strong>Demande envoyée.</strong></p>
+    {% else %}
+    <p id="accessRequested" role="status"><strong>La demande n'a pas pu être envoyée.</strong> Écrivez à l'un des membres de la conversation.</p>
+    {% endif %}
+    <a href="/">Revenir à l'accueil</a>
+  </main>
+</body>
+</html>

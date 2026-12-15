@@ -3,10 +3,12 @@
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, insert
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, delete, insert, select
 
 from lib import dashboard_storage
+from web import access
 from web.db import get_engine
+from web.models import Conversation
 
 SCHEMA = "dashboard_storage"
 
@@ -59,6 +61,12 @@ def record_failure(
     conversation_id: str, title: str, marker: str, snippet: str, url: str, user_id: str | None = None
 ) -> None:
     with get_engine().begin() as conn:
+        # Why: toute personne connectée lit cette table par /api/query ; d'une conversation privée, elle ne garde rien,
+        # pas même qu'une réponse y a échoué. Le niveau est lu sous verrou partagé jusqu'à l'écriture : un passage en
+        # privé attend qu'elle soit faite, puis l'efface (web.sharing.forget_elsewhere).
+        level = select(Conversation.access).where(Conversation.id == conversation_id).with_for_update(read=True)
+        if conn.scalar(level) == access.RESTRICTED:
+            return
         conn.execute(
             insert(conversation_failures).values(
                 conversation_id=conversation_id,
@@ -70,6 +78,12 @@ def record_failure(
                 detected_at=datetime.now(timezone.utc),
             )
         )
+
+
+def hide(conversation_id: str) -> None:
+    """Retire les échecs déjà notés d'une conversation qui devient privée."""
+    with get_engine().begin() as conn:
+        conn.execute(delete(conversation_failures).where(conversation_failures.c.conversation_id == conversation_id))
 
 
 def find_failure_marker(text: str) -> str | None:

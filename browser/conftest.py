@@ -4,14 +4,22 @@ import os
 import re
 import uuid
 from collections.abc import Callable, Iterator
+from functools import partial
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Browser, BrowserContext, Page, expect
+
+from tests.identity import signed_in
 
 # La cible et les identifiants viennent de l'environnement du runner, pas de web/config.py :
 # la suite s'exécute hors du processus servi, et ne connaît de l'application que son URL.
 BASE_URL = os.environ.get("E2E_BASE_URL", "http://127.0.0.1:8000")
 HTTP_CREDENTIALS = os.environ.get("E2E_HTTP_CREDENTIALS", "")
+# « adresse:mot de passe » d'un compte du fournisseur d'identité local, quand la cible connecte elle-même.
+LOGIN = os.environ.get("E2E_LOGIN", "")
+REFUSED_LOGIN = os.environ.get("E2E_REFUSED_LOGIN", "")
+# La durée de session de la cible, quand elle est assez courte pour être attendue (SESSION_SECONDS du serveur).
+SESSION_SECONDS = int(os.environ.get("E2E_SESSION_SECONDS") or 0)
 
 
 @pytest.fixture(scope="session")
@@ -19,13 +27,53 @@ def base_url():
     return BASE_URL
 
 
+def sign_in(page: Page, login: str) -> None:
+    """Remplit le formulaire du fournisseur d'identité local (tests/oidc_provider.py) où la page a été envoyée."""
+    email, _, password = login.partition(":")
+    page.locator("input[name=email]").fill(email)
+    page.locator("input[name=password]").fill(password)
+    page.locator("button[type=submit]").click()
+
+
 @pytest.fixture(scope="session")
-def browser_context_args(browser_context_args):
-    """Le second mode d'entrée d'oauth2-proxy sur une review app ; en local il n'y a pas de proxy."""
+def signed_in_state(browser: Browser) -> dict | None:
+    """La session d'une personne connectée par Autometa (AUTH_MODE=app), ouverte une fois pour toute la suite."""
+    if not LOGIN:
+        return None
+    context = browser.new_context(base_url=BASE_URL)
+    page = context.new_page()
+    page.goto("/api/auth/status")
+    sign_in(page, LOGIN)
+    page.wait_for_url(f"{BASE_URL}/api/auth/status")
+    state = context.storage_state()
+    context.close()
+    return state
+
+
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args, signed_in_state):
+    """Le seul point d'entrée « connecté en tant que » des parcours : la session d'Autometa, ou le secret du proxy."""
+    if signed_in_state:
+        return {**browser_context_args, "storage_state": signed_in_state}
     if not HTTP_CREDENTIALS:
         return browser_context_args
     username, _, password = HTTP_CREDENTIALS.partition(":")
     return {**browser_context_args, "http_credentials": {"username": username, "password": password}}
+
+
+def writing_from_its_origin(context: BrowserContext) -> BrowserContext:
+    """Le contexte dont le client de requêtes (page.request) écrit sous l'origine de la cible."""
+    # Why: ce client n'envoie ni Sec-Fetch-Site ni Origin ; il prépare et nettoie les données au nom de la page,
+    # donc sous son origine. Le navigateur pose la sienne lui-même : ses requêtes ne sont pas touchées.
+    client = context.request
+    for verb in ("post", "put", "patch", "delete"):
+        setattr(client, verb, partial(getattr(client, verb), headers={"Origin": BASE_URL.rstrip("/")}))
+    return context
+
+
+@pytest.fixture
+def context(context: BrowserContext) -> BrowserContext:
+    return writing_from_its_origin(context)
 
 
 @pytest.fixture
@@ -36,6 +84,21 @@ def visit(page: Page) -> Callable[[str], None]:
         page.goto(path, wait_until="domcontentloaded")
 
     return _visit
+
+
+@pytest.fixture
+def page_as(browser: Browser, browser_context_args: dict) -> Iterator[Callable[[str], Page]]:
+    """Une page de plus, ouverte au nom d'une autre personne que celle du parcours."""
+    opened = []
+
+    def _page_as(email: str) -> Page:
+        person = browser_context_args | {"extra_http_headers": signed_in(email)["headers"]}
+        opened.append(writing_from_its_origin(browser.new_context(**person)))
+        return opened[-1].new_page()
+
+    yield _page_as
+    for context in opened:
+        context.close()
 
 
 @pytest.fixture

@@ -12,7 +12,7 @@ SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
 
 @pytest.fixture
 def post(client, mocker):
-    mocker.patch("web.routes.audit.ADMIN_USERS", [ADMIN])
+    mocker.patch("web.config.ADMIN_USERS", [ADMIN])
 
     def send(url: str, body: dict, user: str = ADMIN, headers: dict = SAME_ORIGIN):
         return client.post(url, json=body, headers={"X-Forwarded-Email": user, **headers})

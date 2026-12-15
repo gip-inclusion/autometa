@@ -17,7 +17,7 @@
           <p class="conv-meta-row text-muted mb-0 small" id="convMenu" popover>
             <span class="conv-meta-info">
             {% if current_conv %}
-              {% if is_shared %}
+              {% if is_shared and owner_email %}
                 <i class="ri-user-shared-line"></i> Conversation de {{ owner_email }}
               {% elif current_conv.has_report %}
                 <i class="ri-file-text-line"></i> Rapport
@@ -41,11 +41,13 @@
             {% endif %}
             </span>
             {% if current_conv %}
-              {% if not is_shared %}
+              {% if can_write %}
               <button type="button" class="conv-action-btn" id="editTitleBtn"><i class="ri-pencil-line"></i> Renommer</button>
               <button type="button" class="conv-action-btn d-none" id="autoTitleBtn"><i class="ri-magic-line"></i> Générer titre</button>
               {% endif %}
+              {% if current_conv.access != "restricted" %}
               <button type="button" class="conv-action-btn" id="forkConvBtn"><i class="ri-git-branch-line"></i> Dupliquer</button>
+              {% endif %}
               {% if is_admin %}
                 {% if current_conv.pinned_at %}
               <button type="button" class="conv-action-btn" id="unpinConvBtn"><i class="ri-unpin-line"></i> Désépingler</button>
@@ -63,7 +65,7 @@
           <div class="conv-title-display" id="convTitleDisplay">
             <h1 class="mb-0"><i class="ri-compass-discover-line ri-2x text-primary me-2" style="vertical-align: middle;"></i>{% if current_conv %}{{ current_conv.title or 'Sans titre' }}{% elif is_new %}Posez vos questions sur les données{% endif %}</h1>
           </div>
-          {% if current_conv and not is_shared %}
+          {% if current_conv and can_write %}
           <div class="conv-title-edit d-none" id="convTitleEdit">
             <input type="text" class="form-control form-control-sm" id="convTitleInput" value="{{ current_conv.title or '' }}" placeholder="Titre de la conversation">
             <button type="button" class="btn btn-sm btn-primary ms-2" id="saveTitleBtn">
@@ -86,9 +88,11 @@
           <span class="badge bg-secondary" id="actionCountBadge">0</span>
         </button>
         {% endif %}
-        <a href="https://tally.so/r/9qdZvp{% if user_email %}?email={{ user_email }}{% endif %}" target="_blank" rel="noopener" class="feedback-badge">
-          <i class="ri-feedback-line"></i> Donnez votre avis
+        <a href="https://tally.so/r/9qdZvp{% if user_email %}?email={{ user_email }}{% endif %}" target="_blank" rel="noopener"
+           class="btn btn-sm btn-link btn-ico feedback-badge" title="Donnez votre avis" aria-label="Donnez votre avis">
+          <i class="ri-feedback-line" aria-hidden="true"></i>
         </a>
+        {% if current_conv %}{% include "_share.html" %}{% endif %}
       </div>
     </div>
   </div>
@@ -271,33 +275,33 @@
   <!-- Fixed chat bar at bottom -->
   <div class="chat-bar-container">
     <div class="container">
-      {% if is_shared %}
+      {% if current_conv and (can_relaunch or not can_write) %}
       {% if can_relaunch %}
       <!-- Admin relaunch button for stuck shared conversations -->
       <div class="chat-bar chat-bar-readonly">
         <button type="button" class="btn btn-primary btn-sm" id="relaunchBtn">
           <i class="ri-restart-line"></i> Relancer
         </button>
-        <span class="text-muted">La dernière réponse n'a pas abouti</span>
+        <span class="text-muted">La dernière réponse n'a pas abouti{% if current_conv.access == "restricted" %} · Lecture en tant qu'admin.{% endif %}</span>
         {% include "_flag_button.html" %}
       </div>
       {% else %}
       <!-- Read-only notice for shared conversations -->
       <div class="chat-bar chat-bar-readonly">
-        <i class="ri-lock-line text-muted"></i>
-        <span class="text-muted">Consultation seule — cette conversation appartient à {{ owner_email }}</span>
+        {% if is_admin and current_conv.access == "restricted" %}
+        <span class="text-muted" id="adminReading">Lecture en tant qu'admin.</span>
+        {% else %}
+        <span class="text-muted">Lecture seule. Dupliquez la conversation pour continuer de votre côté.</span>
+        <button type="button" class="btn btn-sm btn-outline-primary btn-ico" id="forkFromNotice">
+          <i class="ri-git-branch-line" aria-hidden="true"></i>
+          <span>Dupliquer</span>
+        </button>
+        {% endif %}
         {% include "_flag_button.html" %}
       </div>
       {% endif %}
       {% else %}
-      <!-- Public conversations warning -->
-      <div class="chat-bar-warning" id="publicWarning">
-        <i class="ri-eye-line"></i>
-        <span>Toutes les conversations sont publiques et visibles par les autres utilisateurs.</span>
-        <button type="button" class="chat-bar-warning-close" title="Fermer">
-          <i class="ri-close-line"></i>
-        </button>
-      </div>
+      <div class="share-notice" id="shareNotice" role="status" hidden></div>
       <div class="chat-bar"{% if not can_upload %} data-upload-disabled{% endif %}>
         {% if can_upload %}
         <input type="file" id="chatFileInput" class="chat-file-input" multiple style="display: none;">
@@ -313,6 +317,7 @@
             <textarea
               class="chat-input"
               id="chatInput"
+              {% if is_new or is_owner %}data-mention-people{% endif %}
               placeholder="Posez une question sur vos données…"
               rows="1"
             ></textarea>
@@ -371,12 +376,6 @@
 {% block scripts %}
 <script>
   document.addEventListener('DOMContentLoaded', async () => {
-    // Hide public warning if previously dismissed (HTMX case handled in chat.js)
-    if (localStorage.getItem('publicWarningDismissed') === 'true') {
-      const warning = document.getElementById('publicWarning');
-      if (warning) warning.style.display = 'none';
-    }
-
     {% if current_conv %}
     // Set conversation ID before initChat to prevent a second installation
     currentConversationId = '{{ current_conv.id }}';

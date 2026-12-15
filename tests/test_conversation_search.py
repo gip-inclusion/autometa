@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, text, true
 
 from web.database import store
 from web.db import get_db, get_engine
@@ -88,7 +88,7 @@ def test_la_recherche_dans_les_echanges_passe_par_l_index_trigramme():
 
     event.listen(get_engine(), "before_cursor_execute", capture)
     try:
-        store.search_conversation_ids_by_keyword("candidats")
+        store.search_conversation_ids_by_keyword("candidats", true())
     finally:
         event.remove(get_engine(), "before_cursor_execute", capture)
     statement, parameters = executed[-1]
@@ -166,7 +166,7 @@ def test_la_recherche_trouve_le_fil_slack_d_une_conversation():
     store.add_message(conv.id, "slack_context", json.dumps(fil, ensure_ascii=False))
     store.add_message(conv.id, "tool_result", "motrarissime dans une sortie d'outil")
 
-    assert conv.id in store.search_conversation_ids_by_keyword("motrarissime")
+    assert conv.id in store.search_conversation_ids_by_keyword("motrarissime", true())
     autre = store.create_conversation(user_id="camille@inclusion.gouv.fr")
     store.add_message(autre.id, "tool_result", "motrarissime dans une sortie d'outil")
-    assert autre.id not in store.search_conversation_ids_by_keyword("motrarissime")
+    assert autre.id not in store.search_conversation_ids_by_keyword("motrarissime", true())

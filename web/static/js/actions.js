@@ -412,14 +412,6 @@ function scrollActionsToBottom() {
   }
 }
 
-// Hide public warning banner if previously dismissed - runs on every htmx load
-document.body.addEventListener('htmx:afterSettle', () => {
-  if (localStorage.getItem('publicWarningDismissed') === 'true') {
-    const warning = document.getElementById('publicWarning');
-    if (warning) warning.style.display = 'none';
-  }
-});
-
 function toggleFavorite(btn) {
   const { itemType, itemId } = btn.dataset;
   const isFavorite = btn.classList.contains('is-favorite');

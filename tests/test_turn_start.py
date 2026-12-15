@@ -5,6 +5,7 @@ import threading
 import pytest
 from sqlalchemy import select
 
+from web import access
 from web.database import store
 from web.db import get_db
 from web.models import Turn
@@ -38,6 +39,7 @@ def test_start_turn_claims_the_conversation_and_stores_the_question():
 
 def test_a_turn_started_in_someone_elses_name_runs_under_that_name():
     conv = make_conversation()
+    store.update_conversation(conv.id, access=access.OPEN)
 
     msg = store.start_turn(conv.id, "salut", "bob@example.com")
 
@@ -76,8 +78,8 @@ def test_restart_turn_claims_only_once():
     conv = make_conversation()
     question = store.add_message(conv.id, "user", "salut")
 
-    assert store.restart_turn(conv.id, question.id) is True
-    assert store.restart_turn(conv.id, question.id) is False
+    assert store.restart_turn(conv.id, question.id, "alice@example.com") is True
+    assert store.restart_turn(conv.id, question.id, "alice@example.com") is False
     assert turns(conv.id) == [("opening", question.id, "alice@example.com", None)]
 
 
@@ -86,7 +88,7 @@ def test_restart_turn_moves_the_conversation_up():
     question = store.add_message(conv.id, "user", "salut")
     before = store.get_conversation(conv.id).updated_at
 
-    store.restart_turn(conv.id, question.id)
+    store.restart_turn(conv.id, question.id, "alice@example.com")
 
     assert store.get_conversation(conv.id).updated_at > before
 
