@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from lib import agent_config, agent_delivery
 from web.db import get_db
-from web.deps import get_current_user, same_origin, templates
+from web.deps import get_current_user, templates
 from web.models import Agent, AgentDelivery, AgentRun
 
 from .html import get_sidebar_data
@@ -152,7 +152,7 @@ def not_pending(exc: agent_delivery.DeliveryNotPending) -> JSONResponse:
     return JSONResponse({"error": "cet envoi n'attend pas de relecture"}, status_code=409)
 
 
-@router.post("/api/agents/deliveries/{delivery_id}/approve", dependencies=[Depends(same_origin)])
+@router.post("/api/agents/deliveries/{delivery_id}/approve")
 def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
     if refused := reviewed(delivery_id):
         return refused
@@ -163,7 +163,7 @@ def approve_delivery(delivery_id: int, user_email: str = Depends(get_current_use
     return {"id": delivery_id, "status": status, "approved_by": user_email}
 
 
-@router.post("/api/agents/deliveries/{delivery_id}/reject", dependencies=[Depends(same_origin)])
+@router.post("/api/agents/deliveries/{delivery_id}/reject")
 def reject_delivery(delivery_id: int, user_email: str = Depends(get_current_user)):
     if refused := reviewed(delivery_id):
         return refused

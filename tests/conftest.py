@@ -3,6 +3,7 @@
 import importlib
 import os
 import socket
+from functools import partialmethod
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
@@ -36,6 +37,11 @@ os.environ.setdefault("PUBLIC_DASHBOARDS_BUCKET_STAGING", "test-staging-bucket")
 os.environ.setdefault("PUBLIC_DASHBOARDS_BUCKET_PROD", "test-prod-bucket")
 
 import pytest
+from starlette.testclient import TestClient
+
+# Why: la garde d'origine refuse une écriture qui ne vient pas d'une page de l'application ; tout client de
+# test parle comme une telle page, et un test de contrefaçon écrit ses propres en-têtes.
+TestClient.__init__ = partialmethod(TestClient.__init__, headers={"Sec-Fetch-Site": "same-origin"})
 
 
 # Create the test database if it doesn't exist (uses the original URL to connect)
@@ -143,9 +149,62 @@ def app(_db):
 
 @pytest.fixture
 def client(app):
-    from starlette.testclient import TestClient
-
     return TestClient(app)
+
+
+IDP_CLIENT_ID, IDP_CLIENT_SECRET = "autometa-test", "test-client-secret"
+IDP_REDIRECT = "http://testserver/oauth2/callback"
+IDP_PASSWORD = "mot-de-passe-de-test"
+# Dans l'ordre : du domaine, d'un autre domaine, d'un domaine qui ressemble ; le fournisseur les connecte tous.
+IDP_ACCOUNTS = {
+    "alice@inclusion.gouv.fr": (IDP_PASSWORD, "Alice Martin"),
+    "mallory@example.org": (IDP_PASSWORD, "Mallory"),
+    "eve@inclusion.gouv.fr.example.org": (IDP_PASSWORD, "Eve"),
+}
+
+
+@pytest.fixture(scope="session")
+def idp():
+    """Le fournisseur local, servi en HTTP réel sur un port libre le temps de la session de tests."""
+    import threading
+    import time
+
+    import uvicorn
+
+    from tests.oidc_provider import provider_app
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    issuer = f"http://127.0.0.1:{port}"
+    provider = provider_app(issuer, IDP_CLIENT_ID, IDP_CLIENT_SECRET, IDP_REDIRECT, IDP_ACCOUNTS)
+    # Why: sans borne, l'arrêt attend la fermeture de la dernière connexion gardée ouverte, et la fin des tests avec lui.
+    settings = uvicorn.Config(provider, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=1)
+    server = uvicorn.Server(settings)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    yield provider, issuer
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def app_mode(mocker, idp):
+    from web import config
+    from web.routes import login
+
+    provider, issuer = idp
+    provider.state.faults = {}
+    mocker.patch.object(config, "AUTH_MODE", "app")
+    mocker.patch.object(config, "OIDC_ISSUER_URL", issuer)
+    mocker.patch.object(config, "OIDC_CLIENT_ID", IDP_CLIENT_ID)
+    mocker.patch.object(config, "OIDC_CLIENT_SECRET", IDP_CLIENT_SECRET)
+    mocker.patch.object(config, "OIDC_REDIRECT_URL", IDP_REDIRECT)
+    login.provider.cache_clear()
+    yield provider
+    login.provider.cache_clear()
 
 
 @pytest.fixture

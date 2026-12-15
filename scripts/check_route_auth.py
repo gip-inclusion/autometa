@@ -19,7 +19,9 @@ def is_route_decorator(node: ast.expr) -> bool:
 
 
 def depends_on_auth(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Couvre `x = Depends(auth)` comme `x: Annotated[str, Depends(auth)]`."""
+    """Couvre `x = Depends(auth)`, `x: Annotated[str, Depends(auth)]`, et une route ouverte à dessein par `@public`."""
+    if any(ast.unparse(decorator).rpartition(".")[2] == "public" for decorator in func.decorator_list):
+        return True
     for node in ast.walk(func.args):
         if (
             isinstance(node, ast.Call)

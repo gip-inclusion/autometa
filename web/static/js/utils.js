@@ -2,6 +2,15 @@
  * Pure utility functions — no dependencies on other chat modules.
  */
 
+// Why: a session that ends leaves its page open. The first request the server refuses reloads the page,
+// and the reloaded page goes through login and comes back here.
+const plainFetch = window.fetch;
+window.fetch = async (...args) => {
+  const response = await plainFetch(...args);
+  if (response.status === 401 && response.headers.get('HX-Refresh')) window.location.reload();
+  return response;
+};
+
 function escapeHtml(text) {
   return String(text)
     .replace(/&/g, '&amp;')

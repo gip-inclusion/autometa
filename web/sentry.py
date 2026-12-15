@@ -103,6 +103,6 @@ def init_sentry():
     )
 
 
-def set_user_context(email: str):
+def set_user_context(email: str | None):
     """Set the Sentry user on the current scope."""
     sentry_sdk.set_user({"email": email})

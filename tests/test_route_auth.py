@@ -19,6 +19,7 @@ def route_file(tmp_path, body):
 PROTECTED = "@router.get('/x')\ndef page(user_email: str = Depends(get_current_user)):\n    pass\n"
 PROTECTED_ANNOTATED = "@router.get('/x')\ndef page(u: Annotated[str, Depends(get_current_user)]):\n    pass\n"
 PROTECTED_BY_NAME = "@router.get('/x')\ndef page(u: str = Depends(get_current_user_name)):\n    pass\n"
+PUBLIC = "@router.get('/x')\n@identity.public\ndef page():\n    pass\n"
 UNPROTECTED = "@router.get('/x')\ndef page():\n    pass\n"
 UNPROTECTED_ASYNC = "@router.post('/x')\nasync def page(request: Request):\n    pass\n"
 OTHER_DEPENDENCY = "@router.get('/x')\ndef page(db = Depends(get_db)):\n    pass\n"
@@ -33,6 +34,7 @@ NOT_A_ROUTE = "@functools.cache\ndef page():\n    pass\n"
         (PROTECTED, []),
         (PROTECTED_ANNOTATED, []),
         (PROTECTED_BY_NAME, []),
+        (PUBLIC, []),
         (NOT_A_ROUTE, []),
         (UNPROTECTED, ["page"]),
         (UNPROTECTED_ASYNC, ["page"]),

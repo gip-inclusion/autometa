@@ -17,12 +17,14 @@ CHANNEL = "C0TEST"
 OWNER = "camille.martin@inclusion.gouv.fr"
 PEOPLE = {
     "U1": {"real_name": "Camille Martin", "profile": {"email": "Camille.Martin@inclusion.gouv.fr", "display_name": ""}},
-    "U2": {"real_name": "Louis", "profile": {"email": "louis@ailleurs.example", "display_name": "Louis D."}},
+    "U2": {"real_name": "Louis", "profile": {"email": "louis@inclusion.gouv.fr", "display_name": "Louis D."}},
     "U3": {"real_name": "Invitée", "is_restricted": True, "profile": {"email": "x@inclusion.gouv.fr"}},
     "U4": {"real_name": "Externe", "is_stranger": True, "profile": {}},
     "U5": {"real_name": "Noa", "profile": {"email": "noa@inclusion.gouv.fr", "display_name": "Noa"}},
     "U6": {"real_name": "Admin", "profile": {"email": "admin@inclusion.gouv.fr", "display_name": "Admin"}},
     "U7": {"real_name": "Voisine", "team_id": "T0OTHER", "profile": {"email": "voisine@inclusion.gouv.fr"}},
+    "U8": {"real_name": "Partie", "deleted": True, "profile": {"email": "partie@inclusion.gouv.fr"}},
+    "U10": {"real_name": "Partenaire", "profile": {"email": "x@partenaire.example", "display_name": "Partenaire"}},
     BOT: {"real_name": "Autometa", "is_bot": True, "profile": {}},
 }
 
@@ -60,12 +62,9 @@ def slack(mocker, replies=(), info=None):
 class Store:
     """Le magasin en mémoire : une conversation par fil, ses messages, sa file, son tour, comme le vrai."""
 
-    def __init__(self, owners=()):
-        self.convs, self.messages, self.owners, self.ids = {}, {}, set(owners), iter(range(1, 1000))
+    def __init__(self):
+        self.convs, self.messages, self.ids = {}, {}, iter(range(1, 1000))
         self.spellings, self.opening, self.turns, self.turn_ids = {}, {}, [], count(1)
-
-    def owns_conversations(self, user_id):
-        return user_id in self.owners
 
     def slack_conversation(self, channel, thread_ts):
         found = [c.id for c in self.convs.values() if (c.slack_channel, c.slack_thread_ts) == (channel, thread_ts)]

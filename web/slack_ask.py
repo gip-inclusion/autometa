@@ -46,7 +46,8 @@ VERBS = (
     *("tourbillonne", "fouille", "épluche", "recoupe", "décortique", "creuse"),
 )
 REFUSAL = (
-    "Je ne peux pas vous répondre ici pour l'instant : ouvrez Autometa une première fois ({}), puis redemandez-moi."
+    "Je ne peux pas vous répondre : depuis Slack, Autometa ne répond qu'aux membres de cet espace dont l'adresse "
+    "est en inclusion.gouv.fr."
 )
 PRIVATE = "{} : l'agent n'a accès qu'aux messages qui mentionnent explicitement Autometa{}."
 SHORTCUT = "ask_autometa"
@@ -72,10 +73,8 @@ def introduce(web: WebClient) -> None:
 
 
 def admitted(who: dict) -> bool:
-    """Vrai pour un membre dont l'adresse est d'inclusion.gouv.fr, ou qui a déjà une conversation dans Autometa."""
-    domain = who["email"].rpartition("@")[2]
-    ours = domain == "inclusion.gouv.fr" or domain.endswith(".inclusion.gouv.fr")
-    return who["member"] and bool(who["email"]) and (ours or store.owns_conversations(who["email"]))
+    """Vrai pour un membre à part entière de l'espace Slack dont l'adresse est en inclusion.gouv.fr, sous-domaines exclus."""
+    return who["member"] and who["email"].rpartition("@")[2] == "inclusion.gouv.fr"
 
 
 def readable(web: WebClient, text: str) -> str:
@@ -618,7 +617,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
         logger.info("Demandeur Slack %s inconnu de Slack : %s", asker, error.response.get("error"))
         who = None
     if not who or not admitted(who):
-        whisper(web, channel, asker, event.get("thread_ts"), REFUSAL.format(config.BASE_URL))
+        whisper(web, channel, asker, event.get("thread_ts"), REFUSAL)
         logger.info("Demande Slack refusée : %s n'est pas admis", asker)
         return None
     users.seen(who["email"], who["real_name"], asker)
