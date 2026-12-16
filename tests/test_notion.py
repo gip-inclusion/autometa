@@ -448,6 +448,21 @@ def test_queries_paginate_on_their_endpoint_and_api_version(mocker, query, endpo
     assert req.call_args.kwargs["json"] == {"page_size": 100, "filter": {"property": "Statut"}, "start_cursor": "c1"}
 
 
+@pytest.mark.parametrize(("kwargs", "expected"), [({}, "2022-06-28"), ({"version": "2026-03-11"}, "2026-03-11")])
+def test_block_children_paginates_with_the_requested_api_version(mocker, kwargs, expected):
+    from lib import notion
+
+    req = notion_answering(
+        mocker,
+        {"results": [{"id": "a"}], "has_more": True, "next_cursor": "c1"},
+        {"results": [{"id": "b"}], "has_more": False},
+    )
+
+    assert [b["id"] for b in notion.block_children("x", **kwargs)] == ["a", "b"]
+    assert [c.kwargs["headers"]["Notion-Version"] for c in req.call_args_list] == [expected] * 2
+    assert req.call_args.args[1].endswith("blocks/x/children?page_size=100&start_cursor=c1")
+
+
 def test_data_sources_lists_those_of_a_database_with_the_recent_api_version(mocker):
     from lib import notion
 
@@ -619,7 +634,7 @@ def test_dod_15_page_markdown_renders_blocks_and_opens_sub_pages_only_to_the_dep
         "s2": [{"id": "q", "type": "paragraph", "paragraph": text("Jamais lu")}],
     }
 
-    def request(method, endpoint, payload=None):
+    def request(method, endpoint, payload=None, version=None):
         if endpoint.startswith("pages/"):
             return {"properties": {"Titre": {"type": "title", "title": [{"plain_text": "OKR"}]}}}
         return {"results": children[endpoint.split("/")[1]], "has_more": False}

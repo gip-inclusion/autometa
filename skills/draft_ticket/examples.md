@@ -1,6 +1,6 @@
 # Exemples de tickets
 
-Tirés de vrais tickets, réécrits dans la forme du skill.
+Les exemples 1 à 3 sont tirés de vrais tickets, réécrits dans la forme sans modèle. L'exemple 4 est fictif.
 
 ## Exemple 1 : règle de gestion, sans maquette
 
@@ -64,6 +64,58 @@ Tirés de vrais tickets, réécrits dans la forme du skill.
 - Le bandeau peut-il être fermé ? Si oui, quand réapparaît-il ? (UX, PM)
 ```
 
+## Exemple 4 : au modèle choisi par l'auteur
+
+Modèle du Backlog (fictif), rubriques : `Contexte`, `Besoin`, `Ce qu'on livre`, `Points d'attention`, `Espace recette (suivi : ne pas remplir)`. Il pose un Label et un POM. L'auteur, PM de l'équipe destinataire, a un compte Notion : il s'inscrit en POM à la place de celui du modèle. L'entrée ne dit rien des points d'attention : la rubrique est absente du brouillon, ses cases restent décochées.
+
+Proposition dans le chat :
+
+```
+# Afficher la date de fin du pass IAE sur la fiche candidat
+
+## Contexte
+:autometa: Des conseillers appellent le support pour connaître la date de fin d'un pass IAE : la fiche candidat ne la montre pas.
+
+## Besoin
+- Utilisateurs : prescripteurs habilités
+- Voir la date de fin du pass sans ouvrir le détail des candidatures.
+
+## Ce qu'on livre
+- Sur la fiche candidat, sous le statut du pass : « Valable jusqu'au <date> ».
+- Pass expiré : « Expiré le <date> ».
+
+## À trancher
+- Afficher aussi les jours restants ? (PM)
+
+## Sources
+- Fiche candidat : templates/candidat/fiche.html (comportement actuel, lu dans le dépôt)
+
+---
+**Équipe** : Équipe A (produit et écran concernés) · **Épic** : aucun (aucun épic actif ne correspond) · **Statut** : `𝗗𝗘𝗩 Prêt à développer` (règle et textes donnés, pas d'écran à concevoir) · **Type** : Amélioration (changement d'un écran existant) · **Vous** : dans POM (PM de l'équipe destinataire)
+La page pose aussi : Label « Évolution »
+Le modèle posait un autre POM : vous le remplacez.
+Je crée le ticket ? Vous pouvez changer les propriétés ou le texte.
+```
+
+Brouillon correspondant (extrait) :
+
+```json
+{
+  "title": "Afficher la date de fin du pass IAE sur la fiche candidat",
+  "template": "<lien de la page choisie>",
+  "sections": {
+    "Contexte": "Des conseillers appellent le support pour connaître la date de fin d'un pass IAE : la fiche candidat ne la montre pas.",
+    "Besoin": "- Utilisateurs : prescripteurs habilités\n- Voir la date de fin du pass sans ouvrir le détail des candidatures.",
+    "Ce qu'on livre": "- Sur la fiche candidat, sous le statut du pass : « Valable jusqu'au <date> ».\n- Pass expiré : « Expiré le <date> »."
+  },
+  "tail": "## À trancher\n- Afficher aussi les jours restants ? (PM)\n\n## Sources\n- Fiche candidat : templates/candidat/fiche.html (comportement actuel, lu dans le dépôt)",
+  "teams": ["Équipe A"],
+  "status": "𝗗𝗘𝗩 Prêt à développer",
+  "types": ["Amélioration"],
+  "author_field": "POM"
+}
+```
+
 ## Contre-exemples
 
 - Un ticket de 1 000 mots qui recopie l'analyse, les chiffres et l'historique des décisions. Le ticket dit ce qu'il faut faire ; le reste va dans un lien.
@@ -71,3 +123,4 @@ Tirés de vrais tickets, réécrits dans la forme du skill.
 - Un ticket qui garde le ton de l'entrée (« bon du coup », « comme dit untel », « je pense que peut-être »).
 - Un ticket où « À trancher » liste des questions évidentes ou rhétoriques pour avoir l'air complet.
 - Un titre qui décrit le problème (« Les employeurs sont perdus ») au lieu du changement.
+- Un ticket au modèle qui remplit chaque rubrique pour avoir l'air complet, ou glisse une question ouverte dans la rubrique de solution.
