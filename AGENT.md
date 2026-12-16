@@ -208,7 +208,7 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 
 - Utiliser `xychart-beta`, `sankey-beta`, `flowchart`, `treemap-beta`, `quadrantChart`
 - Pas de pie charts — utiliser des barres
-- Partir de la question : évolution → courbe ; comparaison ou répartition → barres triées par valeur, sauf ordre naturel (mois, étapes) ; moins d'une vingtaine de valeurs à lire une à une → tableau
+- Partir de la question : évolution → courbe ; comparaison ou répartition → barres triées par valeur, sauf ordre naturel (mois, étapes) ; quelques valeurs à lire une à une → tableau
 - Barres à partir de zéro : borner l'axe (`y-axis "Visites" 0 --> 500`), sinon Mermaid le cale sur les données. Deux mesures d'unités différentes → deux graphiques, ou base 100
 - Quoter tous les labels : `"Label text"` — sauf dans `sankey-beta`
 - `sankey-beta` : ASCII strict, tout caractère non-ASCII casse le parsing — accents libres partout ailleurs ; champs sans guillemets (`Source,Cible,120`), sans virgule dans un nom ni espace autour des virgules ; aucun lien d'un nœud vers lui-même, aucune boucle (A vers B puis B vers A)

@@ -45,6 +45,7 @@ Sortie sur stdout (JSON) :
 - un graphique visible sans aucun tracé, ou moins de graphiques que `--expect-charts` ;
 - un graphique Chart.js dont une série n'a aucune valeur, ou dont un libellé (axe, légende) vaut
   `undefined`, `NaN` ou `null` — un jeu de données sans `label` s'affiche « undefined » en légende ;
+- un graphique Chart.js dont les barres ne partent pas de zéro, ou qui superpose deux échelles différentes ;
 - `NaN`, `undefined`, `null` ou `[object Object]` affichés dans la page ;
 - un débordement horizontal sur un écran de 1280 px, ou une page sans texte ;
 - le bloc `#error` affiché, ou `#loading` encore visible ;
@@ -60,6 +61,16 @@ c'est le cas des polices Marianne du gabarit, refusées hors de inclusion.gouv.f
 des TDB en données live, impossibles hors de l'application — avertissement « données en direct non
 vérifiées ».
 
+## Ce qui donne un avertissement de lecture
+
+- des données qui occupent moins du quart de l'axe ;
+- plus de 8 couleurs dans un graphique ;
+- un taux sans effectif déclaré, ou calculé sur moins de 10 personnes. Déclarer l'effectif par `counts` sur
+  la série Chart.js ou `data-count` sur l'élément HTML — voir `docs/interactive-dashboards.md`,
+  « Ce que `verify_dashboard` mesure ».
+
+Échelles et couleurs ne sont jugées que sur Chart.js ; un taux affiché dans un tableau n'est pas contrôlé.
+
 ## Conduite à tenir
 
 - **Réussi** (code `0`) : donner le lien à l'utilisateur.
@@ -74,3 +85,6 @@ vérifiées ».
   données live, et les erreurs qui en découlent (graphique vide, bloc d'erreur, erreur JavaScript
   sur la réponse) sont attendues. Corriger le reste, ne pas consommer de tentative sur celles-là, et
   donner le lien en précisant que la vérification n'a pas pu voir les données en direct.
+- **Avertissement de lecture** : corriger si le lecteur peut être trompé. Sinon laisser tel quel et dire
+  pourquoi à l'utilisateur en une phrase (échelle commune à plusieurs graphiques, pourcentage qui ne porte
+  pas sur des personnes…). Ne jamais inventer un effectif pour faire taire l'avertissement.

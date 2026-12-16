@@ -95,13 +95,15 @@ cp -r docs/dashboard-template data/interactive/mon-dashboard
 ```
 
 Le template fournit :
-- `index.html` — le plan de page : titre, filtres, chiffres clés, un graphique principal et un secondaire, tableau de détail, date de fraîcheur
+- `index.html` — un plan de page possible : titre, filtres, chiffres clés, un graphique principal et un secondaire, tableau de détail, date de fraîcheur
 - `style.css` — police Marianne, palette, styles des composants, du mobile et de l'impression
-- `components.js` — les composants, à utiliser sans les réécrire (voir « Composants du gabarit »)
+- `components.js` — des composants prêts à reprendre ou à adapter (voir « Composants du gabarit »)
 - `app.js` — un exemple complet, des visites par mois et par appareil, à adapter
 - `cron.py` — la requête de cet exemple, à remplacer par des appels de `lib.dashboard_api`
 
 Ensuite : écrire la logique dans `app.js`, remplir (si besoin) `cron.py`.
+
+Le gabarit est un point de départ, pas une forme imposée : garder ce qui sert la question posée, retirer ou remplacer le reste. Ce qui est exigé, c'est le résultat (voir « Choisir et lire un graphique »).
 
 Si le dashboard n'utilise pas de données pré-calculées (requêtes live via `/api/query` uniquement, ou dashboard qui n'a pas besoin d'être rafraîchi), supprimer `cron.py` et mettre à jour `has_cron` et `has_api_access` via `update_dashboard`.
 
@@ -612,11 +614,11 @@ searchInput.addEventListener('input', debounce(async (e) => {
 | Regrouper les petites catégories sous « Autres » | `topAndOthers` |
 | Tableau triable et paginé | `createTable` |
 
-**Plan de page** — Filtres, 2 à 4 chiffres clés, 1 à 3 graphiques dont un principal plus grand, tableau de détail en bas. Retirer ce qui ne sert pas la question posée.
+**Chiffres clés** — Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Pour un taux, passer son effectif (`count`). Sans référence, ou si elle vaut zéro, la carte le dit au lieu d'afficher une évolution.
 
-**Chiffres clés** — Toujours une référence, sur une période de même durée. Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Sans référence, ou si elle vaut zéro, la carte le dit au lieu d'afficher une évolution.
+**« Autres »** — N'a de sens que pour des valeurs qui s'additionnent, jamais pour des taux.
 
-**Volumes** — Agréger dans `cron.py` au-delà de 10 000 lignes. Au plus 500 points par courbe, 1 000 par nuage, 15 à 20 barres puis « Autres », 100 à 200 lignes de tableau visibles à la fois. « Autres » n'a de sens que pour des valeurs qui s'additionnent, jamais pour des taux.
+**Volumes** — La page ne charge que ce qu'elle affiche : agréger le reste dans `cron.py`.
 
 **Multi-sources** — `components.js` est chargé par ce gabarit aussi ; y ajouter la balise Chart.js ci-dessous et le plan de page si besoin.
 
@@ -631,49 +633,44 @@ Police Marianne, palette DSFR et styles de base sont fournis par `style.css` du 
 
 ## Choisir et lire un graphique
 
-### Fiabilité des chiffres
+Ces règles disent le résultat à atteindre, pas la manière. Un cas particulier peut justifier une autre forme, tant que le lecteur n'est pas trompé.
 
-1. **Période en cours** — L'exclure, ou la distinguer (pointillé, mention « en cours ») : un mois entamé se lit sinon comme une chute.
-2. **Zéro et donnée manquante** — Une panne de collecte n'est pas un zéro. Passer `null` et laisser la courbe s'interrompre. Le cron du gabarit écrit aussi `metadata.last_month`, le dernier mois attendu, tiré du calendrier : sans lui, une panne des derniers mois ne se voit pas.
-3. **Petits effectifs** — Afficher l'effectif à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
-4. **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total.
-5. **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
-6. **Entonnoirs** — Préciser le dénominateur de chaque taux et suivre la même population d'une étape à l'autre.
-7. **Contrôle** — Avant de livrer, comparer quelques valeurs affichées à la source.
+### Ce que le lecteur doit pouvoir croire
 
-### Choix de la forme
+Aucun outil ne vérifie ces points : ils demandent de connaître les données.
 
-8. **Cadrer d'abord** — Objectif, public, chiffres clés, filtres utiles. Ne demander à l'utilisateur que ce que sa demande ne dit pas.
-9. **Partir de la question posée**, pas du type de graphique :
+- **Période en cours** — Un mois entamé ne doit pas se lire comme une chute : l'exclure ou le distinguer.
+- **Donnée manquante** — Une panne de collecte n'est pas un zéro : passer `null`, la courbe s'interrompt. Le cron du gabarit écrit `metadata.last_month`, le dernier mois attendu, tiré du calendrier : sans lui, une panne des derniers mois ne se voit pas.
+- **Petits effectifs** — L'effectif se lit à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
+- **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total.
+- **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes, même échelle entre graphiques à comparer. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
+- **Entonnoirs** — Préciser le dénominateur de chaque taux et suivre la même population d'une étape à l'autre.
+- **Contrôle** — Avant de livrer, comparer quelques valeurs affichées à la source.
 
-| Ce qu'on veut montrer | Forme |
+### Ce que le lecteur doit comprendre
+
+- **La réponse à sa question** — Partir de la question posée, pas du type de graphique. Un chiffre seul ou quelques valeurs à lire une à une n'ont pas besoin d'un graphique. Ne demander à l'utilisateur que ce que sa demande ne dit pas.
+- **L'ordre** — Par valeur, sauf ordre naturel (mois, tranches d'âge, étapes).
+- **Qui est qui** — Une couleur suit son entité : un filtre ne recolore pas les séries restantes. Ne jamais distinguer par la couleur seule.
+- **La valeur exacte et son unité** — Accessibles sans l'infobulle : tableau de données ou texte alternatif.
+- **Le contexte** — Une période, une référence ou un total ; les événements qui expliquent une variation ; un seuil nommé avec sa valeur.
+- **Ce que commande un filtre** — Tout ce qui se trouve sous lui, et rien d'autre.
+
+Toute donnée externe est échappée avant affichage (`textContent`, pas `innerHTML`).
+
+### Ce que `verify_dashboard` mesure
+
+| Constat | Verdict |
 |---|---|
-| Un chiffre seul | Carte de chiffre |
-| Un ratio face à un plafond | Jauge linéaire |
-| Des valeurs à lire une à une (moins d'une vingtaine) | Tableau |
-| Une évolution | Courbe |
-| Une comparaison entre catégories | Barres ; horizontales au-delà de 8 catégories ou si les noms sont longs |
-| La répartition d'un total | Barres triées ; empilées seulement avec peu de catégories |
-| Un lien entre deux mesures | Nuage de points |
-| La même mesure pour plusieurs groupes | Petits multiples à la même échelle, plutôt que des courbes superposées |
+| Barres qui ne partent pas de zéro | Échec |
+| Double axe : deux échelles différentes superposées. Faire deux graphiques, ou mettre les séries en base 100 | Échec |
+| Données qui occupent moins du quart de l'axe | Avertissement |
+| Plus de 8 couleurs dans un graphique | Avertissement |
+| Taux sans effectif déclaré, ou calculé sur moins de 10 personnes | Avertissement |
 
-### Échelles et ordre
+L'effectif d'un taux ne se devine pas à l'écran, il se déclare : `counts` sur la série Chart.js (un effectif par point), `data-count` sur l'élément HTML qui affiche le taux. `updateChart` et `renderKpis` le font à partir de `counts` et `count`.
 
-10. **Axes** — Les barres partent de zéro. Jamais de double axe : faire deux graphiques, ou mettre les séries en base 100. Même échelle entre graphiques à comparer. Courbes environ deux fois plus larges que hautes.
-11. **Tri** — Par valeur, sauf ordre naturel (mois, tranches d'âge, étapes).
-
-### Couleurs
-
-12. **Rôle** — Une série, une couleur. Une couleur suit son entité, jamais son rang : un filtre ne recolore pas les séries restantes. Si une seule série compte, la mettre en avant et griser les autres. Réserver le dégradé d'une teinte aux catégories ordonnées et aux grandeurs (carte, heatmap).
-13. **Nombre** — 8 couleurs au plus ; 3 pour les nuages de points, cartes et petits multiples. Ne jamais distinguer par la couleur seule : ajouter un libellé, une forme ou un style de trait.
-
-### Lecture
-
-14. **Étiquettes** — Nommer les séries sur le graphique quand elles sont peu nombreuses. N'écrire que les valeurs utiles : dernier point, extrême, série qui compte. L'infobulle donne la valeur exacte et l'unité, sans en être le seul accès : prévoir un tableau de données ou un texte alternatif à côté.
-15. **Contexte** — Toujours une période, une référence ou un total. Annoter les événements qui expliquent une variation. Un seuil ou un objectif est une ligne pointillée, nommée avec sa valeur.
-16. **Sobriété** — Ni cadre, ni fond, ni ombre, ni 3D. Garder des axes lisibles et une grille légère, en trait plein fin.
-
-Deux points valent pour toute la page : les filtres tiennent sur une ligne au-dessus de tout ce qu'ils commandent, période en premier, et l'ancien rendu reste affiché pendant un rechargement ; toute donnée externe est échappée avant affichage (`textContent`, pas `innerHTML`).
+Ces mesures portent sur les graphiques Chart.js et, pour les taux, sur le texte hors tableaux. Avec D3 ou Plot, appliquer les mêmes exigences à la main.
 
 ## Graphiques
 
