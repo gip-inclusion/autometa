@@ -215,7 +215,7 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 - `xychart-beta` : nom de série avant ses données (`bar "Nom" [1, 2]`) ; pas de catégorie vide `""` dans `x-axis`, mettre `" "`
 - `quadrantChart` : coordonnées de 0 à 1 écrites `1` ou `0.95`, jamais `1.0` ; axes `x-axis "Bas" --> "Haut"`
 - `<br/>` autorisé dans les labels de `flowchart` seulement, ailleurs il s'affiche tel quel ; pas de slashes, pas d'ASCII art, pas d'autre HTML inline
-- Couleurs DSFR : `#006ADC` (bleu), `#000638` (marine), `#ADB6FF` (pervenche), `#E57200` (orange), `#FFA347` (orange clair)
+- Couleurs des séries, dans cet ordre : `#006ADC` (bleu), `#E57200` (orange), `#26652B` (vert), `#DB55A9` (rose), `#81720E` (ocre)
 
 ## Rapports
 

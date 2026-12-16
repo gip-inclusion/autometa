@@ -96,7 +96,8 @@ def test_dod_1_the_skill_passes_a_healthy_dashboard_without_autometa_running(tmp
 def test_dod_1_a_dashboard_built_on_the_official_template_passes(tmp_path):
     directory = tmp_path / "interactive" / "gabarit"
     shutil.copytree(REPO / "docs" / "dashboard-template", directory)
-    (directory / "data.json").write_text(json.dumps({"metadata": {"generated_at": "2026-10-16"}, "candidatures": 1204}))
+    rows = [{"month": "2026-09", "device": "Ordinateur", "visits": 1204}]
+    (directory / "data.json").write_text(json.dumps({"metadata": {"generated_at": "2026-10-16"}, "rows": rows}))
 
     assert run_skill(directory)["passed"] is True
 
