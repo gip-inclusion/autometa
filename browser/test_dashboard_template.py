@@ -67,6 +67,26 @@ def test_the_template_passes_the_visual_check(open_template):
     assert errors(open_template(make_rows())) == []
 
 
+def test_a_rate_shows_its_count_and_declares_it_to_the_visual_check(page: Page, open_template):
+    open_template(make_rows())
+
+    page.evaluate("""() => {
+        renderKpis(document.getElementById('kpis'), [
+            {label: 'Taux', value: 0.4, previous: 0.5, comparison: 'vs 2024', format: formatPercent, count: 42},
+        ]);
+        updateChart(Chart.getChart('evolution'), ['2025'], [{label: 'Taux', data: [0.4], counts: [42]}]);
+    }""")
+
+    expect(page.locator(".kpi")).to_contain_text("Effectif : 42")
+    expect(page.locator(".kpi-value")).to_have_attribute("data-count", "42")
+    tooltip = """() => {
+        const chart = Chart.getChart('evolution');
+        const item = {dataset: chart.data.datasets[0], dataIndex: 0, raw: 0.4};
+        return chart.options.plugins.tooltip.callbacks.label(item);
+    }"""
+    assert page.evaluate(tooltip).endswith("(effectif : 42)")
+
+
 def test_a_filter_updates_figures_charts_and_table_together(page: Page, open_template):
     open_template(make_rows())
     before = page.locator(".kpi-value").first.inner_text()

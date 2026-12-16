@@ -207,6 +207,90 @@ def test_dod_4_a_chart_is_judged_by_what_its_library_drew(offline_libraries: Pag
     assert errors_seen(offline_libraries, directory) == errors
 
 
+def bars(data: str, options: str = "{}", extra: str = "") -> str:
+    return chartjs(
+        f"{{type: 'bar', options: {options}, data: {{labels: ['jan', 'fév'], datasets: [{{label: 'A', data: {data}}}{extra}]}}}}"
+    )
+
+
+PERCENT_AXIS = "{scales: {y: {min: 0, max: 1, ticks: {callback: v => v * 100 + ' %'}}}}"
+SECOND_AXIS = ", {type: 'line', label: 'B', data: [0.2, 0.8], yAxisID: 'y1'}"
+
+
+@pytest.mark.parametrize(
+    ("app_js", "expected"),
+    [
+        (bars("[120, 150]", "{scales: {y: {min: 100}}}"), ["barres qui ne partent pas de zéro (axe de 100 à 150)"]),
+        (
+            bars("[120, 150]", "{indexAxis: 'y', scales: {x: {min: 100}}}"),
+            ["barres qui ne partent pas de zéro (axe de 100 à 150)"],
+        ),
+        (bars("[[110, 120], [130, 150]]", "{scales: {y: {min: 100}}}"), []),
+        (bars("[95, 110], base: 100", "{scales: {y: {min: 90}}}"), []),
+        (chartjs("{type: 'line', data: {labels: ['a', 'b'], datasets: [{label: 'A', data: [120, 150]}]}}"), []),
+        (bars("[120, 150]", extra=SECOND_AXIS), ["double axe, deux échelles différentes superposées"]),
+        (bars("[120, 150]", extra=SECOND_AXIS.replace("{type", "{hidden: true, type")), []),
+        (bars("[120, 150]", "{scales: {y: {stack: 'p'}, y1: {stack: 'p'}}}", SECOND_AXIS), []),
+        (
+            bars("[120, 150], backgroundColor: ['#1', '#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9']"),
+            ["9 couleurs, 8 au plus restent distinctes"],
+        ),
+        (bars("[12, 15]", "{scales: {y: {max: 100}}}"), ["les données n'occupent que 15% de l'axe y"]),
+        (
+            bars(
+                "[20, 20]",
+                "{scales: {x: {stacked: true}, y: {stacked: true, max: 100}}}",
+                ", {label: 'B', data: [20, 20]}",
+            ),
+            [],
+        ),
+        (bars("[0.4, 0.6]", PERCENT_AXIS), ["taux sans effectif déclaré (`counts` sur la série)"]),
+        (bars("[0.4, 0.6], counts: [50, 8]", PERCENT_AXIS), ["taux calculé sur un effectif de 8, sous 10"]),
+        (bars("[0.4, null], counts: [50, null]", PERCENT_AXIS), []),
+        (chartjs("{type: 'pie', data: {labels: ['a', 'b'], datasets: [{data: [3, 5]}]}}"), []),
+    ],
+    ids=[
+        "truncated-bars",
+        "truncated-horizontal-bars",
+        "floating-bars",
+        "bars-around-base-100",
+        "line",
+        "double-axis",
+        "hidden-second-axis",
+        "stacked-panels",
+        "nine-colours",
+        "squashed-data",
+        "stacked-bars-add-up",
+        "undeclared-count",
+        "small-count",
+        "missing-rate-needs-no-count",
+        "pie",
+    ],
+)
+def test_a_misleading_scale_is_read_from_the_real_chart(offline_libraries: Page, tmp_path, app_js, expected):
+    directory = make_dashboard(tmp_path, app_js=app_js, index=CHART_INDEX)
+
+    with serve(directory) as url:
+        issues = judge(observe(offline_libraries, url))
+
+    assert [i["message"] for i in issues] == [f"graphique canvas #evolution : {message}" for message in expected]
+
+
+def test_a_displayed_rate_is_read_with_its_count_outside_tables(page: Page, tmp_path):
+    rates = """document.body.insertAdjacentHTML('beforeend', `<p>42,5 %</p><p data-count="7">30 %</p>
+<p data-count="80">12 %</p><p>en hausse de 12 %</p><p hidden>99 %</p><table><tr><td>50 %</td></tr></table>`);"""
+    directory = make_dashboard(tmp_path, app_js=APP_JS + rates)
+
+    with serve(directory) as url:
+        observation = observe(page, url)
+
+    assert observation["rates"] == [
+        {"text": "42,5 %", "count": None},
+        {"text": "30 %", "count": 7},
+        {"text": "12 %", "count": 80},
+    ]
+
+
 PLOT_LEGEND = """document.body.insertAdjacentHTML('beforeend', `<svg class="plot-d6a7b5-ramp" width="240" height="50">
   <image width="240" height="10" href="data:image/png;base64,iVBORw0KGgo="></image>
 </svg>`);"""

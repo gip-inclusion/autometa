@@ -1,5 +1,5 @@
-// Composants du gabarit : filtres, chiffres clés, graphiques, tableau triable. À utiliser depuis `app.js`,
-// sans les réécrire. Tout texte passe par `textContent` : une donnée externe n'est jamais lue comme du HTML.
+// Composants du gabarit : filtres, chiffres clés, graphiques, tableau triable. Un point de départ :
+// les reprendre, les adapter ou s'en passer selon la question posée. Tout texte passe par `textContent` : une donnée externe n'est jamais lue comme du HTML.
 
 const numberFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
 const percentFormat = new Intl.NumberFormat('fr-FR', { style: 'percent', maximumFractionDigits: 1 });
@@ -89,12 +89,13 @@ function mountFilters(container, filters, onChange) {
 }
 
 /**
- * Chiffres clés : [{ label, value, previous, comparison, better, format }]. `comparison` nomme la référence
+ * Chiffres clés : [{ label, value, previous, comparison, better, format, count }]. `comparison` nomme la référence
  * (« vs les 6 mois précédents ») ; `better` dit quel sens est bon : 'up', 'down', ou rien si aucun ne l'est.
+ * `count` est l'effectif sur lequel un taux est calculé : il s'affiche, et `verify_dashboard` le contrôle.
  */
 function renderKpis(container, kpis) {
     container.replaceChildren(
-        ...kpis.map(({ label, value, previous, comparison, better, format = formatNumber }) => {
+        ...kpis.map(({ label, value, previous, comparison, better, format = formatNumber, count }) => {
             const trend = element('p', { className: 'kpi-trend' });
             if (isMissing(value) || isMissing(previous) || previous === 0) {
                 trend.textContent = `Pas de comparaison possible (${comparison})`;
@@ -105,11 +106,14 @@ function renderKpis(container, kpis) {
                 const arrow = change === 0 ? '=' : change > 0 ? '▲ +' : '▼ ';
                 trend.textContent = `${arrow}${change === 0 ? '' : formatPercent(change)} ${comparison}`;
             }
+            const figure = element('p', { className: 'kpi-value', textContent: format(value) });
+            if (!isMissing(count)) figure.dataset.count = count;
             return element(
                 'article',
                 { className: 'kpi' },
                 element('h2', { textContent: label }),
-                element('p', { className: 'kpi-value', textContent: format(value) }),
+                figure,
+                ...(isMissing(count) ? [] : [element('p', { className: 'kpi-trend', textContent: `Effectif : ${formatNumber(count)}` })]),
                 trend,
             );
         }),
@@ -156,7 +160,11 @@ function createChart(canvas, { type, unit = '', horizontal = false, legend = fal
                 legend: { display: legend, position: 'bottom', labels: { usePointStyle: true, generateLabels } },
                 tooltip: {
                     callbacks: {
-                        label: ({ dataset, raw }) => `${dataset.label} : ${format(raw)} ${unit}`.trim(),
+                        label({ dataset, dataIndex, raw }) {
+                            const count = dataset.counts?.[dataIndex];
+                            const base = isMissing(count) ? '' : ` (effectif : ${formatNumber(count)})`;
+                            return `${dataset.label} : ${format(raw)} ${unit}`.trim() + base;
+                        },
                     },
                 },
             },
@@ -164,7 +172,7 @@ function createChart(canvas, { type, unit = '', horizontal = false, legend = fal
     });
 }
 
-/** Remplace les données sans vider le graphique. `series` : [{ label, data, color, shape }]. */
+/** Remplace les données sans vider le graphique. `series` : [{ label, data, color, shape, counts }], `counts` pour l'effectif de chaque taux. */
 function updateChart(chart, labels, series) {
     const isLine = chart.config.type === 'line';
     if (chart.options.indexAxis === 'y') {
@@ -174,9 +182,10 @@ function updateChart(chart, labels, series) {
         chart.resize();
     }
     chart.data.labels = labels;
-    chart.data.datasets = series.map(({ label, data, color, shape }) => ({
+    chart.data.datasets = series.map(({ label, data, color, shape, counts }) => ({
         label,
         data,
+        counts,
         backgroundColor: color,
         borderColor: color,
         borderWidth: isLine ? 2 : 0,
