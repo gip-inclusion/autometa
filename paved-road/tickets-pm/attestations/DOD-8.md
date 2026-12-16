@@ -13,7 +13,7 @@ tests/conftest.py:40
     from starlette.testclient import TestClient
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-2 passed, 273 deselected, 1 warning in 0.58s
+2 passed, 273 deselected, 1 warning in 1.78s
 ```
 
 **Contenu prouvé**
@@ -23,7 +23,7 @@ tests/conftest.py:40
 | `web` | `076291216b63bcee361aa8e0eb643accac77ccf2` |
 | `lib` | `98cc01a6fe781733bd0fcf5bc6abc5bcc117764e` |
 | `scripts` | `fa0a649db093cf24993951470103f100e52a8684` |
-| `skills` | `eb01d9579a6d4f2e68993320adcbb80160696ac4` |
+| `skills` | `8f72199e02b155c6dedc2101efabccd011e7a819` |
 | `alembic` | `2978b92df570ee2ed2bec5b46f170fb9a4d0c51c` |
 | `tests` | `854b21fd13f275ae010504e9fba9ece07959afbb` |
 | `browser` | `6d34119eb8d14bc8c099d5ea2f0e90bdd7e619dc` |
