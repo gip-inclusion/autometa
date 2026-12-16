@@ -39,6 +39,8 @@ def main() -> None:
     data = {
         "metadata": {
             "generated_at": today.isoformat(),
+            # Déduit du calendrier, pas des données : c'est ce qui rend visible une panne des derniers mois.
+            "last_month": f"{today.replace(day=1) - datetime.timedelta(days=1):%Y-%m}",
             "source": "Matomo API - DevicesDetection.getType",
         },
         # Au-delà de 10 000 lignes, agréger ici plutôt que dans la page.

@@ -97,7 +97,8 @@ def test_dod_1_a_dashboard_built_on_the_official_template_passes(tmp_path):
     directory = tmp_path / "interactive" / "gabarit"
     shutil.copytree(REPO / "docs" / "dashboard-template", directory)
     rows = [{"month": "2026-09", "device": "Ordinateur", "visits": 1204}]
-    (directory / "data.json").write_text(json.dumps({"metadata": {"generated_at": "2026-10-16"}, "rows": rows}))
+    metadata = {"generated_at": "2026-10-16", "last_month": "2026-09"}
+    (directory / "data.json").write_text(json.dumps({"metadata": metadata, "rows": rows}))
 
     assert run_skill(directory)["passed"] is True
 

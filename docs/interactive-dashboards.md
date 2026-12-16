@@ -607,7 +607,7 @@ searchInput.addEventListener('input', debounce(async (e) => {
 |---|---|
 | Filtres sur une ligne, qui commandent toute la page | `mountFilters` |
 | Cartes de chiffres clés comparés à une référence | `renderKpis` |
-| Graphique Chart.js, mis à jour sans être recréé | `createChart`, `updateChart` |
+| Graphique Chart.js, mis à jour sans être recréé (`format: formatPercent` pour un taux) | `createChart`, `updateChart` |
 | Couleur et forme de point fixes par entité | `seriesStyles` |
 | Regrouper les petites catégories sous « Autres » | `topAndOthers` |
 | Tableau triable et paginé | `createTable` |
@@ -634,7 +634,7 @@ Police Marianne, palette DSFR et styles de base sont fournis par `style.css` du 
 ### Fiabilité des chiffres
 
 1. **Période en cours** — L'exclure, ou la distinguer (pointillé, mention « en cours ») : un mois entamé se lit sinon comme une chute.
-2. **Zéro et donnée manquante** — Une panne de collecte n'est pas un zéro. Passer `null` et laisser la courbe s'interrompre.
+2. **Zéro et donnée manquante** — Une panne de collecte n'est pas un zéro. Passer `null` et laisser la courbe s'interrompre. Le cron du gabarit écrit aussi `metadata.last_month`, le dernier mois attendu, tiré du calendrier : sans lui, une panne des derniers mois ne se voit pas.
 3. **Petits effectifs** — Afficher l'effectif à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
 4. **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total.
 5. **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
