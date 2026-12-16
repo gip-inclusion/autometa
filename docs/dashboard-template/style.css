@@ -156,11 +156,14 @@ th {
 .filters label {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     font-size: 0.875rem;
     color: var(--text-muted);
 }
 
 .filters select {
+    max-width: 100%;
     font: inherit;
     font-size: 1rem;
     color: var(--text);
@@ -226,6 +229,11 @@ th {
 /* Sans min-width, un canvas empêche sa colonne de rétrécir avec la fenêtre. */
 .charts > section {
     min-width: 0;
+}
+
+/* Hauteur posée par updateChart selon le nombre de barres. */
+.chart-box {
+    position: relative;
 }
 
 .charts h2 {

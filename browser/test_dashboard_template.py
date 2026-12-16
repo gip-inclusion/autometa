@@ -13,6 +13,7 @@ pytestmark = pytest.mark.browser
 
 REPO = Path(__file__).resolve().parent.parent
 MONTHS = [f"{year}-{month:02d}" for year in (2024, 2025) for month in range(1, 13)]
+LONG_NAME = "Association intermédiaire pour l'insertion professionnelle et sociale des habitants du bassin"
 INJECTION = '<img src=x onerror="window.injected = true">'
 
 
@@ -41,7 +42,7 @@ def open_template(page: Page, tmp_path):
     with serve(directory) as url:
 
         def open_with(rows: list[dict]) -> dict:
-            data = {"metadata": {"generated_at": "2026-01-02"}, "rows": rows}
+            data = {"metadata": {"generated_at": "2026-01-02", "last_month": MONTHS[-1]}, "rows": rows}
             (directory / "data.json").write_text(json.dumps(data))
             return observe(page, url)
 
@@ -141,6 +142,8 @@ def test_external_text_is_never_read_as_html(page: Page, open_template):
         ({"value": 90, "previous": 100, "better": "down"}, "▼ -10", "good"),
         ({"value": 110, "previous": 100}, "▲ +10", ""),
         ({"value": 100, "previous": 100, "better": "up"}, "= vs avant", ""),
+        ({"value": -50, "previous": -100, "better": "up"}, "▲ +50", "good"),
+        ({"value": -150, "previous": -100, "better": "up"}, "▼ -50", "bad"),
         ({"value": 110, "previous": 0, "better": "up"}, "Pas de comparaison possible", ""),
         ({"value": 110, "previous": None, "better": "up"}, "Pas de comparaison possible", ""),
     ],
@@ -187,4 +190,161 @@ def test_no_row_says_so_instead_of_drawing_empty_charts(page: Page, open_templat
     open_template([])
 
     expect(page.locator("#empty")).to_be_visible()
+    expect(page.locator("#results")).to_be_hidden()
     expect(page.locator("#error")).to_be_hidden()
+
+
+def add_chart(page: Page, options: dict, labels: list[str], series: list[dict], width: int = 380) -> None:
+    page.evaluate(
+        """([{format, ...options}, labels, series, width]) => {
+            const canvas = element('canvas', {id: 'extra'});
+            const parent = element('div', {}, canvas);
+            parent.style.width = `${width}px`;
+            document.body.append(parent);
+            const formats = {formatNumber, formatPercent};
+            updateChart(createChart(canvas, {...options, format: formats[format]}), labels, series);
+        }""",
+        [options, labels, series, width],
+    )
+
+
+def test_an_outage_in_the_last_months_stays_visible(page: Page, open_template):
+    open_template(make_rows(months=MONTHS[:-2]))
+
+    assert datasets(page, "evolution")[0]["data"][-2:] == [None, None]
+    expect(page.locator(".kpi h2").nth(1)).to_have_text("Visites en déc. 2025")
+    expect(page.locator(".kpi-value").nth(1)).to_have_text("–")
+
+
+def test_a_null_value_is_not_a_zero(page: Page, open_template):
+    rows = make_rows()
+    rows[-3]["visits"] = None
+    open_template(rows)
+
+    series = {d["label"]: d["data"][-1] for d in datasets(page, "evolution")}
+    assert series == {"Ordinateur": None, "Smartphone": 223, "Tablette": 123}
+    expect(page.locator(".kpi-value").nth(1)).to_have_text("–")
+    expect(page.locator(".kpi-trend").first).to_contain_text("Pas de comparaison possible")
+
+
+def test_a_category_absent_from_a_measured_month_is_a_zero(page: Page, open_template):
+    open_template(make_rows()[:-1])
+
+    assert {d["label"]: d["data"][-1] for d in datasets(page, "evolution")}["Tablette"] == 0
+
+
+def test_an_existing_autres_category_is_counted_once(page: Page, open_template):
+    rows = make_rows(devices=("Autres", *(f"Appareil {i}" for i in range(9))))
+    open_template(rows)
+
+    assert [d["label"] for d in datasets(page, "evolution")].count("Autres") == 1
+    assert page.locator("#filter-device option", has_text="Autres").count() == 1
+    assert sum(datasets(page, "breakdown")[0]["data"]) == sum(r["visits"] for r in rows if r["month"] >= "2025")
+
+
+def test_the_table_keeps_the_real_names_behind_autres(page: Page, open_template):
+    open_template(make_rows(devices=[f"Appareil {i}" for i in range(10)]))
+    page.locator("#filter-device").select_option("Autres")
+    page.get_by_label("Période").select_option("3")
+
+    assert sorted(first_cells(page, 2)) == sorted(["Appareil 7", "Appareil 8", "Appareil 9"] * 3)
+
+
+@pytest.mark.parametrize(("category", "label"), [(67, "67"), (0, "0"), (None, "Non renseigné")])
+def test_a_category_that_is_not_text_can_be_filtered(page: Page, open_template, category, label):
+    open_template(make_rows(devices=(category, 68)))
+    page.locator("#filter-device").select_option(label)
+
+    assert [d["label"] for d in datasets(page, "evolution")] == [label]
+    assert set(first_cells(page, 2)) == {label}
+
+
+def test_a_rate_chart_writes_percentages(page: Page, open_template):
+    open_template(make_rows())
+    series = [{"label": "Taux", "data": [0.02, 0.05, 0.12], "color": "navy"}]
+    add_chart(page, {"type": "line", "format": "formatPercent"}, ["a", "b", "c"], series)
+
+    ticks, tooltip = page.evaluate("""() => {
+        const chart = Chart.getChart('extra');
+        const {label} = chart.options.plugins.tooltip.callbacks;
+        return [chart.scales.y.ticks.map(t => t.label), label({dataset: chart.data.datasets[0], raw: 0.12})];
+    }""")
+    assert len(set(ticks)) == len(ticks)
+    assert tooltip.replace("\u202f", " ").replace("\xa0", " ") == "Taux : 12 %"
+
+
+def test_every_bar_series_has_a_filled_legend_marker(page: Page, open_template):
+    open_template(make_rows())
+    names = [f"s{i}" for i in range(8)]
+    styles = page.evaluate("names => [...seriesStyles(names).values()]", names)
+    series = [{"label": name, "data": [1], **style} for name, style in zip(names, styles, strict=True)]
+    add_chart(page, {"type": "bar", "legend": True}, ["a"], series)
+
+    assert page.evaluate("Chart.getChart('extra').legend.legendItems.map(i => i.pointStyle)") == ["rect"] * 8
+
+
+def test_horizontal_bars_keep_every_name_in_full(page: Page, open_template):
+    open_template(make_rows())
+    names = [f"{LONG_NAME} {i}" for i in range(15)]
+    add_chart(page, {"type": "bar", "horizontal": True}, names, [{"label": "Total", "data": [1] * 15, "color": "navy"}])
+
+    drawn = page.evaluate("""() => {
+        const {scales: {y}, ctx} = Chart.getChart('extra');
+        ctx.font = Chart.helpers.toFont(y.options.ticks.font).string;
+        const widest = Math.max(...y.ticks.flatMap(t => t.label).map(line => ctx.measureText(line).width));
+        return {labels: y.ticks.map(t => t.label.join(' ')), fits: widest <= y.width,
+                band: y.height / y.ticks.length, lines: y.ticks[0].label.length};
+    }""")
+    assert drawn["labels"] == names
+    assert drawn["fits"]
+    assert drawn["band"] >= drawn["lines"] * 14
+
+
+@pytest.mark.parametrize(
+    ("label", "lines"),
+    [
+        ("Ordinateur", ["Ordinateur"]),
+        ("", [""]),
+        ("Entreprise d'insertion du bassin", ["Entreprise d'insertion", "du bassin"]),
+        ("x" * 30, ["x" * 24, "x" * 6]),
+    ],
+)
+def test_a_long_name_wraps_without_losing_text(page: Page, open_template, label, lines):
+    open_template(make_rows())
+
+    assert page.evaluate("label => wrapLabel(label)", label) == lines
+
+
+def test_a_long_option_does_not_widen_a_phone_page(page: Page, open_template):
+    page.set_viewport_size({"width": 375, "height": 800})
+
+    assert errors(open_template(make_rows(devices=(LONG_NAME, "Smartphone")))) == []
+
+
+def test_print_shows_every_row_then_restores_the_page(page: Page, open_template):
+    open_template(make_rows())
+    page.get_by_role("button", name="Suivant").click()
+
+    page.evaluate("window.dispatchEvent(new Event('beforeprint'))")
+    expect(page.locator("#details tbody tr")).to_have_count(36)
+    expect(page.locator(".pager")).to_be_hidden()
+
+    page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+    expect(page.locator("#details tbody tr")).to_have_count(11)
+
+
+@pytest.mark.parametrize(
+    ("width", "legend"),
+    [(375, "Association interméd…bitants du bassin 1"), (1280, f"{LONG_NAME} 1")],
+    ids=["phone", "desktop"],
+)
+def test_the_legend_shortens_a_long_name_on_a_phone_only(page: Page, open_template, width, legend):
+    page.set_viewport_size({"width": width, "height": 800})
+    open_template(make_rows(devices=(f"{LONG_NAME} 1", f"{LONG_NAME} 2")))
+
+    texts, fits = page.evaluate("""() => {
+        const {legend, width} = Chart.getChart('evolution');
+        return [legend.legendItems.map(i => i.text), legend.legendHitBoxes.every(b => b.left >= 0 && b.left + b.width <= width)];
+    }""")
+    assert texts == [legend, f"{legend[:-1]}2"]
+    assert fits

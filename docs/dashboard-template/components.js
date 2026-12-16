@@ -47,8 +47,21 @@ function seriesStyles(entities) {
 function topAndOthers(items, value, label, max = 15) {
     const sorted = items.toSorted((a, b) => b[value] - a[value]);
     if (sorted.length <= max) return sorted;
-    const others = sum(sorted.slice(max - 1), value);
-    return [...sorted.slice(0, max - 1), { [label]: 'Autres', [value]: others }];
+    // Why: les données peuvent déjà contenir une catégorie « Autres », à fondre dans le regroupement.
+    const kept = sorted.filter(item => item[label] !== 'Autres').slice(0, max - 1);
+    const others = sum(sorted.filter(item => !kept.includes(item)), value);
+    return [...kept, { [label]: 'Autres', [value]: others }];
+}
+
+/** Coupe un nom long en lignes de 24 caractères au plus, entre les mots si possible. */
+function wrapLabel(label) {
+    return (String(label).match(/.{1,24}(?:\s|$)|\S{24}/g) ?? ['']).map(line => line.trim());
+}
+
+/** Réduit un nom à 40 caractères par le milieu : deux noms au même début ou à la même fin restent distincts. */
+function shortenLabel(label) {
+    const text = String(label);
+    return text.length > 40 ? `${text.slice(0, 20)}…${text.slice(-19)}` : text;
 }
 
 /**
@@ -68,7 +81,7 @@ function mountFilters(container, filters, onChange) {
         summary.textContent = filters
             .map(({ label }, i) => `${label} : ${selects[i].selectedOptions[0].textContent}`)
             .join(' · ');
-        onChange(Object.fromEntries(filters.map(({ key }, i) => [key, selects[i].value])));
+        onChange(Object.fromEntries(filters.map(({ key, options }, i) => [key, options[selects[i].selectedIndex].value])));
     };
     container.append(summary);
     container.addEventListener('change', apply);
@@ -86,7 +99,7 @@ function renderKpis(container, kpis) {
             if (isMissing(value) || isMissing(previous) || previous === 0) {
                 trend.textContent = `Pas de comparaison possible (${comparison})`;
             } else {
-                const change = (value - previous) / previous;
+                const change = (value - previous) / Math.abs(previous);
                 const direction = change > 0 ? 'up' : 'down';
                 if (better && change !== 0) trend.classList.add(direction === better ? 'good' : 'bad');
                 const arrow = change === 0 ? '=' : change > 0 ? '▲ +' : '▼ ';
@@ -103,11 +116,30 @@ function renderKpis(container, kpis) {
     );
 }
 
-/** Graphique Chart.js aux réglages du gabarit. Le mettre à jour par `updateChart`, sans le recréer. */
-function createChart(canvas, { type, unit, horizontal = false, legend = false }) {
+/**
+ * Graphique Chart.js aux réglages du gabarit. Le mettre à jour par `updateChart`, sans le recréer. `format` écrit les
+ * valeurs de l'axe et de l'infobulle : `formatPercent` pour un taux, sans `unit`.
+ */
+function createChart(canvas, { type, unit = '', horizontal = false, legend = false, format = formatNumber }) {
     const narrow = window.matchMedia('(max-width: 600px)').matches;
-    const valueAxis = { beginAtZero: true, grid: { color: cssColor('grid') }, ticks: { callback: formatNumber } };
+    const valueAxis = { beginAtZero: true, grid: { color: cssColor('grid') }, ticks: { callback: value => format(value) } };
     const categoryAxis = { grid: { display: false } };
+    if (horizontal) {
+        categoryAxis.ticks = {
+            autoSkip: false,
+            callback(value) {
+                return wrapLabel(this.getLabelForValue(value));
+            },
+        };
+        const box = element('div', { className: 'chart-box' });
+        canvas.replaceWith(box);
+        box.append(canvas);
+    }
+    // Why: la légende ne passe pas à la ligne, un nom plus large que l'écran d'un téléphone y serait coupé.
+    const generateLabels = chart =>
+        Chart.defaults.plugins.legend.labels
+            .generateLabels(chart)
+            .map(item => ({ ...item, text: narrow ? shortenLabel(item.text) : item.text }));
     Chart.defaults.font.family = 'Marianne, system-ui, sans-serif';
     Chart.defaults.color = cssColor('text-muted');
     return new Chart(canvas, {
@@ -115,15 +147,16 @@ function createChart(canvas, { type, unit, horizontal = false, legend = false })
         data: { labels: [], datasets: [] },
         options: {
             animation: false,
+            maintainAspectRatio: !horizontal,
             aspectRatio: narrow ? 1.2 : 2,
             indexAxis: horizontal ? 'y' : 'x',
             interaction: { mode: 'index', axis: horizontal ? 'y' : 'x', intersect: false },
             scales: horizontal ? { x: valueAxis, y: categoryAxis } : { x: categoryAxis, y: valueAxis },
             plugins: {
-                legend: { display: legend, position: 'bottom', labels: { usePointStyle: true } },
+                legend: { display: legend, position: 'bottom', labels: { usePointStyle: true, generateLabels } },
                 tooltip: {
                     callbacks: {
-                        label: ({ dataset, raw }) => `${dataset.label} : ${formatNumber(raw)} ${unit}`,
+                        label: ({ dataset, raw }) => `${dataset.label} : ${format(raw)} ${unit}`.trim(),
                     },
                 },
             },
@@ -133,14 +166,22 @@ function createChart(canvas, { type, unit, horizontal = false, legend = false })
 
 /** Remplace les données sans vider le graphique. `series` : [{ label, data, color, shape }]. */
 function updateChart(chart, labels, series) {
+    const isLine = chart.config.type === 'line';
+    if (chart.options.indexAxis === 'y') {
+        const lines = Math.max(1, ...labels.map(label => wrapLabel(label).length));
+        const bandHeight = Math.max(lines * 15, series.length * 12) + 14;
+        chart.canvas.parentElement.style.height = `${labels.length * bandHeight + 50}px`;
+        chart.resize();
+    }
     chart.data.labels = labels;
     chart.data.datasets = series.map(({ label, data, color, shape }) => ({
         label,
         data,
         backgroundColor: color,
         borderColor: color,
-        borderWidth: chart.config.type === 'line' ? 2 : 0,
-        pointStyle: shape,
+        borderWidth: isLine ? 2 : 0,
+        // Why: sans contour, les formes en traits (étoile, croix) disparaissent de la légende des barres.
+        pointStyle: isLine ? shape : 'rect',
         pointRadius: 4,
         maxBarThickness: 28,
         spanGaps: false,
@@ -155,6 +196,7 @@ function updateChart(chart, labels, series) {
 function createTable(container, { caption, columns, sort, pageSize = 25 }) {
     let rows = [];
     let page = 0;
+    let printing = false;
     let { key: sortKey, descending = false } = sort;
 
     const body = element('tbody');
@@ -192,7 +234,8 @@ function createTable(container, { caption, columns, sort, pageSize = 25 }) {
 
     function draw() {
         const pages = Math.max(1, Math.ceil(rows.length / pageSize));
-        const visible = rows.toSorted(compare).slice(page * pageSize, (page + 1) * pageSize);
+        const sorted = rows.toSorted(compare);
+        const visible = printing ? sorted : sorted.slice(page * pageSize, (page + 1) * pageSize);
         body.replaceChildren(
             ...visible.map(row =>
                 element(
@@ -213,7 +256,7 @@ function createTable(container, { caption, columns, sort, pageSize = 25 }) {
         position.textContent = `Page ${page + 1} sur ${pages} (${formatNumber(rows.length)} lignes)`;
         previous.disabled = page === 0;
         next.disabled = page >= pages - 1;
-        pager.hidden = pages === 1;
+        pager.hidden = printing || pages === 1;
     }
 
     const table = element(
@@ -224,6 +267,14 @@ function createTable(container, { caption, columns, sort, pageSize = 25 }) {
         body,
     );
     container.replaceChildren(element('div', { className: 'table-scroll' }, table), pager);
+
+    // Why: sur papier, la pagination ferait disparaître les lignes des autres pages.
+    for (const [event, isPrinting] of [['beforeprint', true], ['afterprint', false]]) {
+        window.addEventListener(event, () => {
+            printing = isPrinting;
+            draw();
+        });
+    }
 
     return newRows => {
         rows = newRows;

@@ -7,10 +7,11 @@ async function loadData() {
     return response.json();
 }
 
-function build(rows) {
+function build(rawRows, lastMonth) {
+    const rows = rawRows.map(row => ({ ...row, device: String(row.device ?? '') || 'Non renseigné' }));
     const presentMonths = new Set(rows.map(row => row.month));
-    const sortedMonths = [...presentMonths].sort();
-    const months = monthsBetween(sortedMonths[0], sortedMonths.at(-1));
+    // Why: le dernier mois attendu vient du cron ; déduit des lignes, une panne récente passerait inaperçue.
+    const months = monthsBetween([...presentMonths].sort()[0], lastMonth);
     const devices = topAndOthers(
         [...new Set(rows.map(row => row.device))].map(device => ({
             device,
@@ -20,7 +21,7 @@ function build(rows) {
         'device',
         8,
     ).map(item => item.device);
-    const grouped = rows.map(row => (devices.includes(row.device) ? row : { ...row, device: 'Autres' }));
+    const grouped = rows.map(row => ({ ...row, group: devices.includes(row.device) ? row.device : 'Autres' }));
     const styles = seriesStyles(devices);
 
     const evolution = createChart(document.getElementById('evolution'), { type: 'line', unit: 'visites', legend: true });
@@ -40,30 +41,31 @@ function build(rows) {
     });
 
     // Why: une période où il manque un mois ne se compare pas à une période complète.
-    const isComplete = period => period.every(month => presentMonths.has(month));
-    const total = (selection, period) =>
-        isComplete(period)
-            ? (sum(selection.filter(row => period.includes(row.month)), 'visits') ?? 0)
-            : null;
+    // Une catégorie absente d'un mois mesuré vaut zéro, une valeur `null` reste manquante.
+    const total = (selection, period) => {
+        const measured = selection.filter(row => period.includes(row.month));
+        const complete = period.every(month => presentMonths.has(month)) && !measured.some(row => isMissing(row.visits));
+        return complete ? (sum(measured, 'visits') ?? 0) : null;
+    };
 
     function render({ period, device }) {
-        const count = Math.min(Number(period), months.length);
+        const count = Math.min(period, months.length);
         const current = months.slice(-count);
         const before = months.slice(0, -count).slice(-count);
         const last = months.at(-1);
         const sameMonthLastYear = months.at(-13);
-        const selection = grouped.filter(row => !device || row.device === device);
+        const selection = grouped.filter(row => !device || row.group === device);
         const visible = selection.filter(row => current.includes(row.month));
+        const visits = sum(visible, 'visits');
 
-        document.getElementById('empty').hidden = visible.length > 0;
-        document.getElementById('results').hidden = visible.length === 0;
-        if (!visible.length) return;
+        showResults(visits !== null);
+        if (visits === null) return;
 
         renderKpis(document.getElementById('kpis'), [
             {
                 label: `Visites sur ${count} mois`,
-                value: sum(visible, 'visits'),
-                previous: before.length === count && isComplete(current) ? total(selection, before) : null,
+                value: visits,
+                previous: before.length === count && total(selection, current) !== null ? total(selection, before) : null,
                 comparison: `vs les ${count} mois précédents`,
                 better: 'up',
             },
@@ -76,19 +78,15 @@ function build(rows) {
             },
         ]);
 
-        const shown = devices.filter(name => visible.some(row => row.device === name));
-        const byDevice = name => visible.filter(row => row.device === name);
+        const shown = devices.filter(name => visible.some(row => row.group === name));
+        const byDevice = name => visible.filter(row => row.group === name);
         updateChart(
             evolution,
             current.map(formatMonth),
             shown.map(name => ({
                 label: name,
                 ...styles.get(name),
-                // Why: un mois sans aucune ligne est une panne de collecte, la courbe s'interrompt ; un appareil
-                // absent d'un mois mesuré vaut bien zéro.
-                data: current.map(month =>
-                    presentMonths.has(month) ? (sum(byDevice(name).filter(row => row.month === month), 'visits') ?? 0) : null,
-                ),
+                data: current.map(month => total(byDevice(name), [month])),
             })),
         );
         const ranked = topAndOthers(
@@ -122,11 +120,16 @@ function build(rows) {
     );
 }
 
+function showResults(shown) {
+    document.getElementById('empty').hidden = shown;
+    document.getElementById('results').hidden = !shown;
+}
+
 async function init() {
     const data = await loadData();
     document.getElementById('generated-at').textContent = data.metadata?.generated_at ?? 'date inconnue';
-    if (data.rows?.length) build(data.rows);
-    else document.getElementById('empty').hidden = false;
+    if (data.rows?.length) build(data.rows, data.metadata.last_month);
+    else showResults(false);
 }
 
 init().catch(error => {

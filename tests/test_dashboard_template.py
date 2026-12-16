@@ -29,17 +29,34 @@ def test_the_cron_leaves_out_the_month_in_progress(tmp_path, monkeypatch, mocker
         "2025-12": [{"label": "Ordinateur", "nb_visits": 12}, {"label": "Smartphone", "nb_visits": 7}],
         "2026-01": [{"label": "Ordinateur", "nb_visits": 3}],
     }
-    mocker.patch.object(cron, "datetime").date.today.return_value = datetime.date(2026, 1, 15)
+    mocker.patch.object(cron, "datetime", mocker.MagicMock(wraps=datetime)).date.today.return_value = datetime.date(
+        2026, 1, 15
+    )
     mocker.patch.object(cron, "query_matomo", return_value=QueryResult(success=True, data=months))
 
     cron.main()
 
     data = json.loads((tmp_path / "data.json").read_text())
     assert data["metadata"]["generated_at"] == "2026-01-15"
+    assert data["metadata"]["last_month"] == "2025-12"
     assert data["rows"] == [
         {"month": "2025-12", "device": "Ordinateur", "visits": 12},
         {"month": "2025-12", "device": "Smartphone", "visits": 7},
     ]
+
+
+def test_the_cron_still_expects_a_last_month_without_data(tmp_path, monkeypatch, mocker):
+    monkeypatch.chdir(tmp_path)
+    cron = load_cron()
+    months = {"2025-11": [{"label": "Ordinateur", "nb_visits": 12}], "2025-12": []}
+    mocker.patch.object(cron, "datetime", mocker.MagicMock(wraps=datetime)).date.today.return_value = datetime.date(
+        2026, 1, 31
+    )
+    mocker.patch.object(cron, "query_matomo", return_value=QueryResult(success=True, data=months))
+
+    cron.main()
+
+    assert json.loads((tmp_path / "data.json").read_text())["metadata"]["last_month"] == "2025-12"
 
 
 @pytest.mark.parametrize("document", ["dashboard-template/index.html", "interactive-dashboards.md"])
