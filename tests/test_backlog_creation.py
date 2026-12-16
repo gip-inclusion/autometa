@@ -758,15 +758,41 @@ def test_dod_4_ordinary_page_is_emptied_but_keeps_headings_todos_and_linked_view
 EMPTIED = {"Estimation": {"select": None}, "Date MEP": {"date": None}, "Label ": {"multi_select": []}}
 
 
-def test_dod_4_properties_emptied_to_null_are_cleared_once_the_page_is_applied(mocker):
+def test_dod_4_emptied_properties_are_cleared_once_the_page_is_applied(mocker):
     setup_creation(mocker, {"Solution": FILLED}, properties=EMPTIED)
     writes = fake_notion(mocker, {"new": [heading("h1", "Solution")]})
     creation.create_from_template(ticket(template="p", is_backlog_template=False))
-    assert writes[-1][:3] == (
-        "PATCH",
-        "pages/new",
-        {"properties": {"Estimation": {"select": None}, "Date MEP": {"date": None}}},
-    )
+    assert writes[-1][:3] == ("PATCH", "pages/new", {"properties": EMPTIED})
+
+
+def test_dod_4_ordinary_page_empties_the_callout_it_fills(mocker):
+    pages = {
+        "new": [heading("h1", "Solution"), block("c1", "callout", has_children=True)],
+        "c1": [block("ancien", "paragraph", "Ancienne solution")],
+    }
+    assert create(mocker, pages, {"Solution": FILLED}, backlog_template=False) == [
+        ("PATCH", "blocks/c1/children", {"children": FILLED}),
+        ("DELETE", "blocks/ancien", None),
+    ]
+
+
+def test_dod_4_ordinary_page_drops_the_old_ticket_tail(mocker):
+    page = [
+        heading("h1", "Solution"),
+        heading("s1", "À trancher", level=2),
+        block("q", "bulleted_list_item", "Ancienne question"),
+        heading("s2", "Sources", level=2),
+        block("src", "bulleted_list_item", "Ancienne source"),
+    ]
+    tail = notion_blocks("## Sources\n- Atelier")
+    writes = create(mocker, {"new": page}, {"Solution": FILLED}, backlog_template=False, tail=tail)
+    assert writes[1:] == [
+        ("DELETE", "blocks/s1", None),
+        ("DELETE", "blocks/q", None),
+        ("DELETE", "blocks/s2", None),
+        ("DELETE", "blocks/src", None),
+        ("PATCH", "blocks/new/children", {"children": tail}),
+    ]
 
 
 def test_dod_7_failed_clearing_lists_the_properties_to_empty(mocker):

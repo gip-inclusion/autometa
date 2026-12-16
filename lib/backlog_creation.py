@@ -404,8 +404,9 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
     )
     logger.info("Ticket créé dans le backlog à partir d'une page : %s", page["id"])
     fills = {section.key: (section.title, blocks) for section, blocks in plan.fills}
-    # Why: Notion ignore une valeur nulle à la création et garde celle de la page choisie ; vider après coup.
-    cleared = {name: value for name, value in plan.properties.items() if None in value.values()}
+    # Why: Notion ignore une valeur nulle ou une liste de personnes vide à la création et garde celle de la page
+    # choisie ; vider après coup.
+    cleared = {name: value for name, value in plan.properties.items() if any(v in (None, []) for v in value.values())}
     missing = [title for title, _ in fills.values()] + ([TAIL] if plan.tail else []) + ([CLEARED] if cleared else [])
     try:
         blocks = applied_blocks(page["id"])
@@ -417,6 +418,13 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
             if section.key not in fills and ticket.is_backlog_template:
                 continue
             nodes = tree(section.blocks)
+            # Why: la fin de l'ancien ticket ; celle du nouveau est ajoutée en bas de page.
+            if not ticket.is_backlog_template and section.key in {
+                backlog_templates.section_key(h.lstrip("# ")) for h in TAIL_HEADINGS
+            }:
+                write("DELETE", f"blocks/{section.block_id}")
+                clean(nodes, ())
+                continue
             callout = None
             if section.key in fills:
                 title, content = fills.pop(section.key)
@@ -425,6 +433,9 @@ def create_from_template(ticket: Ticket) -> tuple[str, str]:
             # Why: sur une page quelconque, un titre plus profond que le sous-titre est un contenu de l'ancien ticket.
             headings = backlog_templates.HEADINGS if ticket.is_backlog_template else (f"heading_{section.level + 1}",)
             clean(nodes, headings, keep=callout)
+            # Why: l'encadré rempli d'une page quelconque porte encore le texte de l'ancien ticket.
+            if callout and not ticket.is_backlog_template:
+                clean(next(inner for block, inner in nodes if block["id"] == callout), headings)
         if plan.tail:
             write("PATCH", f"blocks/{page['id']}/children", {"children": plan.tail})
             missing.remove(TAIL)
