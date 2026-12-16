@@ -607,6 +607,52 @@ Police Marianne, palette DSFR et styles de base sont fournis par `style.css` du 
 - **Palette étendue :** `--amber`, `--coral`, `--slate`, `--teal`, `--cyan`, `--red`
 - **Sémantique :** `--text`, `--text-muted`, `--accent`, `--accent-hover`, `--link`
 
+## Choisir et lire un graphique
+
+### Fiabilité des chiffres
+
+1. **Période en cours** — L'exclure, ou la distinguer (pointillé, mention « en cours ») : un mois entamé se lit sinon comme une chute.
+2. **Zéro et donnée manquante** — Une panne de collecte n'est pas un zéro. Passer `null` et laisser la courbe s'interrompre.
+3. **Petits effectifs** — Afficher l'effectif à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
+4. **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total.
+5. **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
+6. **Entonnoirs** — Préciser le dénominateur de chaque taux et suivre la même population d'une étape à l'autre.
+7. **Contrôle** — Avant de livrer, comparer quelques valeurs affichées à la source.
+
+### Choix de la forme
+
+8. **Cadrer d'abord** — Objectif, public, chiffres clés, filtres utiles. Ne demander à l'utilisateur que ce que sa demande ne dit pas.
+9. **Partir de la question posée**, pas du type de graphique :
+
+| Ce qu'on veut montrer | Forme |
+|---|---|
+| Un chiffre seul | Carte de chiffre |
+| Un ratio face à un plafond | Jauge linéaire |
+| Des valeurs à lire une à une (moins d'une vingtaine) | Tableau |
+| Une évolution | Courbe |
+| Une comparaison entre catégories | Barres ; horizontales au-delà de 8 catégories ou si les noms sont longs |
+| La répartition d'un total | Barres triées ; empilées seulement avec peu de catégories |
+| Un lien entre deux mesures | Nuage de points |
+| La même mesure pour plusieurs groupes | Petits multiples à la même échelle, plutôt que des courbes superposées |
+
+### Échelles et ordre
+
+10. **Axes** — Les barres partent de zéro. Jamais de double axe : faire deux graphiques, ou mettre les séries en base 100. Même échelle entre graphiques à comparer. Courbes environ deux fois plus larges que hautes.
+11. **Tri** — Par valeur, sauf ordre naturel (mois, tranches d'âge, étapes).
+
+### Couleurs
+
+12. **Rôle** — Une série, une couleur. Une couleur suit son entité, jamais son rang : un filtre ne recolore pas les séries restantes. Si une seule série compte, la mettre en avant et griser les autres. Réserver le dégradé d'une teinte aux catégories ordonnées et aux grandeurs (carte, heatmap).
+13. **Nombre** — 8 couleurs au plus ; 3 pour les nuages de points, cartes et petits multiples. Ne jamais distinguer par la couleur seule : ajouter un libellé, une forme ou un style de trait.
+
+### Lecture
+
+14. **Étiquettes** — Nommer les séries sur le graphique quand elles sont peu nombreuses. N'écrire que les valeurs utiles : dernier point, extrême, série qui compte. L'infobulle donne la valeur exacte et l'unité, sans en être le seul accès : prévoir un tableau de données ou un texte alternatif à côté.
+15. **Contexte** — Toujours une période, une référence ou un total. Annoter les événements qui expliquent une variation. Un seuil ou un objectif est une ligne pointillée, nommée avec sa valeur.
+16. **Sobriété** — Ni cadre, ni fond, ni ombre, ni 3D. Garder des axes lisibles et une grille légère, en trait plein fin.
+
+Deux points valent pour toute la page : les filtres tiennent sur une ligne au-dessus de tout ce qu'ils commandent, période en premier, et l'ancien rendu reste affiché pendant un rechargement ; toute donnée externe est échappée avant affichage (`textContent`, pas `innerHTML`).
+
 ## Graphiques
 
 ### Chart.js (simple)
