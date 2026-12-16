@@ -78,6 +78,7 @@ data/interactive/
 └── mon-dashboard/
     ├── index.html          # Point d'entrée
     ├── style.css           # Styles
+    ├── components.js       # Composants du gabarit (filtres, chiffres clés, graphiques, tableau)
     ├── app.js              # Logique applicative
     ├── data.json           # Données statiques (si besoin)
     └── cron.py             # Script de rafraîchissement des données (voir ci-dessous)
@@ -94,10 +95,11 @@ cp -r docs/dashboard-template data/interactive/mon-dashboard
 ```
 
 Le template fournit :
-- `index.html` — page minimale à enrichir, mention `generated-at` à compléter sur le pied de page
-- `style.css` — police Marianne, palette DSFR, styles de base
-- `app.js` — chargement de `data.json` et affichage de la date de fraîcheur
-- `cron.py` — stub à remplir avec les appels de `lib.dashboard_api`
+- `index.html` — le plan de page : titre, filtres, chiffres clés, un graphique principal et un secondaire, tableau de détail, date de fraîcheur
+- `style.css` — police Marianne, palette, styles des composants, du mobile et de l'impression
+- `components.js` — les composants, à utiliser sans les réécrire (voir « Composants du gabarit »)
+- `app.js` — un exemple complet, des visites par mois et par appareil, à adapter
+- `cron.py` — la requête de cet exemple, à remplacer par des appels de `lib.dashboard_api`
 
 Ensuite : écrire la logique dans `app.js`, remplir (si besoin) `cron.py`.
 
@@ -599,12 +601,32 @@ searchInput.addEventListener('input', debounce(async (e) => {
 }));
 ```
 
+## Composants du gabarit
+
+| Besoin | Fonction de `components.js` |
+|---|---|
+| Filtres sur une ligne, qui commandent toute la page | `mountFilters` |
+| Cartes de chiffres clés comparés à une référence | `renderKpis` |
+| Graphique Chart.js, mis à jour sans être recréé | `createChart`, `updateChart` |
+| Couleur et forme de point fixes par entité | `seriesStyles` |
+| Regrouper les petites catégories sous « Autres » | `topAndOthers` |
+| Tableau triable et paginé | `createTable` |
+
+**Plan de page** — Filtres, 2 à 4 chiffres clés, 1 à 3 graphiques dont un principal plus grand, tableau de détail en bas. Retirer ce qui ne sert pas la question posée.
+
+**Chiffres clés** — Toujours une référence, sur une période de même durée. Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Sans référence, ou si elle vaut zéro, la carte le dit au lieu d'afficher une évolution.
+
+**Volumes** — Agréger dans `cron.py` au-delà de 10 000 lignes. Au plus 500 points par courbe, 1 000 par nuage, 15 à 20 barres puis « Autres », 100 à 200 lignes de tableau visibles à la fois. « Autres » n'a de sens que pour des valeurs qui s'additionnent, jamais pour des taux.
+
+**Multi-sources** — `components.js` est chargé par ce gabarit aussi ; y ajouter la balise Chart.js ci-dessous et le plan de page si besoin.
+
 ## Mise en forme
 
 Police Marianne, palette DSFR et styles de base sont fournis par `style.css` du template. Ne pas réimporter la font ni redéfinir la palette. Pour toute extension, utiliser les variables CSS suivantes :
 
 - **Accents :** `--navy`, `--periwinkle`, `--orange`, `--orange-light`
-- **Palette étendue :** `--amber`, `--coral`, `--slate`, `--teal`, `--cyan`, `--red`
+- **Graphiques :** `--series-1` à `--series-8`, à prendre **dans cet ordre** : c'est lui qui garde les couleurs voisines distinctes, y compris pour un daltonien. `--context` grise les séries secondaires, `--grid` sert à la grille. Ne pas colorer une série avec un accent
+- **Évolutions :** `--green` (favorable), `--red` (défavorable), toujours avec un signe ou une flèche
 - **Sémantique :** `--text`, `--text-muted`, `--accent`, `--accent-hover`, `--link`
 
 ## Choisir et lire un graphique
@@ -655,12 +677,14 @@ Deux points valent pour toute la page : les filtres tiennent sur une ligne au-de
 
 ## Graphiques
 
+Charger une version figée, avec son contrôle d'intégrité : reprendre les balises ci-dessous telles quelles.
+
 ### Chart.js (simple)
 
 Désactiver l'animation initiale de Chart.js : elle tend à déformer la lecture des données. Les animations sont utilisables avec parcimonie et à propos.
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.js" integrity="sha384-hfkuqrKeWFmnTMWN31VWyoe8xgdTADD11kgxmdpx2uyE6j5Az5uZq6u6AKYYmAOw" crossorigin="anonymous"></script>
 <canvas id="chart"></canvas>
 
 <script>
@@ -671,10 +695,11 @@ new Chart(document.getElementById('chart'), {
         datasets: [{
             label: 'Visites',
             data: [120, 150, 180],
-            backgroundColor: '#E57200'
+            backgroundColor: '#006ADC'
         }]
     },
     options: {
+        animation: false,
         plugins: {
             legend: { display: false }
         }
@@ -686,8 +711,8 @@ new Chart(document.getElementById('chart'), {
 ### D3.js / Observable Plot (complexe)
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6.17/dist/plot.umd.min.js" integrity="sha384-JUpn2GgRr0gxU0xOBd8D8P634jhRCwobtG8G2MMEkX1RnGJ7/FJNnuukpfT+H2w1" crossorigin="anonymous"></script>
 
 <div id="chart"></div>
 
@@ -700,7 +725,7 @@ const data = [
 
 const chart = Plot.plot({
     marks: [
-        Plot.barY(data, { x: 'month', y: 'visits', fill: '#E57200' })
+        Plot.barY(data, { x: 'month', y: 'visits', fill: '#006ADC' })
     ],
     style: { fontFamily: 'Marianne' }
 });
