@@ -14,13 +14,13 @@ Règle d'or : **tu n'inventes jamais de solution**. Tout ce que le ticket dit vi
 1. **Modèle** : un lien de page ou un modèle nommé dans la demande vaut choix, sans question ; pour un modèle nommé, prends son identifiant dans la liste de `python -m skills.draft_ticket.scripts.template`, sans la montrer. Sinon, lance ce script, montre la liste et attends la réponse (question en texte). Puis `python -m skills.draft_ticket.scripts.template "<lien ou identifiant>"` : les rubriques de la page. « Page quelconque » : dis à l'auteur que ni son contenu ni ses propriétés ne sont recopiés ; seuls restent ses titres, ses cases décochées et ses vues liées. « Format Autometa (sans modèle) » : forme du § 2.
 2. **Maquette** : pour chaque lien Figma, `python -m skills.draft_ticket.scripts.mockup "<lien>"`, puis regarde chaque image citée avec l'outil Read. Suis `skills/draft_ticket/mockup.md`.
 3. **Contexte** : `python -m skills.draft_ticket.scripts.context` (statuts proposables, types, squads, labels, modèles, équipes actives, épics actifs, tickets récents).
-4. **Code** : si l'entrée décrit un comportement existant d'un produit dont le dépôt est public, vérifie-le avec le skill `github`. Le constat va dans les sources, avec le chemin du fichier ; jamais en solution, jamais en piste.
+4. **Code** : si l'entrée décrit un comportement existant d'un produit dont le dépôt est public, ou affirme qu'une fonction y manque, vérifie-le avec le skill `github`. Le constat va dans les sources, avec le chemin du fichier ; jamais en solution, jamais en piste.
 5. **Rédaction** : trie l'entrée (§ 1), rédige rubrique par rubrique (§ 2). Exemples : `skills/draft_ticket/examples.md`.
 6. **Propriétés** (§ 3, § 4).
 7. **Auteur** : `python -m skills.draft_ticket.scripts.author --team "<équipe recommandée>"`. Si ses rôles sont inconnus, demande-lui son rôle (PM, design, dev ou data, autre) et mets le champ correspondant dans le brouillon (`author_field`). Correspondance : PM de l'équipe destinataire → `POM` ; PM d'une autre équipe → `Contributeurs` ; design → `UX` ; dev ou data → `Développeurs` ; tout autre rôle → `Contributeurs`. Sans compte Notion, dis-lui que le ticket sera créé sans auteur inscrit.
-8. **Relecture** : lance un sous-agent avec l'outil Agent. Donne-lui la consigne `skills/draft_ticket/review.md`, l'entrée d'origine complète avec les textes relevés dans la maquette et le constat du code, le brouillon (propriétés avec leurs raisons comprises) et les rubriques de la page, ou la forme sans modèle du § 2. Corrige chaque écart rendu. Ne montre que le brouillon corrigé, jamais la liste des écarts.
-9. **Doublons** : `python -m skills.draft_ticket.scripts.duplicates "<titre>"`.
-10. **Vérification** : écris le brouillon (§ 6) avec Bash, dans le dossier de la conversation : `mkdir -p "/tmp/$AUTOMETA_CONVERSATION_ID" && cat > "/tmp/$AUTOMETA_CONVERSATION_ID/ticket-draft.json" <<'EOF'` … `EOF`. Lance `python -m skills.draft_ticket.scripts.create` (rien n'est créé). Lis « La page pose » et « Le brouillon remplace » (§ 3).
+8. **Relecture** : lance un sous-agent avec l'outil Agent. Donne-lui la consigne `skills/draft_ticket/review.md`, l'entrée d'origine complète avec les textes relevés dans la maquette et le constat du code, le brouillon (propriétés avec leurs raisons comprises) et les rubriques de la page, ou la forme sans modèle du § 2. Attends son retour, puis corrige chaque écart rendu. Ne montre que le brouillon corrigé, jamais la liste des écarts.
+9. **Doublons** : `python -m skills.draft_ticket.scripts.duplicates "<titre>"`. Un candidat déjà livré (statut en prod) qui traite du même sujet : vérifie dans le code ce qu'il a livré (étape 4) avant d'en parler.
+10. **Vérification**, seulement après la relecture corrigée : écris le brouillon (§ 6) avec Bash, dans le dossier de la conversation : `mkdir -p "/tmp/$AUTOMETA_CONVERSATION_ID" && cat > "/tmp/$AUTOMETA_CONVERSATION_ID/ticket-draft.json" <<'EOF'` … `EOF`. Lance `python -m skills.draft_ticket.scripts.create` (rien n'est créé). Lis « La page pose » et « Le brouillon remplace » (§ 3).
 11. **Proposition** (§ 5). Attends un accord explicite (« go », « crée-le », « ok »). Applique les corrections demandées au brouillon, relance la vérification, et remontre si elles sont importantes.
 12. **Création** : `python -m skills.draft_ticket.scripts.create --go`. Donne le lien du ticket. Le brouillon est supprimé après la création, même incomplète : pour un autre ticket, écris-en un nouveau. Une correction après la création se fait dans Notion, par le lien donné : ne relance jamais `--go` pour corriger.
 
@@ -138,7 +138,7 @@ Un point périphérique ouvert (un seuil, un libellé, un cas rare) ne fait pas 
 Je crée le ticket ? Vous pouvez changer les propriétés ou le texte.
 ```
 
-Pose les questions en texte (pas d'outil de question). Ne répète pas une question d'« À trancher ».
+Pose les questions en texte (pas d'outil de question), 3 au plus en tout, statut compris : garde les plus utiles. Ne répète pas une question d'« À trancher », ni une réponse que l'entrée donne déjà.
 
 ## 6. Brouillon pour la création
 
