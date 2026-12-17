@@ -5,6 +5,7 @@ import logging
 import re
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
+from functools import lru_cache
 
 from markupsafe import Markup, escape
 
@@ -261,6 +262,17 @@ def block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, 
         return {"html": Markup("<pre>{}</pre>").format("".join(content for _, content in parts))}
 
 
+def finished_block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
+    """A block, rendered once per worker when its turn is over: a finished block never changes, a partial one does."""
+    return block(conv_id, kind, parts, partial, alone) if partial else cached_block(conv_id, kind, tuple(parts), alone)
+
+
+# Why: a few thousand blocks is a few dozen long conversations; a block is a few kilobytes of HTML.
+@lru_cache(maxsize=4096)
+def cached_block(conv_id: str, kind: str, parts: tuple[tuple[int, str], ...], alone: bool) -> dict:
+    return block(conv_id, kind, list(parts), False, alone)
+
+
 def reference(action: dict) -> Markup:
     return Markup('<span class="action-footnote" data-action-index="{}" title="{}"><i class="{}"></i></span>').format(
         action["index"], action["label"], action["icon"]
@@ -377,7 +389,7 @@ def thread(
             )
             found.append(shown | {"html": Markup("<span>{} {}</span>").format(who, said), "references": []})
         elif parts[-1][0] > after:
-            rendered[key] = known.get(key) or block(conv_id, kind, parts, partial, index in alone)
+            rendered[key] = known.get(key) or finished_block(conv_id, kind, parts, partial, index in alone)
             shown |= rendered[key]
             shown["references"] = [reference(action) for action in references.get(index, [])]
             found.append(shown)

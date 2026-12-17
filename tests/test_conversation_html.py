@@ -32,6 +32,12 @@ def anchors(html: str) -> list[str]:
     return re.findall(r'data-anchor="([^"]+)"', html)
 
 
+@pytest.fixture(autouse=True)
+def fresh_block_cache():
+    """Each test renders its own blocks: the cache of finished blocks lives as long as the process."""
+    conversation_html.cached_block.cache_clear()
+
+
 def test_consecutive_agent_messages_make_one_block_until_a_tool_call_or_a_question():
     messages = [
         (1, "user", "Question"),
@@ -833,3 +839,14 @@ def test_an_answer_still_growing_after_a_member_s_line_stays_partial():
 
     assert [(b["ids"], b["partial"]) for b in first] == [([1], False), ([2], True), ([3], False)]
     assert [(b["ids"], b["partial"]) for b in later] == [([1], False), ([2, 4], True), ([3], False)]
+
+
+@pytest.mark.parametrize(("question", "renders"), [(None, 1), (1, 2)])
+def test_a_finished_answer_is_rendered_once_a_partial_one_at_each_reading(mocker, question, renders):
+    rendering = mocker.spy(conversation_html, "answer_block")
+    messages = [(1, "user", "Question"), (2, "assistant", "Réponse à rendre une fois")]
+
+    for _ in range(2):
+        thread(CONV, messages, question=question)
+
+    assert rendering.call_count == renders
