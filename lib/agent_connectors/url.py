@@ -3,13 +3,24 @@
 import ipaddress
 import re
 import socket
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 import httpx
 
+from web.helpers import now_local
+
 DESCRIPTION = "une page ou un fichier texte public en https (HTML rendu en texte)"
-FIELDS = {"url": "obligatoire, une adresse https publique"}
+FIELDS = {
+    "url": "obligatoire, une adresse https publique ; {date} y devient le jour du run à Paris (AAAA-MM-JJ), "
+    "{date:%d-%m-%Y} le même jour en JJ-MM-AAAA, {date-1} la veille"
+}
 TEXT_TYPES = ("text/", "application/json", "application/xml")
+# Why: only digits and unreserved separators can come out of it, so the date needs no URL encoding and can
+# neither open a path segment nor a parameter.
+DATE = re.compile(r"\{date(?:-(\d{1,3}))?(?::(%[dmY](?:[-_.]?%[dmY])*))?\}")
+# Why: a misspelt template would be sent as it is and fail at the run; any other brace stays literal.
+DATE_ATTEMPT = re.compile(r"\{\s*date\b[^}]*\}?", re.IGNORECASE)
 
 
 def errors(step: dict) -> list[str]:
@@ -17,11 +28,24 @@ def errors(step: dict) -> list[str]:
     parts = urlsplit(url) if isinstance(url, str) else None
     if not (parts and len(url) <= 2000 and parts.scheme == "https" and parts.hostname and "@" not in parts.netloc):
         return ["url : attendu une adresse https:// sans identifiants."]
-    return []
+    if DATE_ATTEMPT.search(parts.netloc):
+        return ["url : la date se place après le nom du site, jamais dedans."]
+    return [
+        f"url : gabarit de date {found!r} invalide, attendu {{date}}, {{date-1}} (la veille) ou {{date:%d-%m-%Y}}, "
+        "avec %d, %m et %Y, séparés au plus par un tiret, un point ou un soulignement."
+        for found in DATE_ATTEMPT.findall(url)
+        if not DATE.fullmatch(found)
+    ]
 
 
 def source(step: dict) -> str:
     return step["url"]
+
+
+def dated(url: str) -> str:
+    """The address with each date template replaced by the day of the run in Paris, or days before it."""
+    today = now_local()
+    return DATE.sub(lambda m: f"{today - timedelta(days=int(m[1] or 0)):{m[2] or '%Y-%m-%d'}}", url)
 
 
 def public_address(host: str) -> str | None:
@@ -84,13 +108,14 @@ def read(url: str, address: str, limit: int) -> tuple[str, str]:
 
 
 def prepare(step: dict, cap: int, cursor: int) -> dict:
-    host = urlsplit(step["url"]).hostname or ""
+    url = dated(step["url"])
+    host = urlsplit(url).hostname or ""
     if not (address := public_address(host)):
         raise ValueError(f"préparation url : {host} ne résout pas vers une adresse publique, le run n'est pas lancé")
     # Why: HTML weighs up to about ten times its text; beyond that, the page cannot fit the cap anyway.
     limit = 10 * cap
     try:
-        kind, text = read(step["url"], address, limit)
+        kind, text = read(url, address, limit)
     except httpx.HTTPError as exc:
         raise ValueError(f"préparation url {host} : lecture impossible ({exc})") from exc
-    return {"content": html_text(text) if "html" in kind else text}
+    return {"source": url, "content": html_text(text) if "html" in kind else text}
