@@ -748,6 +748,12 @@ class ConversationMessageEmbedding(Base):
         Index("idx_conversation_message_embeddings_conversation_id", "conversation_id"),
         Index("idx_conversation_message_embeddings_user_id", "user_id"),
         Index("idx_conversation_message_embeddings_model", "embedding_model"),
+        Index(
+            "idx_conversation_message_embeddings_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
 

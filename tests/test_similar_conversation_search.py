@@ -3,11 +3,11 @@
 import math
 
 import pytest
-from sqlalchemy import true
+from sqlalchemy import event, text, true
 
 from web import config
 from web.database import store
-from web.db import get_db
+from web.db import get_db, get_engine
 from web.helpers import utcnow
 from web.models import ConversationMessageEmbedding
 
@@ -119,3 +119,49 @@ def test_embedding_search_excludes_wrong_type_or_model(conv_type, embedding_mode
     results = store.search_conversation_ids_by_embedding(unit_vector(0), 0.75, "excluded", limit=3, readable=true())
 
     assert results == []
+
+
+def test_embedding_search_reads_the_hnsw_index_instead_of_every_vector():
+    executed = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        executed.append((statement, parameters))
+
+    event.listen(get_engine(), "before_cursor_execute", capture)
+    try:
+        store.search_conversation_ids_by_embedding(unit_vector(0), 1.0, "none", 3, true())
+    finally:
+        event.remove(get_engine(), "before_cursor_execute", capture)
+    statement, parameters = executed[-1]
+
+    index = next(
+        i
+        for i in ConversationMessageEmbedding.__table__.indexes
+        if i.name == "idx_conversation_message_embeddings_hnsw"
+    )
+    with get_db() as session:
+        # Why: `create_all` n'ajoute pas un index à une table déjà créée par une version antérieure.
+        index.create(session.connection(), checkfirst=True)
+        # Why: sur une table de test presque vide le planificateur préfère la lecture complète ;
+        # l'écarter, avec l'index du nom de modèle et son tri, montre si l'index HNSW est utilisable, pas s'il est rentable.
+        session.execute(text("SET LOCAL enable_seqscan = off"))
+        session.execute(text("SET LOCAL enable_bitmapscan = off"))
+        session.execute(text("SET LOCAL enable_sort = off"))
+        plan = session.connection().exec_driver_sql(f"EXPLAIN {statement}", parameters).scalars().all()
+
+    assert "idx_conversation_message_embeddings_hnsw" in "\n".join(plan)
+
+
+def test_embedding_search_asks_the_index_for_as_many_neighbours_as_it_groups():
+    executed = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        executed.append((statement, parameters))
+
+    event.listen(get_engine(), "before_cursor_execute", capture)
+    try:
+        store.search_conversation_ids_by_embedding(unit_vector(0), 1.0, "none", 3, true())
+    finally:
+        event.remove(get_engine(), "before_cursor_execute", capture)
+
+    assert any("hnsw.ef_search" in statement and "200" in str(parameters) for statement, parameters in executed)

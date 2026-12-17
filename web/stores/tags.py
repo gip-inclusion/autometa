@@ -3,7 +3,7 @@
 import re
 from typing import Optional
 
-from sqlalchemy import ColumnElement, Float, and_, case, cast, distinct, func, or_, select
+from sqlalchemy import ColumnElement, Float, and_, case, cast, distinct, func, or_, select, text
 
 from lib.taxonomy import expand_implications, invert_implications, load_implications
 from web import access, config
@@ -40,6 +40,10 @@ def matching_keys(session, link_model, key_column, tag_names: list[str]) -> set:
         )
         keys = matched if keys is None else keys & matched
     return keys or set()
+
+
+# Messages les plus proches lus dans l'index avant de les regrouper par conversation : de quoi en garder trois lisibles.
+NEAREST_MESSAGES = 200
 
 
 class TagsMixin:
@@ -262,23 +266,35 @@ class TagsMixin:
         readable: ColumnElement[bool],
     ) -> list[str]:
         """Ids des conversations que `readable` laisse passer les plus proches du sens de la requête, les plus proches d'abord."""
-        distance = func.min(
-            EmbeddingModel.embedding.op("<=>", return_type=Float)(cast(query_embedding, EmbeddingModel.embedding.type))
-        ).label("distance")
+        # Why: l'index HNSW ne sert qu'un « plus proches d'abord, les N premiers » sur les messages ; le regroupement par
+        # conversation et les droits de lecture se font ensuite, sur ces N. Sans lui, chaque appel lisait tous les
+        # vecteurs, 116 Mo sur un cache de 128 Mo (12/2026).
+        distance = EmbeddingModel.embedding.op("<=>", return_type=Float)(
+            cast(query_embedding, EmbeddingModel.embedding.type)
+        )
+        nearest = (
+            select(EmbeddingModel.conversation_id.label("cid"), distance.label("distance"))
+            .where(EmbeddingModel.embedding_model == config.EMBEDDING_MODEL)
+            .order_by(distance)
+            .limit(NEAREST_MESSAGES)
+            .subquery()
+        )
+        best = func.min(nearest.c.distance).label("distance")
         stmt = (
-            select(EmbeddingModel.conversation_id.label("cid"), distance)
-            .join(ConvModel, ConvModel.id == EmbeddingModel.conversation_id)
+            select(nearest.c.cid, best)
+            .join(ConvModel, ConvModel.id == nearest.c.cid)
             .where(
-                EmbeddingModel.embedding_model == config.EMBEDDING_MODEL,
-                EmbeddingModel.conversation_id != exclude_id,
+                nearest.c.cid != exclude_id,
                 or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
                 readable,
             )
-            .group_by(EmbeddingModel.conversation_id)
-            .order_by(distance)
+            .group_by(nearest.c.cid)
+            .order_by(best)
             .limit(limit)
         )
         with get_db() as session:
+            # Why: l'index rend au plus `ef_search` voisins (40 par défaut) ; il en faut autant que la limite demandée.
+            session.execute(text("SELECT set_config('hnsw.ef_search', :n, true)"), {"n": str(NEAREST_MESSAGES)})
             rows = session.execute(stmt).all()
         return [row.cid for row in rows if row.distance <= max_distance]
 
