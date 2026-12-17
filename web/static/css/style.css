@@ -955,6 +955,13 @@ body.has-sidebar {
   padding: 2rem 1rem;
 }
 
+/* Why: the page opens on the end of the thread; the browser skips laying out and painting the blocks above until
+   they come into view, about 10 ms per click on a long conversation. */
+#chatOutput > .event-block {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
+}
+
 @media (min-width: 768px) {
   .chat-output {
     padding: 2.5rem 2rem;

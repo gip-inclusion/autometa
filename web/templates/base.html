@@ -35,7 +35,9 @@
   {% block head %}{% endblock %}
 </head>
 
-<body id="top" class="{% block body_class %}has-sidebar{% endblock %}{% if shows_staging_banner %} is-staging{% endif %}">
+{# Why: htmx copies the whole main area into localStorage at each click, 8 to 10 ms on a long conversation; Back asks
+   the server for the page again instead. #}
+<body id="top" hx-history="false" class="{% block body_class %}has-sidebar{% endblock %}{% if shows_staging_banner %} is-staging{% endif %}">
   {% if shows_staging_banner %}
   <div class="staging-banner" role="alert">
     <span>Version de test, ne pas utiliser. <a href="https://autometa.inclusion.gouv.fr/">Aller en production</a></span>
