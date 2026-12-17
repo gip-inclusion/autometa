@@ -614,7 +614,7 @@ searchInput.addEventListener('input', debounce(async (e) => {
 | Regrouper les petites catégories sous « Autres » | `topAndOthers` |
 | Tableau triable et paginé | `createTable` |
 
-**Chiffres clés** — Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Pour un taux, passer son effectif (`count`). Sans référence, ou si elle vaut zéro, la carte le dit au lieu d'afficher une évolution.
+**Chiffres clés** — Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Pour un taux, passer son effectif (`count`) ; son évolution s'écrit en points, pas en pourcentage. Sans référence, ou si un volume de référence vaut zéro, la carte le dit au lieu d'afficher une évolution.
 
 **« Autres »** — N'a de sens que pour des valeurs qui s'additionnent, jamais pour des taux.
 

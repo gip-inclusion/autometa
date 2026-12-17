@@ -44,8 +44,9 @@ MIN_SCALE_USE = 0.25
 # masqué, seuls ses attributs width/height en disent la taille. Ne sont pas des graphiques : un <svg> de 32 px au plus
 # (pictogramme), la légende de couleur de Plot (`-ramp`).
 # Échelles, Chart.js seulement : des barres flottantes ou dotées d'une `base` ne partent pas de zéro par nature, et des
-# axes empilés (`stack`) sont des panneaux séparés, pas un double axe. L'effectif d'un taux ne se déduit pas du rendu :
-# le TDB le déclare, par `counts` sur la série ou `data-count` sur l'élément.
+# axes empilés (`stack`) sont des panneaux séparés, pas un double axe. Un axe est un taux si ses graduations ou son
+# titre portent « % ». L'effectif d'un taux ne se déduit pas du rendu : le TDB le déclare, par `counts` sur la série ou
+# `data-count` sur l'élément.
 OBSERVE_JS = """() => {
   const shown = el => el !== null && el.checkVisibility() ? el.innerText.trim() : '';
   const seriesDrawn = (chart, i) => {
@@ -71,7 +72,7 @@ OBSERVE_JS = """() => {
         panel: Boolean(scale.options.stack),
         zero_based_bars: points.some(({meta, parsed}) =>
           meta.type === 'bar' && !parsed._custom && chart.data.datasets[meta.index].base === undefined),
-        percent: scale.ticks.some(tick => String(tick.label).includes('%')),
+        percent: [...scale.ticks.map(tick => tick.label), scale.options.title?.text].join(' ').includes('%'),
         counts: points.map(({meta, j}) => chart.data.datasets[meta.index].counts?.[j] ?? null),
       };
     }).filter(axis => Number.isFinite(axis.low));
@@ -227,8 +228,8 @@ def judge_scales(chart: dict) -> list[dict]:
             )
         if axis["min"] <= 0 <= axis["max"]:
             low, high = min(low, 0), max(high, 0)
-        used = (high - low) / (axis["max"] - axis["min"])
-        if high > low and used < MIN_SCALE_USE:
+        span = axis["max"] - axis["min"]
+        if high > low and span > 0 and (used := (high - low) / span) < MIN_SCALE_USE:
             issues.append(issue(f"{name} : les données n'occupent que {used:.0%} de l'axe {axis['id']}", "warning"))
         if axis["percent"]:
             issues += judge_count(name, axis["counts"], "`counts` sur la série")
