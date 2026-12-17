@@ -3,7 +3,7 @@
 import re
 from typing import Optional
 
-from sqlalchemy import ColumnElement, Float, and_, case, cast, distinct, func, or_, select
+from sqlalchemy import ColumnElement, Float, and_, case, cast, distinct, func, literal_column, or_, select
 
 from lib.taxonomy import expand_implications, invert_implications, load_implications
 from web import access, config
@@ -18,6 +18,9 @@ from web.models import ReportTag as ReportTagModel
 from web.models import Tag as TagModel
 from web.stores.history import STATEMENT_TIMEOUT
 from web.stores.records import Conversation, Report, Tag, conv_with_report_row, model_to_report, model_to_tag
+
+# La configuration plein texte des échanges, écrite en constante comme dans l'index `idx_messages_fts`.
+FRENCH = literal_column("'french'::regconfig")
 
 
 def like_patterns(query: str) -> list[str]:
@@ -291,31 +294,40 @@ class TagsMixin:
         limit: int = 100,
         member: Optional[str] = None,
     ) -> list[str]:
-        """Ids des conversations que `readable` laisse passer dont le titre, l'auteur ou les échanges contiennent chacun des mots."""
+        """Ids des conversations que `readable` laisse passer dont le titre, l'auteur ou les échanges contiennent chacun des mots, au sens de la recherche plein texte française pour les échanges."""
         stmt = select(ConvModel.id).where(
             or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)), readable
         )
         # Why: le domaine commun des adresses ferait remonter toutes les conversations sur « gouv ».
         author = func.replace(ConvModel.user_id, "@inclusion.gouv.fr", "")
-        for like in like_patterns(query):
+        # Why: l'expression doit être celle de l'index `idx_messages_fts`, constantes comprises, pour qu'il serve ;
+        # Postgres refuse un vecteur de plus de 1 Mo, d'où le début du message seulement, comme dans l'index.
+        vector = func.to_tsvector(FRENCH, func.left(MsgModel.content, literal_column("100000")))
+        for word, like in zip(query.split(), like_patterns(query)):
+            terms = func.plainto_tsquery(FRENCH, word)
             # Why: seuls les échanges et le fil Slack sont fouillés — les sorties d'outils pèsent l'essentiel de la table,
-            # et l'index trigramme `idx_messages_search` ne sert que sous cette même condition de type.
+            # et l'index ne couvre que ces types.
             message_matches = ConvModel.id.in_(
                 select(MsgModel.conversation_id).where(
-                    MsgModel.type.in_(("user", "assistant", "slack_context")),
-                    MsgModel.content.ilike(like, escape="\\"),
+                    MsgModel.type.in_(("user", "assistant", "slack_context")), vector.op("@@")(terms)
                 )
             )
+            # Why: un mot vide (« le », « de ») ne donne aucun terme ; il ne doit ni tout écarter ni rien exiger.
             stmt = stmt.where(
-                or_(ConvModel.title.ilike(like, escape="\\"), author.ilike(like, escape="\\"), message_matches)
+                or_(
+                    func.numnode(terms) == 0,
+                    ConvModel.title.ilike(like, escape="\\"),
+                    author.ilike(like, escape="\\"),
+                    message_matches,
+                )
             )
         if user_id:
             stmt = stmt.where(ConvModel.user_id == user_id)
         if member:
             stmt = stmt.where(access.member_is(member))
         with get_db() as session:
-            # Why: a common word makes the trigram index read most of the messages; several such searches at once held
-            # every connection of the pool for minutes (16/12/2026). Past the limit Postgres cancels the query.
+            # Why: several slow searches at once held every connection of the pool for minutes (16/12/2026); whatever
+            # the index, a search must never hold one longer than this. Past the limit Postgres cancels the query.
             session.execute(STATEMENT_TIMEOUT)
             return list(session.scalars(stmt.order_by(ConvModel.updated_at.desc()).limit(limit)))
 

@@ -157,10 +157,9 @@ class Message(Base):
         Index("idx_messages_conversation", "conversation_id"),
         Index("idx_messages_conv_id", "conversation_id", "id"),
         Index(
-            "idx_messages_search",
-            "content",
+            "idx_messages_fts",
+            text("to_tsvector('french'::regconfig, left(content, 100000))"),
             postgresql_using="gin",
-            postgresql_ops={"content": "gin_trgm_ops"},
             postgresql_where=text("type IN ('user', 'assistant', 'slack_context')"),
         ),
     )

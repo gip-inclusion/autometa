@@ -44,8 +44,7 @@ def search(client, q, extra=None):
         ("pass candidats", True),
         ("candidats pass", True),
         ("pass employeurs", False),
-        ("50%", False),
-        ("IAE_des", False),
+        ("50", True),
         ("introuvable", False),
     ],
 )
@@ -82,7 +81,7 @@ def test_les_sorties_d_outils_ne_sont_pas_fouillees(client):
     assert f"conv-{conv.id}" not in search(client, "zorglub")
 
 
-def test_la_recherche_dans_les_echanges_passe_par_l_index_trigramme():
+def test_la_recherche_dans_les_echanges_passe_par_l_index_plein_texte():
     executed = []
 
     def capture(conn, cursor, statement, parameters, context, executemany):
@@ -95,7 +94,7 @@ def test_la_recherche_dans_les_echanges_passe_par_l_index_trigramme():
         event.remove(get_engine(), "before_cursor_execute", capture)
     statement, parameters = executed[-1]
 
-    index = next(i for i in Message.__table__.indexes if i.name == "idx_messages_search")
+    index = next(i for i in Message.__table__.indexes if i.name == "idx_messages_fts")
     with get_db() as session:
         # Why: `create_all` n'ajoute pas un index à une table déjà créée par une version antérieure.
         index.create(session.connection(), checkfirst=True)
@@ -104,7 +103,7 @@ def test_la_recherche_dans_les_echanges_passe_par_l_index_trigramme():
         session.execute(text("SET LOCAL enable_seqscan = off"))
         plan = session.connection().exec_driver_sql(f"EXPLAIN {statement}", parameters).scalars().all()
 
-    assert "idx_messages_search" in "\n".join(plan)
+    assert "idx_messages_fts" in "\n".join(plan)
 
 
 @pytest.mark.parametrize(("q", "trouvee"), [("julien", True), ("DUPONT pass", True), ("gouv", False)])
@@ -208,3 +207,32 @@ def test_la_recherche_dans_les_echanges_est_bornee_dans_le_temps():
         event.remove(get_engine(), "before_cursor_execute", capture)
 
     assert any("statement_timeout" in statement for statement in executed[:-1])
+
+
+@pytest.mark.parametrize(
+    ("q", "trouvee"),
+    [
+        ("candidat", True),
+        ("le candidat", True),
+        ("de la", True),
+        ("andida", False),
+    ],
+)
+def test_les_echanges_se_cherchent_par_mots_francais(client, q, trouvee):
+    conv = conversation("Combien de candidatures acceptées ?", title="Sujet")
+    store.add_message(conv.id, "assistant", "Trois candidats retenus")
+
+    assert (f"conv-{conv.id}" in search(client, q)) is trouvee
+
+
+@pytest.mark.parametrize("q", ["50%", "IAE_des"])
+def test_les_jokers_ne_jouent_pas_dans_le_titre(client, q):
+    conv = conversation("rien à voir", title="Les pass IAE des candidats, 50 points")
+
+    assert f"conv-{conv.id}" not in search(client, q)
+
+
+def test_un_fragment_du_titre_se_trouve_encore(client):
+    conv = conversation("rien à voir", title="Pilotage des candidatures")
+
+    assert f"conv-{conv.id}" in search(client, "andida")
