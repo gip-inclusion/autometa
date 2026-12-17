@@ -4,10 +4,12 @@ import json
 
 import pytest
 from sqlalchemy import event, text, true
+from sqlalchemy.exc import OperationalError
 
 from web.database import store
 from web.db import get_db, get_engine
 from web.models import Message, Tag
+from web.stores.tags import TagsMixin
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -170,3 +172,39 @@ def test_la_recherche_trouve_le_fil_slack_d_une_conversation():
     autre = store.create_conversation(user_id="camille@inclusion.gouv.fr")
     store.add_message(autre.id, "tool_result", "motrarissime dans une sortie d'outil")
     assert autre.id not in store.search_conversation_ids_by_keyword("motrarissime", true())
+
+
+def cancelled_query():
+    """The error Postgres raises when the statement timeout cancels a query."""
+    with get_db() as session:
+        session.execute(text("SET LOCAL statement_timeout = '10ms'"))
+        try:
+            session.execute(text("SELECT pg_sleep(1)"))
+        except OperationalError as error:
+            return error
+    raise AssertionError("pg_sleep was not cancelled")
+
+
+def test_une_recherche_trop_longue_est_interrompue_et_la_page_le_dit(client, mocker):
+    error = cancelled_query()
+    mocker.patch.object(TagsMixin, "search_conversation_ids_by_keyword", side_effect=error)
+
+    answer = client.get("/conversations", params={"q": "pass"}, headers=headers())
+
+    assert answer.status_code == 200
+    assert "a pris trop de temps et a été interrompue" in answer.text
+
+
+def test_la_recherche_dans_les_echanges_est_bornee_dans_le_temps():
+    executed = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        executed.append(statement.lower())
+
+    event.listen(get_engine(), "before_cursor_execute", capture)
+    try:
+        store.search_conversation_ids_by_keyword("candidats", true())
+    finally:
+        event.remove(get_engine(), "before_cursor_execute", capture)
+
+    assert any("statement_timeout" in statement for statement in executed[:-1])

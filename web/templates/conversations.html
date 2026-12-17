@@ -150,6 +150,12 @@
     </aside>
 
     <div class="conversation-list-wrapper">
+    {% if search_interrupted %}
+    <p class="search-interrupted text-muted" role="status">
+      <i class="ri-time-line" aria-hidden="true"></i>
+      La recherche dans les conversations a pris trop de temps et a été interrompue. Essayez des mots plus rares.
+    </p>
+    {% endif %}
     <div class="conversation-list" id="searchResultsList">
       {% if grouped_items %}
         {% for group_name, group_items in grouped_items.items() %}
