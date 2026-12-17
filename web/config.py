@@ -139,6 +139,11 @@ SESSION_SECRET = SESSION_SECRET or secrets.token_urlsafe(32)
 
 # Database: PostgreSQL via DATABASE_URL (required)
 DATABASE_URL = (os.getenv("DATABASE_URL") or "").replace("postgres://", "postgresql://")
+# Connections each web process keeps open, and how many more it may open under load. Pages, the turns being played and
+# the dashboards share them: several slow queries at once used to take all five (16/12/2026). Their sum, times the
+# processes, stays under the database plan's connection limit (30 on Starter 512M, 120 on Starter 2G).
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE") or 2)
+DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW") or 3)
 
 SSE_MESSAGE_WAIT_TIMEOUT = float(os.getenv("AUTOMETA_SSE_MESSAGE_WAIT_TIMEOUT", "3"))
 SSE_MAX_SECONDS = float(os.getenv("AUTOMETA_SSE_MAX_SECONDS", "300"))

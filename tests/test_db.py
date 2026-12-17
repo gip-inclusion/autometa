@@ -36,3 +36,17 @@ def test_slow_query_listener_skips_below_threshold(mocker, caplog):
             conn.execute(text("SELECT 1"))
 
     assert not any(r.message == "db.slow_query" for r in caplog.records)
+
+
+def test_the_pool_takes_its_size_from_the_configuration(mocker):
+    import web.db
+
+    mocker.patch.object(web.db, "engine", None)
+    mocker.patch.object(web.db, "SessionLocal", None)
+    mocker.patch.object(web.db.config, "DB_POOL_SIZE", 7)
+    mocker.patch.object(web.db.config, "DB_MAX_OVERFLOW", 11)
+
+    engine = web.db.get_engine()
+
+    assert (engine.pool.size(), engine.pool._max_overflow) == (7, 11)
+    engine.dispose()
