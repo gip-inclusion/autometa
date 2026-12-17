@@ -69,7 +69,9 @@ vérifiées ».
   la série Chart.js ou `data-count` sur l'élément HTML — voir `docs/interactive-dashboards.md`,
   « Ce que `verify_dashboard` mesure ».
 
-Échelles et couleurs ne sont jugées que sur Chart.js ; un taux affiché dans un tableau n'est pas contrôlé.
+Échelles et couleurs ne sont jugées que sur Chart.js. Un axe Chart.js est lu comme un taux quand ses
+graduations ou son titre portent « % » : un taux écrit sans « % » (« Taux » seul, valeurs de 0 à 100)
+échappe au contrôle, comme un taux affiché dans un tableau.
 
 ## Conduite à tenir
 

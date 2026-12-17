@@ -41,8 +41,8 @@ def open_template(page: Page, tmp_path):
 
     with serve(directory) as url:
 
-        def open_with(rows: list[dict]) -> dict:
-            data = {"metadata": {"generated_at": "2026-01-02", "last_month": MONTHS[-1]}, "rows": rows}
+        def open_with(rows: list[dict], **metadata) -> dict:
+            data = {"metadata": {"generated_at": "2026-01-02", "last_month": MONTHS[-1], **metadata}, "rows": rows}
             (directory / "data.json").write_text(json.dumps(data))
             return observe(page, url)
 
@@ -147,6 +147,21 @@ def test_an_incomplete_period_is_not_compared(page: Page, open_template, missing
     expect(page.locator(".kpi-trend").first).to_contain_text("Pas de comparaison possible")
 
 
+def test_a_total_says_how_many_months_were_measured(page: Page, open_template):
+    open_template(make_rows(months=[m for m in MONTHS if not "2025-03" <= m <= "2025-06"]))
+
+    expect(page.locator(".kpi h2").first).to_have_text("Visites sur 8 mois mesurés sur 12")
+    expect(page.locator("#breakdown-title")).to_have_text("Visites par appareil sur 8 mois mesurés sur 12")
+
+
+def test_data_without_a_last_month_fails_loudly(page: Page, open_template):
+    observation = open_template(make_rows(), last_month=None)
+
+    assert any("metadata.last_month manquant" in error for error in errors(observation))
+    expect(page.locator("#error")).to_be_visible()
+    expect(page.locator("#empty")).to_be_hidden()
+
+
 def test_external_text_is_never_read_as_html(page: Page, open_template):
     open_template(make_rows(devices=(INJECTION, "Smartphone")))
 
@@ -166,12 +181,19 @@ def test_external_text_is_never_read_as_html(page: Page, open_template):
         ({"value": -150, "previous": -100, "better": "up"}, "▼ -50", "bad"),
         ({"value": 110, "previous": 0, "better": "up"}, "Pas de comparaison possible", ""),
         ({"value": 110, "previous": None, "better": "up"}, "Pas de comparaison possible", ""),
+        ({"value": 0.4, "previous": 0.5, "better": "up", "format": "formatPercent"}, "▼ -10 points vs avant", "bad"),
+        ({"value": 0.51, "previous": 0.5, "better": "up", "format": "formatPercent"}, "▲ +1 point vs avant", "good"),
+        ({"value": 0.1, "previous": 0, "better": "up", "format": "formatPercent"}, "▲ +10 points vs avant", "good"),
     ],
 )
 def test_a_figure_colours_its_change_by_what_is_good_for_it(page: Page, open_template, kpi, text, tone):
     open_template(make_rows())
     page.evaluate(
-        "kpi => renderKpis(document.getElementById('kpis'), [kpi])", {"label": "Délai", "comparison": "vs avant", **kpi}
+        """({format, ...kpi}) => {
+            const formats = {formatNumber, formatPercent};
+            renderKpis(document.getElementById('kpis'), [{...kpi, format: formats[format]}]);
+        }""",
+        {"label": "Délai", "comparison": "vs avant", **kpi},
     )
 
     trend = page.locator(".kpi-trend")

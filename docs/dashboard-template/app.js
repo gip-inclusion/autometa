@@ -57,13 +57,16 @@ function build(rawRows, lastMonth) {
         const selection = grouped.filter(row => !device || row.group === device);
         const visible = selection.filter(row => current.includes(row.month));
         const visits = sum(visible, 'visits');
+        const measured = current.filter(month => presentMonths.has(month)).length;
+        // Why: un total sur 8 mois mesurés ne se lit pas comme un total sur 12.
+        const span = measured === count ? `${count} mois` : `${measured} mois mesurés sur ${count}`;
 
         showResults(visits !== null);
         if (visits === null) return;
 
         renderKpis(document.getElementById('kpis'), [
             {
-                label: `Visites sur ${count} mois`,
+                label: `Visites sur ${span}`,
                 value: visits,
                 previous: before.length === count && total(selection, current) !== null ? total(selection, before) : null,
                 comparison: `vs les ${count} mois précédents`,
@@ -94,6 +97,7 @@ function build(rawRows, lastMonth) {
             'visits',
             'device',
         );
+        document.getElementById('breakdown-title').textContent = `Visites par appareil sur ${span}`;
         updateChart(
             breakdown,
             ranked.map(item => item.device),
@@ -127,6 +131,8 @@ function showResults(shown) {
 
 async function init() {
     const data = await loadData();
+    // Why: sans dernier mois attendu, aucune période ne se construit : la page dirait à tort « Aucune donnée ».
+    if (data.rows?.length && !data.metadata?.last_month) throw new Error('data.json : metadata.last_month manquant');
     document.getElementById('generated-at').textContent = data.metadata?.generated_at ?? 'date inconnue';
     if (data.rows?.length) build(data.rows, data.metadata.last_month);
     else showResults(false);

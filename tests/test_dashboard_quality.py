@@ -191,6 +191,7 @@ def test_dod_5_a_chartjs_series_or_label_drawn_in_the_canvas_is_judged(chart, ex
         (make_chart(axes=[make_axis(max=720)]), []),
         (make_chart(axes=[make_axis(max=100, low=80, high=81)]), []),
         (make_chart(axes=[make_axis(low=0, high=0)]), []),
+        (make_chart(axes=[make_axis(max=0, low=0, high=0)]), []),
         (make_chart(colours=8), []),
         (make_chart(colours=9), [("warning", "9 couleurs, 8 au plus restent distinctes")]),
         (
@@ -214,6 +215,7 @@ def test_dod_5_a_chartjs_series_or_label_drawn_in_the_canvas_is_judged(chart, ex
         "quarter-of-the-scale",
         "stable-high-rate",
         "all-zero",
+        "all-zero-on-a-flat-axis",
         "eight-colours",
         "nine-colours",
         "undeclared-count",

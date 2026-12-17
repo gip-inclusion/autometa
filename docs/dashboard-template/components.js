@@ -92,19 +92,24 @@ function mountFilters(container, filters, onChange) {
  * Chiffres clés : [{ label, value, previous, comparison, better, format, count }]. `comparison` nomme la référence
  * (« vs les 6 mois précédents ») ; `better` dit quel sens est bon : 'up', 'down', ou rien si aucun ne l'est.
  * `count` est l'effectif sur lequel un taux est calculé : il s'affiche, et `verify_dashboard` le contrôle.
+ * L'évolution d'un taux (`format: formatPercent`) s'écrit en points : de 50 % à 40 %, « -10 points ».
  */
 function renderKpis(container, kpis) {
     container.replaceChildren(
         ...kpis.map(({ label, value, previous, comparison, better, format = formatNumber, count }) => {
             const trend = element('p', { className: 'kpi-trend' });
-            if (isMissing(value) || isMissing(previous) || previous === 0) {
+            const rate = format === formatPercent;
+            if (isMissing(value) || isMissing(previous) || (!rate && previous === 0)) {
                 trend.textContent = `Pas de comparaison possible (${comparison})`;
             } else {
-                const change = (value - previous) / Math.abs(previous);
+                const change = rate ? (value - previous) * 100 : (value - previous) / Math.abs(previous);
                 const direction = change > 0 ? 'up' : 'down';
                 if (better && change !== 0) trend.classList.add(direction === better ? 'good' : 'bad');
                 const arrow = change === 0 ? '=' : change > 0 ? '▲ +' : '▼ ';
-                trend.textContent = `${arrow}${change === 0 ? '' : formatPercent(change)} ${comparison}`;
+                const amount = rate
+                    ? `${formatNumber(change)} ${Math.abs(change) < 2 ? 'point' : 'points'}`
+                    : formatPercent(change);
+                trend.textContent = `${arrow}${change === 0 ? '' : amount} ${comparison}`;
             }
             const figure = element('p', { className: 'kpi-value', textContent: format(value) });
             if (!isMissing(count)) figure.dataset.count = count;
