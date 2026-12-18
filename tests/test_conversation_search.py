@@ -264,3 +264,25 @@ def test_une_barre_oblique_inverse_dans_une_reponse_reste_du_texte(client):
 
     assert f"conv-{conv.id}" in search(client, "nadia")
     assert f"conv-{conv.id}" in search(client, "rapports")
+
+
+@pytest.mark.parametrize(
+    ("q", "trouvee"),
+    [
+        ("candi", True),
+        ("candidat", True),
+        ("accep", True),
+        ("123456789", True),
+        ("julien", True),
+        ("ca", False),
+        ("dupont", False),
+        ("metabase", False),
+    ],
+)
+def test_un_mot_vaut_pour_son_debut_des_trois_caracteres(client, q, trouvee):
+    conv = conversation("Combien de candidatures acceptées ?", title="Sujet")
+    store.add_message(
+        conv.id, "assistant", "SIRET 12345678901234, écrire à julien.dupont@inclusion.gouv.fr, voir /var/data/metabase"
+    )
+
+    assert (f"conv-{conv.id}" in search(client, q)) is trouvee

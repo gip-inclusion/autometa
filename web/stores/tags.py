@@ -3,7 +3,7 @@
 import re
 from typing import Optional
 
-from sqlalchemy import ColumnElement, Float, and_, case, cast, distinct, func, literal_column, or_, select
+from sqlalchemy import ColumnElement, Float, Text, and_, case, cast, distinct, func, literal_column, or_, select
 
 from lib.taxonomy import expand_implications, invert_implications, load_implications
 from web import access, config
@@ -21,6 +21,8 @@ from web.stores.records import Conversation, Report, Tag, conv_with_report_row, 
 
 # La configuration plein texte des échanges, écrite en constante comme dans l'index `idx_messages_fts`.
 FRENCH = literal_column("'french'::regconfig")
+# Pour relire en requête des termes déjà réduits par la configuration française, sans les réduire une seconde fois.
+SIMPLE = literal_column("'simple'::regconfig")
 
 
 def like_pattern(word: str) -> str:
@@ -318,7 +320,11 @@ class TagsMixin:
         )
         for word in query.split():
             like = like_pattern(word)
-            terms = func.plainto_tsquery(FRENCH, word)
+            # Why: la liste cherche pendant la frappe ; chaque terme de 3 caractères ou plus vaut pour son début (« candi »
+            # trouve « candidatures »). Les termes viennent de `plainto_tsquery`, découpés comme le texte indexé ; un
+            # terme plus court reste exact, sinon « le » vaudrait pour tout ce qui commence par « le ».
+            exact = cast(func.plainto_tsquery(FRENCH, word), Text)
+            terms = func.to_tsquery(SIMPLE, func.regexp_replace(exact, r"'([^']{3,})'( |$)", r"'\1':*\2", "g"))
             # Why: seuls les échanges et le fil Slack sont fouillés — les sorties d'outils pèsent l'essentiel de la table,
             # et l'index ne couvre que ces types.
             message_matches = ConvModel.id.in_(
