@@ -59,6 +59,9 @@ dependencies = [
     "slack-sdk>=3.48.0",
     "authlib>=1.9.11",
     "itsdangerous>=2.2.0",
+    "tokenizers>=0.22.2",
+    "huggingface-hub>=1.21.0",
+    "numpy>=2.4.6",
 ]
 
 [project.scripts]
@@ -94,6 +97,7 @@ dev = [
     "pre-commit>=4.6.1",
     "pytest-playwright>=0.7.1",
     "pytest-xdist>=3.8.0",
+    "safetensors>=0.8.0",
 ]
 
 # =============================================================================
