@@ -82,7 +82,13 @@ def test_ties_unknown_characters_and_added_tokens_give_the_tokenizer_s_own_piece
     ],
 )
 def test_the_real_model_gives_its_tokenizer_s_own_pieces(text):
-    folder = Path(snapshot_download(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"]))
+    folder = Path(
+        snapshot_download(
+            config.EMBEDDING_MODEL,
+            revision=config.EMBEDDING_MODEL_REVISION,
+            allow_patterns=["tokenizer.json", "model.safetensors"],
+        )
+    )
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
     encoder = Encoder(folder)
 

@@ -32,7 +32,11 @@ def prepare_embedding_model(stop_event: Event) -> None:
         if stop_event.is_set():
             return
         try:
-            folder = snapshot_download(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
+            folder = snapshot_download(
+                config.EMBEDDING_MODEL,
+                revision=config.EMBEDDING_MODEL_REVISION,
+                allow_patterns=["tokenizer.json", "model.safetensors"],
+            )
             _encoder = Encoder(Path(folder))
         except ValueError as refusal:
             logger.exception("Embedding model %s cannot be encoded from disk", config.EMBEDDING_MODEL)

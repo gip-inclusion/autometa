@@ -25,7 +25,11 @@ def test_preparation_fetches_the_files_once_and_writes_the_pieces(mocker, tmp_pa
     assert query_embedding.is_embedding_model_ready()
     query_embedding.prepare_embedding_model(stop)
 
-    load.assert_called_once_with(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
+    load.assert_called_once_with(
+        config.EMBEDDING_MODEL,
+        revision=config.EMBEDDING_MODEL_REVISION,
+        allow_patterns=["tokenizer.json", "model.safetensors"],
+    )
     assert list(tmp_path.glob("pieces-*.sqlite"))
     wait.assert_not_called()
 
@@ -78,7 +82,11 @@ def test_preparation_recovers_after_download_failures(mocker, caplog, tmp_path, 
     assert query_embedding.is_embedding_model_ready()
     assert list(tmp_path.glob("pieces-*.sqlite"))
     assert load.call_args_list == [
-        mocker.call(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
+        mocker.call(
+            config.EMBEDDING_MODEL,
+            revision=config.EMBEDDING_MODEL_REVISION,
+            allow_patterns=["tokenizer.json", "model.safetensors"],
+        )
         for _ in range(failures + 1)
     ]
     assert waiting.call_args_list == [mocker.call(delay) for delay in expected_delays]
@@ -121,7 +129,14 @@ def test_failed_preparation_logs_error_and_keeps_model_unavailable(mocker, caplo
     assert "Embedding model preparation failed after 3 attempts" in caplog.text
     assert (
         load.call_args_list
-        == [mocker.call(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])] * 3
+        == [
+            mocker.call(
+                config.EMBEDDING_MODEL,
+                revision=config.EMBEDDING_MODEL_REVISION,
+                allow_patterns=["tokenizer.json", "model.safetensors"],
+            )
+        ]
+        * 3
     )
     assert wait.call_args_list == [mocker.call(60), mocker.call(60)]
 

@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from web import config
 from web.conversation_embeddings import generate_conversation_embeddings as embeddings
 
 
@@ -279,7 +280,8 @@ def test_generate_embeddings_batches_normalized_embeddings(monkeypatch, mocker):
     )
     monkeypatch.setattr(embeddings, "load_candidate_messages", lambda connection, limit, start_at, end_at: rows)
     monkeypatch.setattr(embeddings, "prepare_messages", lambda loaded_rows: messages)
-    mocker.patch.object(embeddings.StaticModel, "from_pretrained", return_value=FakeModel())
+    download = mocker.patch.object(embeddings, "snapshot_download", return_value="/models/potion")
+    load = mocker.patch.object(embeddings.StaticModel, "from_pretrained", return_value=FakeModel())
 
     def fake_insert(connection, batch, batch_embeddings):
         inserted_batches.append((batch, batch_embeddings))
@@ -293,6 +295,8 @@ def test_generate_embeddings_batches_normalized_embeddings(monkeypatch, mocker):
     assert inserted_batches[0][1] == [[0.6, 0.8], [0.6, 0.8]]
     assert inserted_batches[1][1] == [[0.6, 0.8]]
     assert len(engine.connections) == 3
+    download.assert_called_once_with(config.EMBEDDING_MODEL, revision=config.EMBEDDING_MODEL_REVISION)
+    load.assert_called_once_with("/models/potion")
 
 
 def test_main_parses_arguments_and_calls_generate_embeddings(monkeypatch, mocker):
