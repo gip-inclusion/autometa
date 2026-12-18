@@ -7,6 +7,7 @@ from threading import Event
 
 import httpx
 from huggingface_hub import snapshot_download
+from sqlalchemy.exc import SQLAlchemyError
 
 from web import config
 from web.conversation_embeddings.encode import Encoder
@@ -31,8 +32,12 @@ def prepare_embedding_model(stop_event: Event) -> None:
         if stop_event.is_set():
             return
         try:
-            folder = Path(snapshot_download(config.EMBEDDING_MODEL))
-        except OSError, httpx.HTTPError:
+            folder = snapshot_download(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
+            _encoder = Encoder(Path(folder))
+        except ValueError:
+            logger.exception("Embedding model %s cannot be encoded from disk", config.EMBEDDING_MODEL)
+            return
+        except OSError, httpx.HTTPError, SQLAlchemyError:
             # Why: this optional background task must not interrupt the app if model preparation fails.
             if attempt == max_attempts:
                 logger.exception("Embedding model preparation failed after %d attempts", attempt)
@@ -48,11 +53,6 @@ def prepare_embedding_model(stop_event: Event) -> None:
             if stop_event.wait(delay):
                 return
             continue
-        try:
-            _encoder = Encoder(folder)
-        except ValueError:
-            logger.exception("Embedding model %s cannot be encoded from disk", config.EMBEDDING_MODEL)
-            return
         logger.info("Embedding model ready in %.2f seconds after %d attempt(s)", time.perf_counter() - started, attempt)
         return
 

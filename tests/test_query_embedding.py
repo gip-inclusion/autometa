@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from model2vec import StaticModel
 
-from tests.test_encode import make_model
+from tests.model2vec_model import make_model
 from web import config
 from web.conversation_embeddings import query_embedding
 from web.conversation_embeddings.encode import Encoder
@@ -25,8 +25,8 @@ def test_preparation_fetches_the_files_once_and_writes_the_pieces(mocker, tmp_pa
     assert query_embedding.is_embedding_model_ready()
     query_embedding.prepare_embedding_model(stop)
 
-    load.assert_called_once_with(config.EMBEDDING_MODEL)
-    assert (tmp_path / "pieces.sqlite").exists()
+    load.assert_called_once_with(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
+    assert list(tmp_path.glob("pieces-*.sqlite"))
     wait.assert_not_called()
 
 
@@ -41,7 +41,7 @@ def test_a_query_is_embedded_from_the_files_on_disk_and_normalized(mocker, tmp_p
 
 
 def test_a_model_that_cannot_be_encoded_from_disk_leaves_the_feature_off(mocker, caplog, tmp_path):
-    make_model(tmp_path, tensors={"embeddings": np.ones((2, 8), dtype=np.float32), "weights": np.ones(2)})
+    make_model(tmp_path, tensors={"embeddings": np.ones((40, 8), dtype=np.float32), "weights": np.ones(40)})
     mocker.patch.object(query_embedding, "_encoder", None)
     mocker.patch.object(query_embedding, "snapshot_download", return_value=str(tmp_path))
 
@@ -73,8 +73,11 @@ def test_preparation_recovers_after_download_failures(mocker, caplog, tmp_path, 
         query_embedding.prepare_embedding_model(stop)
 
     assert query_embedding.is_embedding_model_ready()
-    assert (tmp_path / "pieces.sqlite").exists()
-    assert load.call_args_list == [mocker.call(config.EMBEDDING_MODEL) for _ in range(failures + 1)]
+    assert list(tmp_path.glob("pieces-*.sqlite"))
+    assert load.call_args_list == [
+        mocker.call(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
+        for _ in range(failures + 1)
+    ]
     assert waiting.call_args_list == [mocker.call(delay) for delay in expected_delays]
     assert "retrying" in caplog.text
     assert "Embedding model ready" in caplog.text
@@ -84,6 +87,22 @@ def test_preparation_recovers_after_download_failures(mocker, caplog, tmp_path, 
 
     assert load.call_count == failures + 1
     assert waiting.call_count == failures
+
+
+def test_an_incomplete_download_is_fetched_again_rather_than_turning_the_feature_off(mocker, tmp_path):
+    incomplete, complete = tmp_path / "incomplete", tmp_path / "complete"
+    incomplete.mkdir()
+    complete.mkdir()
+    make_model(complete)
+    mocker.patch.object(query_embedding, "_encoder", None)
+    load = mocker.patch.object(query_embedding, "snapshot_download", side_effect=[str(incomplete), str(complete)])
+    stop = Event()
+    mocker.patch.object(stop, "wait", return_value=False)
+
+    query_embedding.prepare_embedding_model(stop)
+
+    assert query_embedding.is_embedding_model_ready()
+    assert load.call_count == 2
 
 
 @pytest.mark.parametrize("error", [OSError("download failed"), httpx.ConnectError("download failed")])
@@ -97,7 +116,10 @@ def test_failed_preparation_logs_error_and_keeps_model_unavailable(mocker, caplo
 
     assert not query_embedding.is_embedding_model_ready()
     assert "Embedding model preparation failed after 3 attempts" in caplog.text
-    assert load.call_args_list == [mocker.call(config.EMBEDDING_MODEL)] * 3
+    assert (
+        load.call_args_list
+        == [mocker.call(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])] * 3
+    )
     assert wait.call_args_list == [mocker.call(60), mocker.call(60)]
 
 

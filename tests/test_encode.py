@@ -1,52 +1,26 @@
 """Encodage d'un texte depuis les fichiers du modèle, à l'identique de model2vec."""
 
+import random
+from pathlib import Path
+
 import numpy as np
 import pytest
+from huggingface_hub import snapshot_download
 from model2vec import StaticModel
-from safetensors.numpy import save_file
-from tokenizers import Tokenizer, normalizers, pre_tokenizers
-from tokenizers.models import Unigram, WordLevel
+from sqlalchemy.exc import OperationalError
+from tokenizers import Tokenizer, pre_tokenizers
+from tokenizers.models import WordLevel
 
-from web.conversation_embeddings.encode import Encoder, build_pieces
-
-PIECES = [
-    ("[UNK]", -6.0),
-    ("▁", -3.0),
-    ("▁pass", -2.0),
-    ("▁iae", -2.0),
-    ("▁les", -2.0),
-    ("▁candidat", -3.0),
-    ("s", -2.5),
-    ("▁c", -4.0),
-    ("a", -4.5),
-    ("n", -4.5),
-    ("d", -4.5),
-    ("i", -4.5),
-    ("t", -4.5),
-    ("▁-", -2.5),
-    ("▁Saint", -3.0),
-    ("▁De", -3.5),
-    ("nis", -3.5),
-    ("De", -4.0),
-    ("x", -1.0),
-    ("xx", -2.0),
-    ("xxx", -3.0),
-    ("▁insertionprofessionnelle", -2.0),
-    ("professionnellement", -2.0),
-    ("ment", -3.0),
-]
+from tests.model2vec_model import PIECES, edit_tokenizer, make_model, unigram
+from web import config
+from web.conversation_embeddings.encode import SHORT, Encoder, build_pieces
 
 
-def make_model(folder, tokenizer=None, tensors=None):
-    """A tiny model2vec model on disk, its tokenizer built like potion-multilingual's."""
-    if tokenizer is None:
-        tokenizer = Tokenizer(Unigram(PIECES, unk_id=0, byte_fallback=False))
-        tokenizer.normalizer = normalizers.Sequence([normalizers.NFKC(), normalizers.Replace("-", " - ")])
-        tokenizer.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="always", split=False)
-    tokenizer.save(str(folder / "tokenizer.json"))
-    vectors = np.random.default_rng(3).normal(size=(tokenizer.get_vocab_size(), 8)).astype(np.float32)
-    save_file(tensors or {"embeddings": vectors}, str(folder / "model.safetensors"))
-    return tokenizer, vectors
+def random_texts(count):
+    """Texts drawn from the tiny model's pieces, unknown characters, added tokens and spaces."""
+    draw = random.Random(7)
+    parts = [piece.replace("▁", " ") for piece, _ in PIECES] + ["日", "z", "q", "w", "v", " ", "  ", "-", "Ｘ"]
+    return ["".join(draw.choices(parts, k=draw.randint(1, 40))) for _ in range(count)]
 
 
 @pytest.mark.parametrize(
@@ -59,9 +33,11 @@ def make_model(folder, tokenizer=None, tensors=None):
         "ＰＡＳＳ iae",
         "  pass   iae ",
         "",
+        "pass[UNK]iae [PAD] les",
         "pass " * 900,
         "pass " * 300 + "iae " * 300,
         "a " * 300 + "iae " * 300,
+        "[PAD]" * 600 + "iae",
     ],
 )
 def test_a_text_is_encoded_as_model2vec_encodes_it(tmp_path, text):
@@ -77,17 +53,40 @@ def test_a_text_is_encoded_as_model2vec_encodes_it(tmp_path, text):
     "text",
     [
         "xxxx xx",
+        "uvw",
         "candidat 日本語 xxxxx",
         "Saint-Denis De nis",
+        "foo[UNK]bar",
+        "x[PAD]y [UNK][UNK]",
         "insertionprofessionnelle",
         "insertionprofessionnellement",
         "x" * 40 + "professionnellementprofessionnellement",
+        *random_texts(300),
     ],
 )
-def test_tied_splits_and_unknown_characters_give_the_tokenizer_s_own_pieces_in_order(tmp_path, text):
+def test_ties_unknown_characters_and_added_tokens_give_the_tokenizer_s_own_pieces_in_order(tmp_path, text):
     tokenizer, _ = make_model(tmp_path)
 
     assert Encoder(tmp_path).tokens(text) == tokenizer.encode(text, add_special_tokens=False).ids
+
+
+@pytest.mark.external
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Combien de candidatures ont été acceptées à Lille-Roubaix en 2025 ?",
+        "anticonstitutionnellement internationalisation départementales",
+        "le token [UNK] et [PAD] ici, foo[UNK]bar",
+        "日本語のテキスト 😀 ﷺ ㍿ https://emplois.inclusion.beta.gouv.fr/company/1234/card?x=1",
+        "┌──────────────┐\n│ tableau │",
+    ],
+)
+def test_the_real_model_gives_its_tokenizer_s_own_pieces(text):
+    folder = Path(snapshot_download(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"]))
+    tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    encoder = Encoder(folder)
+
+    assert encoder.tokens(text) == tokenizer.encode(text[: encoder.cut], add_special_tokens=False).ids
 
 
 def test_the_pieces_are_written_once_per_model_folder(tmp_path):
@@ -96,7 +95,12 @@ def test_the_pieces_are_written_once_per_model_folder(tmp_path):
 
     Encoder(tmp_path)
 
-    assert (tmp_path / "pieces.sqlite").stat().st_mtime_ns == written
+    assert build_pieces(tmp_path).stat().st_mtime_ns == written
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "model.safetensors",
+        f"pieces-{SHORT}.sqlite",
+        "tokenizer.json",
+    ]
 
 
 def word_level():
@@ -106,26 +110,72 @@ def word_level():
     return tokenizer
 
 
-def spanning_pieces():
-    """A Unigram tokenizer with a piece that crosses a space."""
-    tokenizer = Tokenizer(Unigram([*PIECES, ("▁pass▁iae", -1.0)], unk_id=0, byte_fallback=False))
-    tokenizer.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="always", split=False)
-    return tokenizer
+def set_in(path, value):
+    """A change of the tokenizer's JSON that sets one nested field."""
+
+    def change(spec):
+        *parents, last = path
+        for key in parents:
+            spec = spec[key]
+        spec[last] = value
+
+    return change
 
 
-@pytest.mark.parametrize("tokenizer, reason", [(word_level(), "WordLevel"), (spanning_pieces(), "span a space")])
-def test_a_tokenizer_that_cannot_be_split_word_by_word_is_refused(tmp_path, tokenizer, reason):
+@pytest.mark.parametrize(
+    "tokenizer, change, reason",
+    [
+        (word_level(), None, "WordLevel"),
+        (unigram([*PIECES, ("▁pass▁iae", -1.0)]), None, "span a space"),
+        (None, set_in(["model", "unk_id"], None), "Unigram"),
+        (None, set_in(["model", "byte_fallback"], True), "Unigram"),
+        (None, set_in(["pre_tokenizer", "replacement"], "_"), "Unigram"),
+        (None, set_in(["normalizer"], None), "Unigram"),
+        (None, set_in(["added_tokens", 0, "lstrip"], True), "added tokens"),
+    ],
+)
+def test_a_tokenizer_that_cannot_be_split_word_by_word_is_refused_and_leaves_no_file(
+    tmp_path, tokenizer, change, reason
+):
     make_model(tmp_path, tokenizer)
+    if change:
+        edit_tokenizer(tmp_path, change)
 
     with pytest.raises(ValueError, match=reason):
         Encoder(tmp_path)
 
-    assert not (tmp_path / "pieces.sqlite").exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.safetensors", "tokenizer.json"]
 
 
-def test_a_model_with_weights_is_refused_rather_than_encoded_differently(tmp_path):
-    vectors = np.ones((len(PIECES), 8), dtype=np.float32)
-    make_model(tmp_path, tensors={"embeddings": vectors, "weights": np.ones(len(PIECES), dtype=np.float32)})
+def test_a_failed_build_leaves_no_partial_file(tmp_path):
+    make_model(tmp_path)
+    (tmp_path / "tokenizer.json").write_text('{"model": ')
 
-    with pytest.raises(ValueError, match="weights"):
+    with pytest.raises(OperationalError, match="malformed JSON"):
         Encoder(tmp_path)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.safetensors", "tokenizer.json"]
+
+
+@pytest.mark.parametrize(
+    "tensors, reason",
+    [
+        ({"embeddings": np.ones((len(PIECES), 8)), "weights": np.ones(len(PIECES))}, "weights"),
+        ({"embeddings": np.ones((len(PIECES), 8), dtype=np.float64)}, "unsupported model2vec tensors"),
+        ({"embeddings": np.ones((3, 8), dtype=np.float32)}, "3 rows"),
+    ],
+)
+def test_a_matrix_that_model2vec_would_read_differently_is_refused(tmp_path, tensors, reason):
+    make_model(tmp_path, tensors=tensors)
+
+    with pytest.raises(ValueError, match=reason):
+        Encoder(tmp_path)
+
+
+def test_the_text_is_cut_at_the_median_piece_length_of_an_even_vocabulary(tmp_path):
+    pieces = [("[PAD]", -6.0), ("[UNK]", -6.0), ("▁", -3.0), ("ab", -1.0), ("abc", -1.0), ("abcd", -1.0)]
+    tokenizer, vectors = make_model(tmp_path, unigram(pieces))
+    text = "abcd" * 384 + "ab" * 300
+    expected = StaticModel(vectors, tokenizer, normalize=True).encode([text])[0]
+
+    assert np.allclose(Encoder(tmp_path).encode(text), expected, atol=1e-6)
