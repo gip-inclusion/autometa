@@ -22,7 +22,7 @@ def upgrade() -> None:
         op.create_index(
             "idx_messages_fts",
             "messages",
-            [sa.text("to_tsvector('french'::regconfig, left(content, 100000))")],
+            [sa.text(r"to_tsvector('french'::regconfig, regexp_replace(left(content, 100000), '\\[nrt]', ' ', 'g'))")],
             unique=False,
             postgresql_using="gin",
             postgresql_where=SEARCHED,

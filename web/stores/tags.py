@@ -23,9 +23,14 @@ from web.stores.records import Conversation, Report, Tag, conv_with_report_row, 
 FRENCH = literal_column("'french'::regconfig")
 
 
+def like_pattern(word: str) -> str:
+    """Le motif ILIKE d'un mot, jokers `%` et `_` neutralisés."""
+    return f"%{re.sub(r'([\\%_])', r'\\\1', word)}%"
+
+
 def like_patterns(query: str) -> list[str]:
     """Un motif ILIKE par mot de la requête, jokers `%` et `_` neutralisés."""
-    return [f"%{re.sub(r'([\\%_])', r'\\\1', word)}%" for word in query.split()]
+    return [like_pattern(word) for word in query.split()]
 
 
 def matching_keys(session, link_model, key_column, tag_names: list[str]) -> set:
@@ -300,10 +305,20 @@ class TagsMixin:
         )
         # Why: le domaine commun des adresses ferait remonter toutes les conversations sur « gouv ».
         author = func.replace(ConvModel.user_id, "@inclusion.gouv.fr", "")
-        # Why: l'expression doit être celle de l'index `idx_messages_fts`, constantes comprises, pour qu'il serve ;
-        # Postgres refuse un vecteur de plus de 1 Mo, d'où le début du message seulement, comme dans l'index.
-        vector = func.to_tsvector(FRENCH, func.left(MsgModel.content, literal_column("100000")))
-        for word, like in zip(query.split(), like_patterns(query)):
+        # Why: l'expression doit être celle de l'index `idx_messages_fts`, constantes comprises, pour qu'il serve.
+        # Postgres refuse un vecteur de plus de 1 Mo, d'où le début du message seulement ; un fil Slack est rangé en JSON,
+        # où un retour à la ligne s'écrit `\n` et collerait son « n » au mot suivant.
+        vector = func.to_tsvector(
+            FRENCH,
+            func.regexp_replace(
+                func.left(MsgModel.content, literal_column("100000")),
+                literal_column(r"'\\[nrt]'"),
+                literal_column("' '"),
+                literal_column("'g'"),
+            ),
+        )
+        for word in query.split():
+            like = like_pattern(word)
             terms = func.plainto_tsquery(FRENCH, word)
             # Why: seuls les échanges et le fil Slack sont fouillés — les sorties d'outils pèsent l'essentiel de la table,
             # et l'index ne couvre que ces types.

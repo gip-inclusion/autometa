@@ -45,6 +45,9 @@ def search(client, q, extra=None):
         ("candidats pass", True),
         ("pass employeurs", False),
         ("50", True),
+        # Why: la ponctuation sépare les mots : « 50% » cherche « 50 », et « IAE_des » cherche « iae » (« des » est vide).
+        ("50%", True),
+        ("IAE_des", True),
         ("introuvable", False),
     ],
 )
@@ -244,3 +247,12 @@ def test_un_fragment_du_titre_se_trouve_encore(client):
     conv = conversation("rien à voir", title="Pilotage des candidatures")
 
     assert f"conv-{conv.id}" in search(client, "andida")
+
+
+def test_un_mot_apres_un_retour_a_la_ligne_d_un_fil_slack_se_trouve(client):
+    conv = conversation("une question")
+    thread = json.dumps({"messages": [{"author": "Camille", "text": "Bonjour\ncandidats retenus\n\ntransmis hier"}]})
+    store.add_message(conv.id, "slack_context", thread)
+
+    assert f"conv-{conv.id}" in search(client, "candidats")
+    assert f"conv-{conv.id}" in search(client, "transmis")
