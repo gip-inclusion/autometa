@@ -16,6 +16,7 @@ from web.models import Message as MsgModel
 from web.models import Report as ReportModel
 from web.models import ReportTag as ReportTagModel
 from web.models import Tag as TagModel
+from web.stores.history import STATEMENT_TIMEOUT
 from web.stores.records import Conversation, Report, Tag, conv_with_report_row, model_to_report, model_to_tag
 
 
@@ -313,6 +314,9 @@ class TagsMixin:
         if member:
             stmt = stmt.where(access.member_is(member))
         with get_db() as session:
+            # Why: un mot courant fait relire à l'index trigramme la plupart des messages, et plusieurs recherches à la fois
+            # prennent toutes les connexions du pool. Passé le délai, Postgres annule la requête.
+            session.execute(STATEMENT_TIMEOUT)
             return list(session.scalars(stmt.order_by(ConvModel.updated_at.desc()).limit(limit)))
 
     def list_ranked_conversations_with_tags(
