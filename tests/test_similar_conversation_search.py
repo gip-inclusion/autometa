@@ -165,3 +165,17 @@ def test_embedding_search_asks_the_index_for_as_many_neighbours_as_it_groups():
         event.remove(get_engine(), "before_cursor_execute", capture)
 
     assert any("hnsw.ef_search" in statement and "200" in str(parameters) for statement, parameters in executed)
+
+
+def test_a_long_conversation_near_the_query_does_not_crowd_out_the_others():
+    current = store.create_conversation(user_id=ALICE)
+    for n in range(250):
+        embed_message(current, f"message {n}", unit_vector(0))
+    near = [0.99, math.sqrt(1 - 0.99**2), *[0.0] * 254]
+    others = [store.create_conversation(user_id=ALICE) for _ in range(3)]
+    for conv in others:
+        embed_message(conv, "autre", near)
+
+    found = store.search_conversation_ids_by_embedding(unit_vector(0), 0.5, current.id, 3, true())
+
+    assert sorted(found) == sorted(conv.id for conv in others)

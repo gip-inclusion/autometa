@@ -266,35 +266,32 @@ class TagsMixin:
         readable: ColumnElement[bool],
     ) -> list[str]:
         """Ids des conversations que `readable` laisse passer les plus proches du sens de la requête, les plus proches d'abord."""
-        # Why: l'index HNSW ne sert qu'un « plus proches d'abord, les N premiers » sur les messages ; le regroupement par
-        # conversation et les droits de lecture se font ensuite, sur ces N. Sans lui, chaque appel lisait tous les
-        # vecteurs, 116 Mo sur un cache de 128 Mo (12/2026).
+        # Why: l'index HNSW sert un « plus proches d'abord, les N premiers » ; la conversation elle-même, les autres types
+        # et ce que `readable` refuse sont écartés dans ce parcours, et non après, sinon une conversation longue ou privée
+        # remplirait les N places. Sans l'index, chaque appel lisait tous les vecteurs, 116 Mo sur un cache de 128 Mo.
         distance = EmbeddingModel.embedding.op("<=>", return_type=Float)(
             cast(query_embedding, EmbeddingModel.embedding.type)
         )
         nearest = (
             select(EmbeddingModel.conversation_id.label("cid"), distance.label("distance"))
-            .where(EmbeddingModel.embedding_model == config.EMBEDDING_MODEL)
+            .join(ConvModel, ConvModel.id == EmbeddingModel.conversation_id)
+            .where(
+                EmbeddingModel.embedding_model == config.EMBEDDING_MODEL,
+                EmbeddingModel.conversation_id != exclude_id,
+                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
+                readable,
+            )
             .order_by(distance)
             .limit(NEAREST_MESSAGES)
             .subquery()
         )
         best = func.min(nearest.c.distance).label("distance")
-        stmt = (
-            select(nearest.c.cid, best)
-            .join(ConvModel, ConvModel.id == nearest.c.cid)
-            .where(
-                nearest.c.cid != exclude_id,
-                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
-                readable,
-            )
-            .group_by(nearest.c.cid)
-            .order_by(best)
-            .limit(limit)
-        )
+        stmt = select(nearest.c.cid, best).group_by(nearest.c.cid).order_by(best).limit(limit)
         with get_db() as session:
-            # Why: l'index rend au plus `ef_search` voisins (40 par défaut) ; il en faut autant que la limite demandée.
+            # Why: l'index rend au plus `ef_search` voisins (40 par défaut) avant les filtres ; le parcours itératif
+            # (pgvector 0.8) continue jusqu'à en avoir assez qui passent. L'ordre approché est refait par `best`.
             session.execute(text("SELECT set_config('hnsw.ef_search', :n, true)"), {"n": str(NEAREST_MESSAGES)})
+            session.execute(text("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)"))
             rows = session.execute(stmt).all()
         return [row.cid for row in rows if row.distance <= max_distance]
 
