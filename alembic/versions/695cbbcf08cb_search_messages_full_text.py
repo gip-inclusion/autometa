@@ -22,7 +22,12 @@ def upgrade() -> None:
         op.create_index(
             "idx_messages_fts",
             "messages",
-            [sa.text(r"to_tsvector('french'::regconfig, regexp_replace(left(content, 100000), '\\[nrt]', ' ', 'g'))")],
+            [
+                sa.text(
+                    r"to_tsvector('french'::regconfig, CASE WHEN type = 'slack_context' THEN regexp_re"
+                    r"place(left(content, 100000), '\\[nrt]', ' ', 'g') ELSE left(content, 100000) END)"
+                )
+            ],
             unique=False,
             postgresql_using="gin",
             postgresql_where=SEARCHED,

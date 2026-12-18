@@ -256,3 +256,11 @@ def test_un_mot_apres_un_retour_a_la_ligne_d_un_fil_slack_se_trouve(client):
 
     assert f"conv-{conv.id}" in search(client, "candidats")
     assert f"conv-{conv.id}" in search(client, "transmis")
+
+
+def test_une_barre_oblique_inverse_dans_une_reponse_reste_du_texte(client):
+    conv = conversation("une question")
+    store.add_message(conv.id, "assistant", r"Le fichier est dans C:\temp\rapports\nadia, et a \neq b.")
+
+    assert f"conv-{conv.id}" in search(client, "nadia")
+    assert f"conv-{conv.id}" in search(client, "rapports")

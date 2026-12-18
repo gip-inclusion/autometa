@@ -306,16 +306,15 @@ class TagsMixin:
         # Why: le domaine commun des adresses ferait remonter toutes les conversations sur « gouv ».
         author = func.replace(ConvModel.user_id, "@inclusion.gouv.fr", "")
         # Why: l'expression doit être celle de l'index `idx_messages_fts`, constantes comprises, pour qu'il serve.
-        # Postgres refuse un vecteur de plus de 1 Mo, d'où le début du message seulement ; un fil Slack est rangé en JSON,
-        # où un retour à la ligne s'écrit `\n` et collerait son « n » au mot suivant.
+        # Postgres refuse un vecteur de plus de 1 Mo, d'où le début du message seulement. Un fil Slack est rangé en JSON,
+        # où un retour à la ligne s'écrit `\n` et collerait son « n » au mot suivant ; ailleurs une barre oblique
+        # inverse est du texte (LaTeX, chemins Windows) et reste telle quelle.
+        start = func.left(MsgModel.content, literal_column("100000"))
+        unescaped = func.regexp_replace(
+            start, literal_column(r"'\\[nrt]'"), literal_column("' '"), literal_column("'g'")
+        )
         vector = func.to_tsvector(
-            FRENCH,
-            func.regexp_replace(
-                func.left(MsgModel.content, literal_column("100000")),
-                literal_column(r"'\\[nrt]'"),
-                literal_column("' '"),
-                literal_column("'g'"),
-            ),
+            FRENCH, case((MsgModel.type == literal_column("'slack_context'"), unescaped), else_=start)
         )
         for word in query.split():
             like = like_pattern(word)
