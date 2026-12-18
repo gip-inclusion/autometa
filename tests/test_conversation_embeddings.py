@@ -295,7 +295,11 @@ def test_generate_embeddings_batches_normalized_embeddings(monkeypatch, mocker):
     assert inserted_batches[0][1] == [[0.6, 0.8], [0.6, 0.8]]
     assert inserted_batches[1][1] == [[0.6, 0.8]]
     assert len(engine.connections) == 3
-    download.assert_called_once_with(config.EMBEDDING_MODEL, revision=config.EMBEDDING_MODEL_REVISION)
+    download.assert_called_once_with(
+        config.EMBEDDING_MODEL,
+        revision=config.EMBEDDING_MODEL_REVISION,
+        allow_patterns=["config.json", "tokenizer.json", "model.safetensors"],
+    )
     load.assert_called_once_with("/models/potion")
 
 
