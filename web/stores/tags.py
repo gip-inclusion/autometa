@@ -21,13 +21,22 @@ from web.stores.records import Conversation, Report, Tag, conv_with_report_row, 
 
 # La configuration plein texte des échanges, écrite en constante comme dans l'index `idx_messages_fts`.
 FRENCH = literal_column("'french'::regconfig")
-# Pour relire en requête des termes déjà réduits par la configuration française, sans les réduire une seconde fois.
+# Sans réduction ni mots vides : relit les termes déjà réduits par la configuration française, et découpe le mot tel
+# qu'il est tapé.
 SIMPLE = literal_column("'simple'::regconfig")
 
 
 def like_pattern(word: str) -> str:
     """Le motif ILIKE d'un mot, jokers `%` et `_` neutralisés."""
     return f"%{re.sub(r'([\\%_])', r'\\\1', word)}%"
+
+
+def started(config: ColumnElement, word: str) -> ColumnElement:
+    """Les termes du mot découpés selon `config`, chacun de 3 caractères ou plus valant pour son début."""
+    # Why: la liste cherche pendant la frappe (« candi » trouve « candidatures »). Un terme plus court reste exact, sinon
+    # « le » vaudrait pour tout ce qui commence par « le ».
+    exact = cast(func.plainto_tsquery(config, word), Text)
+    return func.to_tsquery(SIMPLE, func.regexp_replace(exact, r"'([^']{3,})'( |$)", r"'\1':*\2", "g"))
 
 
 def like_patterns(query: str) -> list[str]:
@@ -318,37 +327,40 @@ class TagsMixin:
         vector = func.to_tsvector(
             FRENCH, case((MsgModel.type == literal_column("'slack_context'"), unescaped), else_=start)
         )
-        for word in query.split():
-            like = like_pattern(word)
-            # Why: la liste cherche pendant la frappe ; chaque terme de 3 caractères ou plus vaut pour son début (« candi »
-            # trouve « candidatures »). Les termes viennent de `plainto_tsquery`, découpés comme le texte indexé ; un
-            # terme plus court reste exact, sinon « le » vaudrait pour tout ce qui commence par « le ».
-            exact = cast(func.plainto_tsquery(FRENCH, word), Text)
-            terms = func.to_tsquery(SIMPLE, func.regexp_replace(exact, r"'([^']{3,})'( |$)", r"'\1':*\2", "g"))
-            # Why: seuls les échanges et le fil Slack sont fouillés — les sorties d'outils pèsent l'essentiel de la table,
-            # et l'index ne couvre que ces types.
-            message_matches = ConvModel.id.in_(
-                select(MsgModel.conversation_id).where(
-                    MsgModel.type.in_(("user", "assistant", "slack_context")), vector.op("@@")(terms)
-                )
-            )
-            # Why: un mot vide (« le », « de ») ne donne aucun terme ; il ne doit ni tout écarter ni rien exiger.
-            stmt = stmt.where(
-                or_(
-                    func.numnode(terms) == 0,
-                    ConvModel.title.ilike(like, escape="\\"),
-                    author.ilike(like, escape="\\"),
-                    message_matches,
-                )
-            )
-        if user_id:
-            stmt = stmt.where(ConvModel.user_id == user_id)
-        if member:
-            stmt = stmt.where(access.member_is(member))
+        searched = ("user", "assistant", "slack_context")
+        words = query.split()
         with get_db() as session:
             # Why: plusieurs recherches lentes à la fois prenaient toutes les connexions du pool ; quel que soit l'index,
             # une recherche n'en garde jamais une plus longtemps. Passé le délai, Postgres annule la requête.
             session.execute(STATEMENT_TIMEOUT)
+            counts = (
+                session.execute(select(*(func.numnode(func.plainto_tsquery(FRENCH, w)) for w in words))).one()
+                if words
+                else ()
+            )
+            # Why: un mot vide (« le », « de ») ne donne aucun terme. Parmi d'autres mots, il est ignoré, comme le fait
+            # Postgres ; seul, il est cherché comme avant le plein texte, en sous-chaîne, plutôt que de tout renvoyer.
+            substring = not any(counts)
+            for word, count in zip(words, counts):
+                if count == 0 and not substring:
+                    continue
+                like = like_pattern(word)
+                if substring:
+                    found = MsgModel.content.ilike(like, escape="\\")
+                else:
+                    found = or_(vector.op("@@")(started(FRENCH, word)), vector.op("@@")(started(SIMPLE, word)))
+                # Why: seuls les échanges et le fil Slack sont fouillés — les sorties d'outils pèsent l'essentiel de la
+                # table, et l'index ne couvre que ces types.
+                message_matches = ConvModel.id.in_(
+                    select(MsgModel.conversation_id).where(MsgModel.type.in_(searched), found)
+                )
+                stmt = stmt.where(
+                    or_(ConvModel.title.ilike(like, escape="\\"), author.ilike(like, escape="\\"), message_matches)
+                )
+            if user_id:
+                stmt = stmt.where(ConvModel.user_id == user_id)
+            if member:
+                stmt = stmt.where(access.member_is(member))
             return list(session.scalars(stmt.order_by(ConvModel.updated_at.desc()).limit(limit)))
 
     def list_ranked_conversations_with_tags(

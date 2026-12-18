@@ -225,13 +225,19 @@ def test_la_recherche_dans_les_echanges_est_bornee_dans_le_temps():
     [
         ("candidat", True),
         ("le candidat", True),
-        ("de la", True),
         ("andida", False),
     ],
 )
 def test_les_echanges_se_cherchent_par_mots_francais(client, q, trouvee):
     conv = conversation("Combien de candidatures acceptées ?", title="Sujet")
     store.add_message(conv.id, "assistant", "Trois candidats retenus")
+
+    assert (f"conv-{conv.id}" in search(client, q)) is trouvee
+
+
+@pytest.mark.parametrize(("q", "trouvee"), [("été", True), ("pas", False)])
+def test_une_recherche_faite_seulement_de_mots_vides_les_cherche_en_sous_chaine(client, q, trouvee):
+    conv = conversation("Les candidatures de l'été", title="Sujet")
 
     assert (f"conv-{conv.id}" in search(client, q)) is trouvee
 
@@ -272,6 +278,8 @@ def test_une_barre_oblique_inverse_dans_une_reponse_reste_du_texte(client):
         ("candi", True),
         ("candidat", True),
         ("accep", True),
+        ("ins", True),
+        ("gén", True),
         ("123456789", True),
         ("julien", True),
         ("ca", False),
@@ -282,7 +290,10 @@ def test_une_barre_oblique_inverse_dans_une_reponse_reste_du_texte(client):
 def test_un_mot_vaut_pour_son_debut_des_trois_caracteres(client, q, trouvee):
     conv = conversation("Combien de candidatures acceptées ?", title="Sujet")
     store.add_message(
-        conv.id, "assistant", "SIRET 12345678901234, écrire à julien.dupont@inclusion.gouv.fr, voir /var/data/metabase"
+        conv.id,
+        "assistant",
+        "SIRET 12345678901234, écrire à julien.dupont@inclusion.gouv.fr, voir /var/data/metabase. Insertion, "
+        "généralement.",
     )
 
     assert (f"conv-{conv.id}" in search(client, q)) is trouvee
