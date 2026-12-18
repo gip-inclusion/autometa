@@ -5,6 +5,7 @@ import math
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from huggingface_hub import snapshot_download
 from model2vec import StaticModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -218,7 +219,12 @@ def generate_embeddings(limit, batch_size, days_ago=None):
         return
 
     logger.info("Loading embedding model: %s", config.EMBEDDING_MODEL)
-    model = StaticModel.from_pretrained(config.EMBEDDING_MODEL)
+    folder = snapshot_download(
+        config.EMBEDDING_MODEL,
+        revision=config.EMBEDDING_MODEL_REVISION,
+        allow_patterns=["config.json", "tokenizer.json", "model.safetensors"],
+    )
+    model = StaticModel.from_pretrained(folder)
 
     logger.info("Generating embeddings for %s messages", len(messages))
 
