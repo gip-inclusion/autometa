@@ -326,8 +326,8 @@ class TagsMixin:
         if member:
             stmt = stmt.where(access.member_is(member))
         with get_db() as session:
-            # Why: several slow searches at once held every connection of the pool for minutes (16/12/2026); whatever
-            # the index, a search must never hold one longer than this. Past the limit Postgres cancels the query.
+            # Why: plusieurs recherches lentes à la fois prenaient toutes les connexions du pool ; quel que soit l'index,
+            # une recherche n'en garde jamais une plus longtemps. Passé le délai, Postgres annule la requête.
             session.execute(STATEMENT_TIMEOUT)
             return list(session.scalars(stmt.order_by(ConvModel.updated_at.desc()).limit(limit)))
 

@@ -194,6 +194,14 @@ def test_une_recherche_trop_longue_est_interrompue_et_la_page_le_dit(client, moc
     assert "a pris trop de temps et a été interrompue" in answer.text
 
 
+def test_une_autre_erreur_de_la_base_pendant_la_recherche_remonte(client, mocker):
+    error = OperationalError("SELECT", {}, mocker.Mock(pgcode="08006"))
+    mocker.patch.object(TagsMixin, "search_conversation_ids_by_keyword", side_effect=error)
+
+    with pytest.raises(OperationalError):
+        client.get("/conversations", params={"q": "pass"}, headers=headers())
+
+
 def test_la_recherche_dans_les_echanges_est_bornee_dans_le_temps():
     executed = []
 
