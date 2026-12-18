@@ -87,7 +87,7 @@ def rendered_blocks():
     """Chaque test rend ses propres blocs : le cache des blocs terminés vit autant que le processus."""
     from web import conversation_html
 
-    conversation_html.rendered.clear()
+    conversation_html.block_cache.clear()
 
 
 @pytest.fixture(autouse=True)

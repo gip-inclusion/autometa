@@ -296,21 +296,21 @@ class RenderedBlocks:
 
 
 # Why: 32 Mo of HTML per worker is a few hundred long answers; the keys hold a digest of the text, never the text.
-rendered = RenderedBlocks(32 * 1024 * 1024)
+block_cache = RenderedBlocks(32 * 1024 * 1024)
 
 
 def finished_block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
     """A block, rendered once per worker when its turn is over: a finished block never changes, a partial one does."""
     if partial:
         return block(conv_id, kind, parts, partial, alone)
-    digest = hashlib.sha256("".join(content for _, content in parts).encode()).digest()
+    digest = hashlib.sha256("\0".join(content for _, content in parts).encode()).digest()
     key = (conv_id, kind, tuple(message_id for message_id, _ in parts), digest, alone)
-    if (shown := rendered.get(key)) is not None:
+    if (shown := block_cache.get(key)) is not None:
         return shown
     shown = block(conv_id, kind, parts, False, alone)
     # Why: a renderer's failure can be passing (a recursion limit depends on the caller's stack); its fallback is not kept.
     if not shown.get("unreadable"):
-        rendered.put(key, shown)
+        block_cache.put(key, shown)
     return shown
 
 
