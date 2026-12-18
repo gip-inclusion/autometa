@@ -32,12 +32,6 @@ def anchors(html: str) -> list[str]:
     return re.findall(r'data-anchor="([^"]+)"', html)
 
 
-@pytest.fixture(autouse=True)
-def fresh_block_cache():
-    """Each test renders its own blocks: the cache of finished blocks lives as long as the process."""
-    conversation_html.cached_block.cache_clear()
-
-
 def test_consecutive_agent_messages_make_one_block_until_a_tool_call_or_a_question():
     messages = [
         (1, "user", "Question"),
@@ -850,3 +844,46 @@ def test_a_finished_answer_is_rendered_once_a_partial_one_at_each_reading(mocker
         thread(CONV, messages, question=question)
 
     assert rendering.call_count == renders
+
+
+def test_a_finished_answer_whose_text_changed_is_rendered_again(mocker):
+    rendering = mocker.spy(conversation_html, "answer_block")
+
+    thread(CONV, [(1, "user", "Question"), (2, "assistant", "Première version")])
+    shown = thread(CONV, [(1, "user", "Question"), (2, "assistant", "Seconde version")])
+
+    assert rendering.call_count == 2
+    assert "Seconde version" in shown["blocks"][1]["html"]
+
+
+def test_a_block_that_could_not_be_rendered_is_not_kept(mocker):
+    mocker.patch.object(conversation_html, "answer_block", side_effect=[RecursionError, {"html": "rendu"}])
+    messages = [(1, "user", "Question"), (2, "assistant", "Réponse")]
+
+    first = thread(CONV, messages)["blocks"][1]["html"]
+    second = thread(CONV, messages)["blocks"][1]["html"]
+
+    assert first.startswith("<pre>")
+    assert second == "rendu"
+
+
+def test_the_cache_drops_the_least_recently_read_blocks_past_its_budget():
+    blocks = conversation_html.RenderedBlocks(budget=160)
+    for n in range(16):
+        blocks.put(("k", n), {"html": "x" * 10})
+    blocks.get(("k", 0))
+
+    blocks.put(("k", 16), {"html": "x" * 10})
+
+    assert blocks.get(("k", 1)) is None
+    assert blocks.get(("k", 0)) is not None
+    assert blocks.get(("k", 16)) is not None
+    assert blocks.size == 160
+
+
+def test_the_cache_does_not_keep_a_block_bigger_than_a_sixteenth_of_its_budget():
+    blocks = conversation_html.RenderedBlocks(budget=160)
+
+    blocks.put(("k", 0), {"html": "x" * 11})
+
+    assert blocks.get(("k", 0)) is None

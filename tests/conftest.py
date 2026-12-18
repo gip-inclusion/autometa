@@ -83,6 +83,14 @@ def _s3_default_404(mocker):
 
 
 @pytest.fixture(autouse=True)
+def rendered_blocks():
+    """Chaque test rend ses propres blocs : le cache des blocs terminés vit autant que le processus."""
+    from web import conversation_html
+
+    conversation_html.rendered.clear()
+
+
+@pytest.fixture(autouse=True)
 def seen(request, mocker):
     """Hors intégration, le passage d'une personne n'est pas écrit : la table users demande une base."""
     if not (request.node.get_closest_marker("integration") or request.node.get_closest_marker("e2e")):
