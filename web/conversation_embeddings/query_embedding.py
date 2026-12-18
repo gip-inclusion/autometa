@@ -9,7 +9,7 @@ import httpx
 from huggingface_hub import snapshot_download
 from sqlalchemy.exc import SQLAlchemyError
 
-from web import config
+from web import alerts, config
 from web.conversation_embeddings.encode import Encoder
 from web.conversation_embeddings.generate_conversation_embeddings import normalize_embedding
 
@@ -34,8 +34,12 @@ def prepare_embedding_model(stop_event: Event) -> None:
         try:
             folder = snapshot_download(config.EMBEDDING_MODEL, allow_patterns=["tokenizer.json", "model.safetensors"])
             _encoder = Encoder(Path(folder))
-        except ValueError:
+        except ValueError as refusal:
             logger.exception("Embedding model %s cannot be encoded from disk", config.EMBEDDING_MODEL)
+            alerts.notify_alert_channel(
+                f"Suggestions de conversations similaires coupées : le modèle {config.EMBEDDING_MODEL} "
+                f"ne peut pas être lu depuis le disque ({refusal})."
+            )
             return
         except OSError, httpx.HTTPError, SQLAlchemyError:
             # Why: this optional background task must not interrupt the app if model preparation fails.

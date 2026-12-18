@@ -45,10 +45,13 @@ def test_a_model_that_cannot_be_encoded_from_disk_leaves_the_feature_off(mocker,
     mocker.patch.object(query_embedding, "_encoder", None)
     mocker.patch.object(query_embedding, "snapshot_download", return_value=str(tmp_path))
 
+    alert = mocker.patch.object(query_embedding.alerts, "notify_alert_channel")
+
     query_embedding.prepare_embedding_model(Event())
 
     assert not query_embedding.is_embedding_model_ready()
     assert "cannot be encoded from disk" in caplog.text
+    assert "weights" in alert.call_args.args[0]
 
 
 @pytest.mark.parametrize("failures, expected_delays", [(1, [60]), (2, [60, 60])])
