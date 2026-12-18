@@ -487,7 +487,9 @@ def render(conv: dict, messages: list[dict], context: list[dict], previous: list
             lines.append(f"\n### {head} TOOL_USE {tool}\n{body(text, 3500, 500)}")
         else:
             lines.append(f"\n### {head} TOOL_RESULT (len={m['len']})\n{body(text, 3500, 800)}")
-    return scrub("\n".join(lines))
+    # Why: chaque texte libre arrive masqué (titre, corps, incidents déjà relevés) ; masquer la transcription entière
+    # lirait parfois l'identifiant et la date d'un en-tête comme un NIR, et l'auditeur perdrait le message visé.
+    return "\n".join(lines)
 
 
 def write_batches(index: list[dict], count: int, out: Path) -> list[dict]:

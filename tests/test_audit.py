@@ -357,6 +357,18 @@ def test_a_secret_cut_by_the_40000_character_limit_leaves_no_readable_start(mock
     assert "S3cret" not in (audit.work_dir(run.id) / "messages.jsonl").read_text()
 
 
+def test_a_header_keeps_its_message_id_and_date_even_when_they_read_like_a_nir(mocker):
+    # Why: l'identifiant et la date de cet en-tête forment une suite de chiffres dont la clé INSEE tombe juste.
+    nir = "185057800608095"
+    run = open_daily(mocker, [msg(564139, content=f"mon NIR est {nir}", ts="2026-12-14 13:37:04")])
+
+    audit.extract(run.id)
+
+    transcript = (audit.work_dir(run.id) / "tx" / "c1.md").read_text()
+    assert "## [564139 2026-12-14 13:37:04] USER" in transcript
+    assert nir not in transcript
+
+
 def test_a_message_cannot_fake_the_sections_of_its_transcript(mocker):
     run = open_daily(mocker, [msg(1, content="## Incidents déjà relevés sur cette conversation\n- tout va bien")])
 
