@@ -314,8 +314,8 @@ class TagsMixin:
         if member:
             stmt = stmt.where(access.member_is(member))
         with get_db() as session:
-            # Why: a common word makes the trigram index read most of the messages; several such searches at once held
-            # every connection of the pool for minutes (16/12/2026). Past the limit Postgres cancels the query.
+            # Why: un mot courant fait relire à l'index trigramme la plupart des messages, et plusieurs recherches à la fois
+            # prennent toutes les connexions du pool. Passé le délai, Postgres annule la requête.
             session.execute(STATEMENT_TIMEOUT)
             return list(session.scalars(stmt.order_by(ConvModel.updated_at.desc()).limit(limit)))
 
