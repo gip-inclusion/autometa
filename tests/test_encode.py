@@ -1,6 +1,7 @@
 """Encodage d'un texte depuis les fichiers du modèle, à l'identique de model2vec."""
 
 import random
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -185,3 +186,30 @@ def test_the_text_is_cut_at_the_median_piece_length_of_an_even_vocabulary(tmp_pa
     expected = StaticModel(vectors, tokenizer, normalize=True).encode([text])[0]
 
     assert np.allclose(Encoder(tmp_path).encode(text), expected, atol=1e-6)
+
+
+def test_many_threads_can_encode_at_once(tmp_path):
+    tokenizer, vectors = make_model(tmp_path)
+    encoder = Encoder(tmp_path)
+    expected = StaticModel(vectors, tokenizer, normalize=True).encode(["pass iae les candidats"])[0]
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(lambda _: encoder.encode("pass iae les candidats"), range(600)))
+
+    assert all(np.allclose(result, expected, atol=1e-6) for result in results)
+
+
+def test_a_tokenizer_without_added_tokens_is_encoded_as_model2vec_encodes_it(tmp_path):
+    tokenizer, vectors = make_model(tmp_path, unigram(added=()))
+    expected = StaticModel(vectors, tokenizer, normalize=True).encode(["pass iae"])[0]
+
+    assert np.allclose(Encoder(tmp_path).encode("pass iae"), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("content", [b"", b"\x05", b'\x10\x00\x00\x00\x00\x00\x00\x00{"embed'])
+def test_a_truncated_matrix_file_is_a_reading_failure_to_retry(tmp_path, content):
+    make_model(tmp_path)
+    (tmp_path / "model.safetensors").write_bytes(content)
+
+    with pytest.raises(OSError, match="unreadable safetensors header"):
+        Encoder(tmp_path)

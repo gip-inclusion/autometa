@@ -40,12 +40,12 @@ PIECES = [
 ]
 
 
-def unigram(pieces=PIECES):
+def unigram(pieces=PIECES, added=("[PAD]", "[UNK]")):
     """A Unigram tokenizer with Metaspace pre-tokenization and two special added tokens, as in potion-multilingual."""
     tokenizer = Tokenizer(Unigram(pieces, unk_id=1, byte_fallback=False))
     tokenizer.normalizer = normalizers.Sequence([normalizers.NFKC(), normalizers.Replace("-", " - ")])
     tokenizer.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="always", split=False)
-    tokenizer.add_special_tokens(["[PAD]", "[UNK]"])
+    tokenizer.add_special_tokens(list(added))
     return tokenizer
 
 

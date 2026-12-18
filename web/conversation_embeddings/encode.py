@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 from tokenizers import Tokenizer
 
 # model2vec's default for `StaticModel.encode`: tokens past this many are dropped.
@@ -105,9 +106,13 @@ def build_pieces(folder: Path) -> Path:
 
 def rows_location(path: Path) -> tuple[int, int, int]:
     """Where the embedding matrix starts in its safetensors file, its number of rows and of floats per row."""
-    with path.open("rb") as file:
-        size = struct.unpack("<Q", file.read(8))[0]
-        header = json.loads(file.read(size))
+    try:
+        with path.open("rb") as file:
+            size = struct.unpack("<Q", file.read(8))[0]
+            header = json.loads(file.read(size))
+    except (struct.error, ValueError) as error:
+        # Why: a truncated or half-downloaded file is a reading failure worth retrying, not a refused format.
+        raise OSError(f"unreadable safetensors header in {path}: {error}") from error
     tensors = {name: tensor for name, tensor in header.items() if name != "__metadata__"}
     # Why: weights or a token mapping change how model2vec averages the rows; this encoder only reproduces a bare matrix.
     if set(tensors) != {"embeddings"} or tensors["embeddings"]["dtype"] != "F32":
@@ -121,14 +126,18 @@ class Encoder:
 
     def __init__(self, folder: Path):
         pieces = build_pieces(folder).as_uri()
+        # Why: with a `creator`, SQLAlchemy takes the engine for an in-memory database and shares 5 connections between
+        # threads, closing one that another thread is still reading: SQLite then crashes the process.
         self.pieces = create_engine(
-            "sqlite://", creator=lambda: sqlite3.connect(f"{pieces}?mode=ro", uri=True, check_same_thread=False)
+            "sqlite://",
+            creator=lambda: sqlite3.connect(f"{pieces}?mode=ro", uri=True, check_same_thread=False),
+            poolclass=NullPool,
         )
         self.matrix = folder / "model.safetensors"
         self.offset, rows, self.width = rows_location(self.matrix)
         with self.pieces.connect() as db:
             meta = {key: json.loads(value) for key, value in db.execute(text("select key, value from meta"))}
-        if rows < max(meta["count"], *(token + 1 for token in meta["added"].values())):
+        if rows < max([meta["count"], *(token + 1 for token in meta["added"].values())]):
             raise ValueError(f"the matrix has {rows} rows for {meta['count']} pieces")
         self.rules = Tokenizer.from_str(meta["rules"])
         self.cut = MAX_TOKENS * meta["median"]
