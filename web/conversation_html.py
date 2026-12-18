@@ -295,15 +295,16 @@ class RenderedBlocks:
             self.size = 0
 
 
-# Why: 32 Mo of HTML per worker is a few hundred long answers; the keys hold a digest of the text, never the text.
-block_cache = RenderedBlocks(32 * 1024 * 1024)
+# Why: 16 million characters of HTML per worker (32 to 64 MB once in memory) is a few hundred long answers; the keys
+# hold a digest of the text, never the text.
+block_cache = RenderedBlocks(16 * 1024 * 1024)
 
 
 def finished_block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
     """A block, rendered once per worker when its turn is over: a finished block never changes, a partial one does."""
     if partial:
         return block(conv_id, kind, parts, partial, alone)
-    digest = hashlib.sha256("\0".join(content for _, content in parts).encode()).digest()
+    digest = hashlib.sha256("\0".join(content for _, content in parts).encode(errors="surrogatepass")).digest()
     key = (conv_id, kind, tuple(message_id for message_id, _ in parts), digest, alone)
     if (shown := block_cache.get(key)) is not None:
         return shown
