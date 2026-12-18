@@ -281,9 +281,15 @@ def similar_conversations(conv_id: str, user_email: str = Depends(get_current_us
 
     # Why: une suggestion est une liste ; un admin n'y trouve pas plus les conversations privées des autres que sur la
     # vue des conversations. Filtrer avant de garder les trois plus proches, pas après.
+    try:
+        vector = embed_query(first_message)
+    except OSError, SQLAlchemyError:
+        # Why: the model's files are read at each call from a cache that could go away under a running process.
+        logger.warning("Query embedding failed", exc_info=True)
+        return {"conversations": []}
     readable = access.readable_by(user_email, as_admin=False)
     ids = store.search_conversation_ids_by_embedding(
-        embed_query(first_message),
+        vector,
         max_distance=config.SIMILAR_CONVERSATIONS_MAX_DISTANCE,
         exclude_id=conv_id,
         limit=3,
