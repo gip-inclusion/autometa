@@ -50,8 +50,15 @@ EXCLUDE_TABLES = {
 }
 
 
+# Why: Postgres rewrites an expression index when it reads it back (casts, parentheses, depending on its version), so
+# Alembic would always see these as changed; their migration is the reference.
+EXCLUDE_INDEXES = {"idx_messages_fts"}
+
+
 def include_object(obj, name, type_, reflected, compare_to):
     if type_ == "table" and name in EXCLUDE_TABLES:
+        return False
+    if type_ == "index" and name in EXCLUDE_INDEXES:
         return False
     return True
 
