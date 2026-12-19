@@ -78,6 +78,7 @@ data/interactive/
 └── mon-dashboard/
     ├── index.html          # Point d'entrée
     ├── style.css           # Styles
+    ├── components.js       # Composants du gabarit (filtres, chiffres clés, graphiques, tableau)
     ├── app.js              # Logique applicative
     ├── data.json           # Données statiques (si besoin)
     └── cron.py             # Script de rafraîchissement des données (voir ci-dessous)
@@ -94,12 +95,15 @@ cp -r docs/dashboard-template data/interactive/mon-dashboard
 ```
 
 Le template fournit :
-- `index.html` — page minimale à enrichir, mention `generated-at` à compléter sur le pied de page
-- `style.css` — police Marianne, palette DSFR, styles de base
-- `app.js` — chargement de `data.json` et affichage de la date de fraîcheur
-- `cron.py` — stub à remplir avec les appels de `lib.dashboard_api`
+- `index.html` — un plan de page possible : titre, filtres, chiffres clés, un graphique principal et un secondaire, tableau de détail, date de fraîcheur
+- `style.css` — police Marianne, palette, styles des composants, du mobile et de l'impression
+- `components.js` — des composants prêts à reprendre ou à adapter (voir « Composants du gabarit »)
+- `app.js` — un exemple complet, des visites par mois et par appareil, à adapter
+- `cron.py` — la requête de cet exemple, à remplacer par des appels de `lib.dashboard_api`
 
 Ensuite : écrire la logique dans `app.js`, remplir (si besoin) `cron.py`.
+
+Le gabarit est un point de départ, pas une forme imposée : garder ce qui sert la question posée, retirer ou remplacer le reste. Ce qui est exigé, c'est le résultat (voir « Choisir et lire un graphique »).
 
 Si le dashboard n'utilise pas de données pré-calculées (requêtes live via `/api/query` uniquement, ou dashboard qui n'a pas besoin d'être rafraîchi), supprimer `cron.py` et mettre à jour `has_cron` et `has_api_access` via `update_dashboard`.
 
@@ -599,22 +603,85 @@ searchInput.addEventListener('input', debounce(async (e) => {
 }));
 ```
 
+## Composants du gabarit
+
+| Besoin | Fonction de `components.js` |
+|---|---|
+| Filtres sur une ligne, qui commandent toute la page | `mountFilters` |
+| Cartes de chiffres clés comparés à une référence | `renderKpis` |
+| Graphique Chart.js, mis à jour sans être recréé (`format: formatPercent` pour un taux) | `createChart`, `updateChart` |
+| Couleur et forme de point fixes par entité | `seriesStyles` |
+| Regrouper les petites catégories sous « Autres » | `topAndOthers` |
+| Tableau triable et paginé | `createTable` |
+
+**Chiffres clés** — Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Pour un taux, passer son effectif (`count`) ; son évolution s'écrit en points, pas en pourcentage. Sans référence, ou si un volume de référence vaut zéro, la carte le dit au lieu d'afficher une évolution.
+
+**« Autres »** — N'a de sens que pour des valeurs qui s'additionnent, jamais pour des taux.
+
+**Volumes** — La page ne charge que ce qu'elle affiche : agréger le reste dans `cron.py`.
+
+**Multi-sources** — `components.js` est chargé par ce gabarit aussi ; y ajouter la balise Chart.js ci-dessous et le plan de page si besoin.
+
 ## Mise en forme
 
 Police Marianne, palette DSFR et styles de base sont fournis par `style.css` du template. Ne pas réimporter la font ni redéfinir la palette. Pour toute extension, utiliser les variables CSS suivantes :
 
 - **Accents :** `--navy`, `--periwinkle`, `--orange`, `--orange-light`
-- **Palette étendue :** `--amber`, `--coral`, `--slate`, `--teal`, `--cyan`, `--red`
+- **Graphiques :** `--series-1` à `--series-8`, à prendre **dans cet ordre** : c'est lui qui garde les couleurs voisines distinctes, y compris pour un daltonien. `--context` grise les séries secondaires, `--grid` sert à la grille. Ne pas colorer une série avec un accent
+- **Évolutions :** `--green` (favorable), `--red` (défavorable), toujours avec un signe ou une flèche
 - **Sémantique :** `--text`, `--text-muted`, `--accent`, `--accent-hover`, `--link`
 
+## Choisir et lire un graphique
+
+Ces règles disent le résultat à atteindre, pas la manière. Un cas particulier peut justifier une autre forme, tant que le lecteur n'est pas trompé.
+
+### Ce que le lecteur doit pouvoir croire
+
+Aucun outil ne vérifie ces points : ils demandent de connaître les données.
+
+- **Période en cours** — Un mois entamé ne doit pas se lire comme une chute : l'exclure ou le distinguer.
+- **Donnée manquante** — Une panne de collecte n'est pas un zéro : passer `null`, la courbe s'interrompt. Le cron du gabarit écrit `metadata.last_month`, le dernier mois attendu, tiré du calendrier : sans lui, une panne des derniers mois ne se voit pas.
+- **Petits effectifs** — L'effectif se lit à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
+- **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total.
+- **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes, même échelle entre graphiques à comparer. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
+- **Entonnoirs** — Préciser le dénominateur de chaque taux et suivre la même population d'une étape à l'autre.
+- **Contrôle** — Avant de livrer, comparer quelques valeurs affichées à la source.
+
+### Ce que le lecteur doit comprendre
+
+- **La réponse à sa question** — Partir de la question posée, pas du type de graphique. Un chiffre seul ou quelques valeurs à lire une à une n'ont pas besoin d'un graphique. Ne demander à l'utilisateur que ce que sa demande ne dit pas.
+- **L'ordre** — Par valeur, sauf ordre naturel (mois, tranches d'âge, étapes).
+- **Qui est qui** — Une couleur suit son entité : un filtre ne recolore pas les séries restantes. Ne jamais distinguer par la couleur seule.
+- **La valeur exacte et son unité** — Accessibles sans l'infobulle : tableau de données ou texte alternatif.
+- **Le contexte** — Une période, une référence ou un total ; les événements qui expliquent une variation ; un seuil nommé avec sa valeur.
+- **Ce que commande un filtre** — Tout ce qui se trouve sous lui, et rien d'autre.
+
+Toute donnée externe est échappée avant affichage (`textContent`, pas `innerHTML`).
+
+### Ce que `verify_dashboard` mesure
+
+| Constat | Verdict |
+|---|---|
+| Barres qui ne partent pas de zéro | Échec |
+| Double axe : deux échelles différentes superposées. Faire deux graphiques, ou mettre les séries en base 100 | Échec |
+| Données qui occupent moins du quart de l'axe | Avertissement |
+| Plus de 8 couleurs dans un graphique | Avertissement |
+| Taux sans effectif déclaré, ou calculé sur moins de 10 personnes | Avertissement |
+
+L'effectif d'un taux ne se devine pas à l'écran, il se déclare : `counts` sur la série Chart.js (un effectif par point), `data-count` sur l'élément HTML qui affiche le taux. `updateChart` et `renderKpis` le font à partir de `counts` et `count`.
+
+Ces mesures portent sur les graphiques Chart.js et, pour les taux, sur le texte hors tableaux. Avec D3 ou Plot, appliquer les mêmes exigences à la main.
+
 ## Graphiques
+
+Charger une version figée, avec son contrôle d'intégrité : reprendre les balises ci-dessous telles quelles.
 
 ### Chart.js (simple)
 
 Désactiver l'animation initiale de Chart.js : elle tend à déformer la lecture des données. Les animations sont utilisables avec parcimonie et à propos.
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.js" integrity="sha384-hfkuqrKeWFmnTMWN31VWyoe8xgdTADD11kgxmdpx2uyE6j5Az5uZq6u6AKYYmAOw" crossorigin="anonymous"></script>
 <canvas id="chart"></canvas>
 
 <script>
@@ -625,10 +692,11 @@ new Chart(document.getElementById('chart'), {
         datasets: [{
             label: 'Visites',
             data: [120, 150, 180],
-            backgroundColor: '#E57200'
+            backgroundColor: '#006ADC'
         }]
     },
     options: {
+        animation: false,
         plugins: {
             legend: { display: false }
         }
@@ -640,8 +708,8 @@ new Chart(document.getElementById('chart'), {
 ### D3.js / Observable Plot (complexe)
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6.17/dist/plot.umd.min.js" integrity="sha384-JUpn2GgRr0gxU0xOBd8D8P634jhRCwobtG8G2MMEkX1RnGJ7/FJNnuukpfT+H2w1" crossorigin="anonymous"></script>
 
 <div id="chart"></div>
 
@@ -654,7 +722,7 @@ const data = [
 
 const chart = Plot.plot({
     marks: [
-        Plot.barY(data, { x: 'month', y: 'visits', fill: '#E57200' })
+        Plot.barY(data, { x: 'month', y: 'visits', fill: '#006ADC' })
     ],
     style: { fontFamily: 'Marianne' }
 });
