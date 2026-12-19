@@ -49,8 +49,7 @@
   </nav>
 
   {% set active_new = section == 'explorations' and not current_conv and is_new %}
-  {% set active_convos = section == 'conversations' and show != 'reports' %}
-  {% set active_reports = section == 'conversations' and show == 'reports' %}
+  {% set active_convos = section == 'conversations' %}
   {% set active_dashboards = section == 'dashboards' %}
 
   <!-- Fixed sidebar (desktop) -->
@@ -73,18 +72,10 @@
         </li>
 
         <li class="nav-item">
-          <a href="/conversations?show=convos" class="nav-link {% if active_convos %}active{% endif %}"{% if active_convos %} aria-current="page"{% endif %}
+          <a href="/conversations" class="nav-link {% if active_convos %}active{% endif %}"{% if active_convos %} aria-current="page"{% endif %}
              hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true">
             <i class="ri-chat-3-line" aria-hidden="true"></i>
-            <span>Conversations</span>
-          </a>
-        </li>
-
-        <li class="nav-item">
-          <a href="/conversations?show=reports" class="nav-link {% if active_reports %}active{% endif %}"{% if active_reports %} aria-current="page"{% endif %}
-             hx-boost="true" hx-target="#main" hx-select="#main > *" hx-push-url="true">
-            <i class="ri-file-text-line" aria-hidden="true"></i>
-            <span>Rapports</span>
+            <span>Conversations et rapports</span>
           </a>
         </li>
 
@@ -180,13 +171,8 @@
             </a>
           </li>
           <li class="nav-item">
-            <a href="/conversations?show=convos" class="nav-link {% if active_convos %}active{% endif %}"{% if active_convos %} aria-current="page"{% endif %}>
-              <i class="ri-chat-3-line me-2"></i>Conversations
-            </a>
-          </li>
-          <li class="nav-item">
-            <a href="/conversations?show=reports" class="nav-link {% if active_reports %}active{% endif %}"{% if active_reports %} aria-current="page"{% endif %}>
-              <i class="ri-file-text-line me-2"></i>Rapports
+            <a href="/conversations" class="nav-link {% if active_convos %}active{% endif %}"{% if active_convos %} aria-current="page"{% endif %}>
+              <i class="ri-chat-3-line me-2"></i>Conversations et rapports
             </a>
           </li>
           <li class="nav-item">
@@ -297,18 +283,15 @@
     const opened = parseConversationPath(window.location.pathname);
     // Why: a permalink opens its conversation's page, whose link in the recents stays the active one.
     const path = opened ? `/c/${opened.conversation}` : window.location.pathname;
-    const show = new URLSearchParams(window.location.search).get('show') || '';
-    // La vue Rapports couvre l'onglet ?show=reports et les pages de détail /rapports/...
-    const onReports = path.startsWith('/rapports') || (path === '/conversations' && show === 'reports');
-    const onConvos = path === '/conversations' && show !== 'reports';
+    // « Conversations et rapports » couvre la liste et les pages de détail /rapports/...
+    const onConvos = path === '/conversations' || path.startsWith('/rapports');
     document.querySelectorAll('.sidebar-nav .nav-link, .offcanvas .nav-link').forEach(link => {
       const href = link.getAttribute('href');
       if (!href) return;
       const url = new URL(href, window.location.origin);
       let isActive;
       if (url.pathname === '/conversations') {
-        // Conversations et Rapports partagent /conversations, on les distingue via ?show=reports
-        isActive = url.searchParams.get('show') === 'reports' ? onReports : onConvos;
+        isActive = onConvos;
       } else {
         isActive = path === url.pathname;
       }
