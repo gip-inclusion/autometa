@@ -20,6 +20,7 @@ from sqlalchemy import func, select, text, update
 
 from lib import prompts
 from web import alerts, audit, config
+from web.agents.cli import usage_limit_reset
 from web.audit import VERIFICATION
 from web.db import get_db
 from web.helpers import utcnow
@@ -49,7 +50,7 @@ class Policy:
     verifier_model: str = config.AUDIT_VERIFIER_MODEL
     conversations_per_batch: int = 12
     # Why: a backlog is spread over the following nights instead of making one night endless.
-    batches_per_night: int = 8
+    batches_per_night: int = config.AUDIT_BATCHES_PER_NIGHT
     auditors_at_once: int = 2
     attempts_per_batch: int = 2
     # Why: a conversation that always defeats the auditor must not stop the audit; it is named as unaudited instead.
@@ -228,6 +229,10 @@ def confined_env(home: Path) -> dict:
     return {**inherited, "HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": config.CLAUDE_CODE_OAUTH_TOKEN}
 
 
+class UsageLimit(RuntimeError):
+    """The subscription refused a call at its usage limit; nothing more can be asked before it resets."""
+
+
 def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: int):
     """One model call that can only read under `work`, and answers in the shape of `answer`."""
     result = subprocess.run(
@@ -257,6 +262,8 @@ def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: i
         env=confined_env(work.parent / "home"),
     )
     reply = json.loads(result.stdout)
+    if reply.get("is_error") and (reset := usage_limit_reset(reply.get("result") or "")):
+        raise UsageLimit(reset.strftime("%H:%M UTC"))
     if reply.get("is_error") or not reply.get("structured_output"):
         # Why: the reply's text may quote a conversation; the log gets how the call ended, not what it said.
         raise ValueError(f"model call failed: {reply.get('subtype')}, {reply.get('terminal_reason')}")
@@ -396,12 +403,21 @@ def settle_batch(run_id: int, batch_id: str, **changes) -> None:
         run.heartbeat_at = utcnow()
 
 
-def process(run: AuditRun, batch: dict, index: list[dict], authors: dict, dates: dict, work: Path, policy: Policy):
+def process(
+    run: AuditRun, batch: dict, index: list[dict], authors: dict, dates: dict, work: Path, policy: Policy, limit: dict
+):
     """One batch from audit to record; a batch that keeps failing waits for the next night, then is given up."""
     for attempt in range(1, policy.attempts_per_batch + 1):
+        if limit:
+            return
         try:
             output = audited(batch, index, work, policy)
             kept, refuted, unverified = verified(batch, output, work, policy)
+        except UsageLimit as error:
+            # Why: a refusal of the subscription says nothing of the batch; it waits for the next night untouched.
+            logger.warning("audit: usage limit reached, resets at %s; batch %s waits", error, batch["id"])
+            limit["reset"] = str(error)
+            return
         except (subprocess.TimeoutExpired, OSError, ValueError) as error:
             logger.warning("audit: batch %s, attempt %s failed: %s", batch["id"], attempt, reason(error))
             settle_batch(run.id, batch["id"], status="failed", attempts=batch["attempts"] + attempt)
@@ -460,7 +476,10 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
         stored = session.get(AuditRun, run.id, with_for_update=True)
         # Why: if this night is killed in turn, the next one must find the run still running.
         stored.status, stored.heartbeat_at = "running", utcnow()
-        stored.stats = {**stored.stats, "resumes": stored.stats.get("resumes", 0) + 1}
+        # Why: a night stopped by the usage limit did not fail; it does not count against the nights a run is allowed.
+        limited = stored.stats.get("limited")
+        stats = {k: v for k, v in stored.stats.items() if k != "limited"}
+        stored.stats = {**stats, "resumes": stats.get("resumes", 0) + (0 if limited else 1)}
         if stored.stats["resumes"] < policy.nights_per_run:
             session.flush()
             session.expunge(stored)
@@ -490,6 +509,11 @@ def announce(run: AuditRun) -> None:
     ]
     lines += [f"{stats['attached']} rattachés à des problèmes connus."] if stats["attached"] else []
     lines += [f"{stats['unverified']} incidents graves non vérifiés."] if stats["unverified"] else []
+    lines += (
+        [f":warning: limite d'usage atteinte (rétablie à {stats['limited']}), la suite reprend la nuit prochaine."]
+        if stats.get("limited")
+        else []
+    )
     lines += (
         [f":warning: {len(stats['failed_batches'])} lot(s) en échec, repris la nuit prochaine."]
         if stats["failed_batches"]
@@ -550,8 +574,13 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
                     "criteria": sorted(c.code for c in active_criteria(session)),
                 }
             run.batches = batches
+        limit = {}
         with ThreadPoolExecutor(policy.auditors_at_once) as pool:
-            list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy), left(run)))
+            list(pool.map(lambda batch: process(run, batch, index, authors, dates, work, policy, limit), left(run)))
+    if limit:
+        with get_db() as session:
+            stored = session.get(AuditRun, run.id)
+            stored.stats = {**stored.stats, "limited": limit["reset"]}
     run = close(run.id)
     announce(run)
     return run

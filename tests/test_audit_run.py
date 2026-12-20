@@ -356,6 +356,36 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
 
 
+def test_a_night_stopped_by_the_usage_limit_leaves_its_batches_untouched_and_the_next_night_finishes_them(mocker):
+    start_after()
+    _, first_id = make_conversation("first")
+    _, second_id = make_conversation("second")
+    models = Models(mocker, found=[finding("first", first_id), finding("second", second_id)])
+    answer = models.ask
+
+    refused = []
+
+    def limited(prompt, model, answer_type, work, minutes):
+        refused.append(model)
+        raise audit_run.UsageLimit("12:00 UTC")
+
+    mocker.patch("web.audit_run.ask", limited)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1, nights_per_run=1)
+
+    first = audit_run.nightly(policy)
+
+    assert first.status == "incomplete"
+    assert [(b["status"], b["attempts"]) for b in first.batches] == [("pending", 0), ("pending", 0)]
+    assert len(refused) == 1
+    assert "limite d'usage atteinte (rétablie à 12:00 UTC)" in models.posted.call_args.args[0]
+
+    mocker.patch("web.audit_run.ask", answer)
+    second = audit_run.nightly(policy)
+
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", [])
+    assert [c for c, *_ in findings()] == ["first", "second"]
+
+
 def test_a_batch_whose_conversations_were_deleted_since_is_done_with_no_model_call(mocker):
     start_after()
     make_conversation("fine")
@@ -571,6 +601,14 @@ def test_a_model_only_reads_and_inherits_no_secret_but_its_own_token(mocker, tmp
     )
     assert set(options["env"]) == {"PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN"}
     assert (options["cwd"], options["env"]["HOME"], options["timeout"]) == (work, str(tmp_path / "home"), 300)
+
+
+def test_a_model_call_refused_at_the_usage_limit_says_when_it_resets(mocker, tmp_path):
+    reply = {"is_error": True, "result": "You've hit your limit · resets 12pm (UTC)"}
+    mocker.patch("web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=json.dumps(reply)))
+
+    with pytest.raises(audit_run.UsageLimit, match="12:00 UTC"):
+        audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
 
 @pytest.mark.parametrize(
