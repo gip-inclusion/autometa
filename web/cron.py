@@ -64,7 +64,7 @@ BATCH_START = {
     "maintenance": (6, 0),
     "tableaux-internes": (6, 0),
     "tableaux-publies": (6, 0),
-    "xl": (6, 0),
+    "xl": (1, 0),
 }
 
 
