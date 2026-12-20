@@ -1,21 +1,20 @@
-"""The audit's night in its own container: the nightly run, then on Mondays the weekly pass."""
+"""The audit's night: the nightly run, then on Mondays the weekly pass."""
 
 import argparse
 import logging
 from contextlib import contextmanager
 
-from web import alerts, audit_run, audit_weekly, config, scalingo
+from web import alerts, audit_run, audit_weekly, config
 from web.audit_run import Policy
 from web.helpers import utcnow
 
 logger = logging.getLogger(__name__)
 
 
-def launch() -> None:
-    """Starts the night's audit in a container of its own, where conversations are audited at all."""
+def tonight() -> None:
+    """The night's audit, run by the cron task where conversations are audited at all."""
     if config.ENV.audits_conversations:
-        # Why: several auditors at once, each a model process, do not fit the default container.
-        scalingo.start_one_off("python -m web.audit_night", size="L")
+        night(Policy())
 
 
 @contextmanager
@@ -24,11 +23,28 @@ def alerted(what: str):
     try:
         yield
     except Exception as error:
-        # Why: nobody reads the container's logs; the class alone, since the text may quote a conversation.
+        # Why: nobody reads the task's logs; the class alone, since the text may quote a conversation.
         alerts.notify_alert_channel(
-            f":x: Audit des conversations : {what} a échoué ({type(error).__name__}), voir les journaux du conteneur."
+            f":x: Audit des conversations : {what} a échoué ({type(error).__name__}), voir les journaux de la tâche."
         )
         raise
+
+
+def night(
+    policy: Policy, after: int | None = None, last: int | None = None, weekly: bool = False, only_weekly: bool = False
+) -> None:
+    """The nightly run, then the weekly pass on Mondays or when asked."""
+    try:
+        if not only_weekly:
+            with alerted("la nuit"):
+                run = audit_run.nightly(policy, after, last)
+            logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no nightly run")
+    finally:
+        # Why: the weekly pass reads the findings already recorded; a failed night does not cost the week its pass.
+        if weekly or only_weekly or utcnow().weekday() == 0:
+            with alerted("la passe hebdomadaire"):
+                run = audit_weekly.weekly(policy)
+            logger.info("audit: %s", f"weekly run {run.id}, {run.stats}" if run else "no weekly run")
 
 
 def main() -> None:
@@ -46,17 +62,7 @@ def main() -> None:
         run = audit_run.open_run(audit_run.reader(policy), policy, args.after, args.last, audited=False)
         logger.info("audit: %s", f"run {run.id} closed unaudited" if run else "no run")
         return
-    try:
-        if not args.only_weekly:
-            with alerted("la nuit"):
-                run = audit_run.nightly(policy, args.after, args.last)
-            logger.info("audit: %s", f"run {run.id} {run.status}, {run.stats}" if run else "no nightly run")
-    finally:
-        # Why: the weekly pass reads the findings already recorded; a failed night does not cost the week its pass.
-        if args.weekly or args.only_weekly or utcnow().weekday() == 0:
-            with alerted("la passe hebdomadaire"):
-                run = audit_weekly.weekly(policy)
-            logger.info("audit: %s", f"weekly run {run.id}, {run.stats}" if run else "no weekly run")
+    night(policy, args.after, args.last, weekly=args.weekly, only_weekly=args.only_weekly)
 
 
 if __name__ == "__main__":

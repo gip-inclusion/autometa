@@ -3,14 +3,16 @@ import pytest
 from web import audit_night
 
 
-@pytest.mark.parametrize(("audits", "started"), [(True, [("python -m web.audit_night", "L")]), (False, [])])
-def test_the_audit_is_launched_in_its_own_container_only_where_conversations_are_audited(mocker, audits, started):
+@pytest.mark.parametrize(("audits", "ran"), [(True, ["nightly"]), (False, [])])
+def test_the_cron_task_audits_only_where_conversations_are_audited(mocker, audits, ran):
+    done = []
     mocker.patch("web.audit_night.config.ENV", mocker.Mock(audits_conversations=audits))
-    start = mocker.patch("web.audit_night.scalingo.start_one_off")
+    mocker.patch("web.audit_night.audit_run.nightly", side_effect=lambda *args: done.append("nightly"))
+    mocker.patch("web.audit_night.utcnow", return_value=mocker.Mock(weekday=lambda: 3))
 
-    audit_night.launch()
+    audit_night.tonight()
 
-    assert [(call.args[0], call.kwargs["size"]) for call in start.call_args_list] == started
+    assert done == ran
 
 
 @pytest.mark.parametrize(
