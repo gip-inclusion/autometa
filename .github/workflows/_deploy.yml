@@ -19,6 +19,8 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # Why: a push that Scalingo never answers otherwise hangs until GitHub's 6 h limit.
+    timeout-minutes: 20
     environment: ${{ inputs.environment }}
     env:
       SCALINGO_APP: ${{ inputs.app }}
