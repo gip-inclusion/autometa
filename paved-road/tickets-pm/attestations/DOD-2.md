@@ -13,7 +13,7 @@ tests/conftest.py:40
     from starlette.testclient import TestClient
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-3 passed, 274 deselected, 1 warning in 0.68s
+3 passed, 275 deselected, 1 warning in 0.61s
 ```
 
 **Contenu prouvé**
@@ -21,11 +21,11 @@ tests/conftest.py:40
 | Chemin | Empreinte d'arbre |
 |---|---|
 | `web` | `b8b3f8924d5e6f30b96725814f624eaaea6b7aaa` |
-| `lib` | `3360f290a2e92149224407d61ac79a028f268a1a` |
+| `lib` | `803a2f71985ec5e02f618e2319ca1af60c669e77` |
 | `scripts` | `fa0a649db093cf24993951470103f100e52a8684` |
-| `skills` | `03aa001f800dc72ddca44d4b92168efc29852508` |
+| `skills` | `5376aa2260c9a77b758a629c2389c6a6836aa832` |
 | `alembic` | `bbab8a8bcbf8c975db310845d58feb451f982ebb` |
-| `tests` | `04c4a882eaf4a407fa956b1970732d9943082aab` |
+| `tests` | `11cc7d676652756f20f533300355aa73163c5c16` |
 | `browser` | `6d34119eb8d14bc8c099d5ea2f0e90bdd7e619dc` |
 
 **Verdict** — démontré.
