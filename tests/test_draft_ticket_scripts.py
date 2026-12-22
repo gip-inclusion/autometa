@@ -78,7 +78,9 @@ def test_resolve_passes_squads_labels_and_doc_update_to_the_ticket():
     )
     assert (ticket.squads, ticket.labels, ticket.doc_update) == (["Inclusion"], ["Urgent"], True)
     bare = create.resolve(values, CONTEXT, None)
-    assert (bare.squads, bare.labels, bare.doc_update) == ([], [], False)
+    assert (bare.squads, bare.labels, bare.doc_update) == (None, None, False)
+    emptied = create.resolve({**values, "squads": [], "labels": []}, CONTEXT, None)
+    assert (emptied.squads, emptied.labels) == ([], [])
 
 
 def test_dod_5_create_without_go_creates_nothing(mocker, tmp_path):

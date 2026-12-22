@@ -50,8 +50,8 @@ class Ticket:
     author_field: str | None = None
     author_notion_id: str | None = None
     names: dict[str, str] = field(default_factory=dict)
-    squads: list[str] = field(default_factory=list)
-    labels: list[str] = field(default_factory=list)
+    squads: list[str] | None = None
+    labels: list[str] | None = None
     doc_update: bool = False
     template: str | None = None
     sections: dict[str, str] = field(default_factory=dict)
@@ -103,9 +103,10 @@ def build_properties(ticket: Ticket, schema: dict) -> dict:
         if values and not set(values) <= set(schema[options]):
             valid = ", ".join(schema[options])
             raise ValueError(f"{kind} : {values}. Valeurs : {valid}")
-    if ticket.squads:
+    # Why: une liste vide retire les valeurs que pose le modèle ; absente, elles restent.
+    if ticket.squads is not None:
         props["Squad(s) bizdev"] = {"multi_select": [{"name": v} for v in ticket.squads]}
-    if ticket.labels:
+    if ticket.labels is not None:
         props[schema["label_property"]] = {"multi_select": [{"name": v} for v in ticket.labels]}
     if ticket.doc_update:
         props["Documentation à maj"] = {"checkbox": True}

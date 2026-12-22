@@ -83,6 +83,13 @@ def test_dod_5_build_properties_refuses_values_outside_the_schema(fields, messag
         creation.build_properties(ticket(**fields), schema(squads=["S1"], labels=["L1"]))
 
 
+def test_dod_5_build_properties_empties_squads_and_labels_given_as_empty_lists():
+    props = creation.build_properties(
+        ticket(squads=[], labels=[]), schema(squads=["S1"], labels=["L1"], label_property="Label ")
+    )
+    assert (props["Squad(s) bizdev"], props["Label "]) == ({"multi_select": []}, {"multi_select": []})
+
+
 def test_build_properties_omits_empty_extra_fields():
     props = creation.build_properties(ticket(), schema(squads=["S1"], labels=["L1"]))
     assert not {"Squad(s) bizdev", "Label ", "Documentation à maj"} & props.keys()

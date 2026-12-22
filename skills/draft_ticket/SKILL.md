@@ -105,7 +105,7 @@ Pour chacune, la meilleure valeur parmi celles du contexte, suivie d'une raison 
 - **Squad(s) bizdev**, **Label**, **Documentation à maj** : seulement si l'entrée le justifie ; sinon, rien.
 - **Champ de l'auteur** (étape 7).
 
-Modèle du Backlog : les valeurs qu'il pose (« La page pose ») restent, sauf celles que le brouillon remplace. Page quelconque : aucune ne reste, chacune est vidée à la création (« (vidé) » dans « Le brouillon remplace »). Tu ne proposes jamais `Priorité`, `Période`, `Estimation`, un champ calculé ni une personne autre que l'auteur. Si un modèle du Backlog pose un POM qui n'est pas l'auteur, signale-le : il restera sur le ticket, sauf si l'auteur s'inscrit en `POM` avec un compte Notion (sans compte, le POM du modèle reste).
+Modèle du Backlog : les valeurs qu'il pose (« La page pose ») restent, sauf celles que le brouillon remplace ; pour retirer un squad ou un label qu'il pose, `[]`. Page quelconque : aucune ne reste, chacune est vidée à la création (« (vidé) » dans « Le brouillon remplace »). Tu ne proposes jamais `Priorité`, `Période`, `Estimation`, un champ calculé ni une personne autre que l'auteur. Si un modèle du Backlog pose un POM qui n'est pas l'auteur, signale-le : il restera sur le ticket, sauf si l'auteur s'inscrit en `POM` avec un compte Notion (sans compte, le POM du modèle reste).
 
 **Doublons** : parmi les candidats du script, ne retiens que ceux qui traitent vraiment du même sujet (deux au plus) ; propose alors de compléter le ticket existant plutôt que d'en créer un. Aucun candidat convaincant : n'en parle pas.
 
@@ -163,7 +163,7 @@ Pose les questions en texte (pas d'outil de question), 3 au plus en tout, statut
 }
 ```
 
-Avec `template` : `sections` et `tail`, jamais `body`. Sans `template` : `body`, ni `sections` ni `tail`. `squads`, `labels` et `doc_update` sont absents quand tu ne les proposes pas.
+Avec `template` : `sections` et `tail`, jamais `body`. Sans `template` : `body`, ni `sections` ni `tail`. `squads`, `labels` et `doc_update` sont absents quand tu ne les proposes pas ; `"squads": []` ou `"labels": []` vide ceux que pose le modèle.
 
 Le script refuse, avant toute écriture : une rubrique inconnue, ambiguë, en double, de suivi ou vide ; un titre dans une rubrique ; une fin de ticket sous un autre titre que les trois admis ; un corps de 100 blocs ou plus, un paragraphe ou une cellule de tableau de 2 000 caractères ou plus (découpe les longs textes recopiés en paragraphes) ; un lien qui n'est pas en `http://` ou `https://`, un lien Figma illisible ; une équipe, un épic, une squad ou un label qui ne correspond pas à Notion ; `teams`, `types`, `squads` ou `labels` qui n'est pas une liste de textes, `doc_update` qui n'est pas `true` ou `false`. Corrige et relance la vérification.
 
