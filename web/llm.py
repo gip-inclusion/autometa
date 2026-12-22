@@ -7,13 +7,14 @@ import logging
 import httpx
 
 from web import config
+from web.agents.mistral_translator import answer_parts
 from web.engine_limits import backend_is_limited
 from web.llm_call import llm_call
 from web.llm_errors import LLMError
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["LLMError", "generate_text", "get_llm_backend", "ollama_generate"]
+__all__ = ["LLMError", "generate_text", "get_llm_backend", "mistral_generate", "ollama_generate"]
 
 
 def get_llm_backend() -> str:
@@ -47,6 +48,10 @@ def generate_text(
             temperature=temperature,
             timeout=timeout,
         )
+
+    if backend == "cli-mistral":
+        # Why: callers name the Claude model of the short prompts, which Mistral does not serve.
+        return mistral_generate(prompt, max_tokens=max_tokens, temperature=temperature, timeout=timeout or 60.0)
 
     if backend == "cli":
         return llm_call(prompt, model=model, timeout=timeout if timeout is not None else 60.0)
@@ -91,3 +96,30 @@ def ollama_generate(
         raise LLMError(f"Ollama request failed: {exc}") from exc
     except httpx.HTTPStatusError as exc:
         raise LLMError(f"Ollama request failed: {exc}") from exc
+
+
+def mistral_generate(prompt: str, *, max_tokens: int, temperature: float, timeout: float) -> str:
+    if not config.MISTRAL_API_KEY:
+        raise LLMError("MISTRAL_API_KEY absent")
+    payload = {
+        "model": config.MISTRAL_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        # Why: the model thinks before it answers, and its thoughts count towards the limit.
+        "max_tokens": max_tokens + 4000,
+        "temperature": temperature,
+    }
+    try:
+        response = httpx.post(
+            f"{config.MISTRAL_BASE_URL}/v1/chat/completions",
+            json=payload,
+            headers={"Authorization": f"Bearer {config.MISTRAL_API_KEY}"},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+    except (httpx.RequestError, httpx.HTTPStatusError) as exc:
+        raise LLMError(f"Mistral request failed: {exc}") from exc
+    content = response.json()["choices"][0]["message"]["content"]
+    text = "".join(text for kind, text in answer_parts(content) if kind == "text").strip()
+    if not text:
+        raise LLMError("Mistral answered without any text")
+    return text
