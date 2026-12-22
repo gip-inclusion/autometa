@@ -161,8 +161,8 @@ class CLIBackend(AgentBackend):
         self, *, conversation_id: str | None = None, user_email: str | None = None, workdir: Path | None = None
     ) -> dict:
         # Why: transmission de l'environnement complet au sous-processus, pas une lecture
-        # de configuration — seul ANTHROPIC_API_KEY est retiré.
-        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # noqa: TID251
+        # de configuration — seules ces deux clés sont retirées.
+        env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "MISTRAL_API_KEY")}  # noqa: TID251
         if conversation_id:
             env["AUTOMETA_CONVERSATION_ID"] = conversation_id
         if user_email:

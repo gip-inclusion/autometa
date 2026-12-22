@@ -8,11 +8,14 @@ import pytest
     [
         ("cli", "CLIBackend"),
         ("cli-ollama", "CLIOllamaBackend"),
+        ("cli-mistral", "CLIMistralBackend"),
     ],
 )
 def test_get_agent_returns_correct_class(mocker, name, cls_name):
     from web.agents import get_agent
 
+    mocker.patch("web.config.MISTRAL_API_KEY", "mistral-key")
+    mocker.patch.dict("web.agents._instances", clear=True)
     mocker.patch("web.config.AGENT_BACKEND", name)
     agent = get_agent()
     assert type(agent).__name__ == cls_name
@@ -45,6 +48,7 @@ def test_get_agent_reuses_instance_per_backend():
     [
         ("cli-ollama", "web.llm.ollama_generate"),
         ("ollama", "web.llm.ollama_generate"),
+        ("cli-mistral", "web.llm.mistral_generate"),
         ("cli", "web.llm.llm_call"),
     ],
 )

@@ -4,6 +4,7 @@ from web import config
 
 from .base import AgentBackend, AgentMessage
 from .cli import CLIBackend
+from .cli_mistral import CLIMistralBackend
 from .cli_ollama import CLIOllamaBackend
 from .fake import FakeBackend
 
@@ -13,7 +14,7 @@ __all__ = [
     "get_agent",
 ]
 
-_BACKENDS = {"cli": CLIBackend, "cli-ollama": CLIOllamaBackend, "fake": FakeBackend}
+_BACKENDS = {"cli": CLIBackend, "cli-ollama": CLIOllamaBackend, "cli-mistral": CLIMistralBackend, "fake": FakeBackend}
 _instances: dict[str, AgentBackend] = {}
 
 
