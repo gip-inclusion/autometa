@@ -35,6 +35,8 @@ def test_the_title_is_the_text_without_the_thoughts(mocker, content):
 
     assert llm.generate_text("résume ceci", model="claude-haiku-4-5") == "Un titre"
     assert post.call_args.kwargs["json"]["model"] == "mistral-test"
+    # Why: Mistral 5 refuses any temperature but 1.
+    assert "temperature" not in post.call_args.kwargs["json"]
     assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer mistral-key"}
 
 

@@ -1,4 +1,4 @@
-"""Parcours réel contre l'API de Mistral. Requiert MISTRAL_API_KEY. Aucune CI ne l'exécute."""
+"""Parcours réel contre l'API de Mistral. Requiert MISTRAL_API_KEY et Postgres. Aucune CI ne l'exécute."""
 
 import asyncio
 import uuid
@@ -15,7 +15,7 @@ pytestmark = [
 ]
 
 
-def test_mistral_calls_a_tool_then_resumes(tmp_path, mocker):
+def test_mistral_calls_a_tool_then_resumes(_db, tmp_path, mocker):
     target = tmp_path / "secret.txt"
     target.write_text("Le mot secret est ANANAS-4712.\n")
     mocker.patch.object(config, "ADDITIONAL_DIRS", [*config.ADDITIONAL_DIRS, str(tmp_path)])
@@ -32,4 +32,4 @@ def test_mistral_calls_a_tool_then_resumes(tmp_path, mocker):
 
 
 def test_a_short_prompt_gets_a_text():
-    assert mistral_generate("Réponds par le seul mot : bonjour", max_tokens=50, temperature=0.2, timeout=60)
+    assert mistral_generate("Réponds par le seul mot : bonjour", max_tokens=50, timeout=60)

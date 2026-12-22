@@ -51,7 +51,7 @@ def generate_text(
 
     if backend == "cli-mistral":
         # Why: callers name the Claude model of the short prompts, which Mistral does not serve.
-        return mistral_generate(prompt, max_tokens=max_tokens, temperature=temperature, timeout=timeout or 60.0)
+        return mistral_generate(prompt, max_tokens=max_tokens, timeout=timeout or 60.0)
 
     if backend == "cli":
         return llm_call(prompt, model=model, timeout=timeout if timeout is not None else 60.0)
@@ -98,15 +98,15 @@ def ollama_generate(
         raise LLMError(f"Ollama request failed: {exc}") from exc
 
 
-def mistral_generate(prompt: str, *, max_tokens: int, temperature: float, timeout: float) -> str:
+def mistral_generate(prompt: str, *, max_tokens: int, timeout: float) -> str:
     if not config.MISTRAL_API_KEY:
         raise LLMError("MISTRAL_API_KEY absent")
+    # Why: no temperature, Mistral 5 answers 400 to any value but 1.
     payload = {
         "model": config.MISTRAL_MODEL,
         "messages": [{"role": "user", "content": prompt}],
         # Why: the model thinks before it answers, and its thoughts count towards the limit.
         "max_tokens": max_tokens + 4000,
-        "temperature": temperature,
     }
     try:
         response = httpx.post(
