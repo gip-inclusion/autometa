@@ -263,9 +263,11 @@ async def create_message(request: Request) -> Response:
             async with contextlib.aclosing(upstream):
                 detail = (await upstream.aread()).decode(errors="replace")[:1000]
             logger.warning("Mistral answered %s: %s", upstream.status_code, detail)
-            # Why: no retry here, the CLI has its own and honours the wait Mistral asks for.
-            wait = upstream.headers.get("retry-after")
-            headers = {"retry-after": wait} if wait else None
+            # Why: no retry here, the CLI has its own; without this header it retries a refused key for minutes.
+            refused = upstream.is_client_error and upstream.status_code not in (408, 429)
+            headers = {"x-should-retry": "false"} if refused else {}
+            if wait := upstream.headers.get("retry-after"):
+                headers["retry-after"] = wait
             return JSONResponse(error_body(upstream.status_code, f"Mistral: {detail}"), upstream.status_code, headers)
         if body.get("stream"):
             return StreamingResponse(server_sent(upstream), media_type="text/event-stream")

@@ -124,22 +124,23 @@ def test_a_cut_answer_in_one_piece_is_a_502(mocker):
 
 
 @pytest.mark.parametrize(
-    "status, kind",
+    "status, kind, retry",
     [
-        (401, "authentication_error"),
-        (422, "invalid_request_error"),
-        (429, "rate_limit_error"),
-        (500, "api_error"),
-        (503, "api_error"),
+        (401, "authentication_error", "false"),
+        (422, "invalid_request_error", "false"),
+        (429, "rate_limit_error", None),
+        (500, "api_error", None),
+        (503, "api_error", None),
     ],
 )
-def test_an_error_of_mistral_keeps_its_status(mocker, status, kind):
+def test_an_error_of_mistral_keeps_its_status_and_only_a_refusal_is_final(mocker, status, kind, retry):
     reply, received = ask(mocker, httpx.Response(status, json={"detail": "refus"}, headers={"retry-after": "7"}))
 
     assert reply.status_code == status
     assert reply.json()["error"]["type"] == kind
     assert "refus" in reply.json()["error"]["message"]
     assert reply.headers["retry-after"] == "7"
+    assert reply.headers.get("x-should-retry") == retry
     assert len(received) == 1
 
 
