@@ -1,8 +1,11 @@
 """A conversation as the HTML of its page: questions, answers, report cards, limit notices, member lines, action pills; on open and as a turn runs."""
 
+import hashlib
 import json
 import logging
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -241,7 +244,7 @@ def slack_context(content: str) -> Markup:
 
 
 def block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
-    """A block's HTML, and whether it is a report; its text alone when the renderer cannot read it."""
+    """A block's HTML, and whether it is a report; its text alone, marked `unreadable`, when the renderer cannot read it."""
     try:
         if kind == "assistant":
             return answer_block(conv_id, parts, partial, alone)
@@ -258,7 +261,58 @@ def block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, 
         # Why: the conversation's id comes from the address asked for, which a log must not repeat as it is; the
         # message's, read from the database, names the conversation as well.
         logger.exception("Block %s could not be rendered", parts[0][0])
-        return {"html": Markup("<pre>{}</pre>").format("".join(content for _, content in parts))}
+        return {"html": Markup("<pre>{}</pre>").format("".join(content for _, content in parts)), "unreadable": True}
+
+
+class RenderedBlocks:
+    """Finished blocks' HTML, the least recently read dropped first once their total size passes the budget."""
+
+    def __init__(self, budget: int):
+        self.budget, self.size = budget, 0
+        self.blocks: OrderedDict[tuple, dict] = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key: tuple) -> dict | None:
+        with self.lock:
+            if key in self.blocks:
+                self.blocks.move_to_end(key)
+            return self.blocks.get(key)
+
+    def put(self, key: tuple, shown: dict) -> None:
+        size = len(shown["html"])
+        # Why: one block bigger than a sixteenth of the budget (a pasted file, a huge answer) would evict all the others.
+        if size > self.budget // 16:
+            return
+        with self.lock:
+            if key not in self.blocks:
+                self.blocks[key], self.size = shown, self.size + size
+            while self.size > self.budget:
+                self.size -= len(self.blocks.popitem(last=False)[1]["html"])
+
+    def clear(self) -> None:
+        with self.lock:
+            self.blocks.clear()
+            self.size = 0
+
+
+# Why: 16 million characters of HTML per worker (32 to 64 MB once in memory) is a few hundred long answers; the keys
+# hold a digest of the text, never the text.
+block_cache = RenderedBlocks(16 * 1024 * 1024)
+
+
+def finished_block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
+    """A block, rendered once per worker when its turn is over: a finished block never changes, a partial one does."""
+    if partial:
+        return block(conv_id, kind, parts, partial, alone)
+    digest = hashlib.sha256("\0".join(content for _, content in parts).encode(errors="surrogatepass")).digest()
+    key = (conv_id, kind, tuple(message_id for message_id, _ in parts), digest, alone)
+    if (shown := block_cache.get(key)) is not None:
+        return shown
+    shown = block(conv_id, kind, parts, False, alone)
+    # Why: a renderer's failure can be passing (a recursion limit depends on the caller's stack); its fallback is not kept.
+    if not shown.get("unreadable"):
+        block_cache.put(key, shown)
+    return shown
 
 
 def reference(action: dict) -> Markup:
@@ -377,7 +431,7 @@ def thread(
             )
             found.append(shown | {"html": Markup("<span>{} {}</span>").format(who, said), "references": []})
         elif parts[-1][0] > after:
-            rendered[key] = known.get(key) or block(conv_id, kind, parts, partial, index in alone)
+            rendered[key] = known.get(key) or finished_block(conv_id, kind, parts, partial, index in alone)
             shown |= rendered[key]
             shown["references"] = [reference(action) for action in references.get(index, [])]
             found.append(shown)

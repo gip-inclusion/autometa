@@ -38,6 +38,19 @@ def container_memory() -> dict:
     }
 
 
+def container_pressure() -> tuple[int, int] | None:
+    """Mémoire non récupérable du conteneur (RAM hors cache inactif, plus swap) et sa limite RAM ; None sans limite."""
+    limit = cgroup_file("memory.max", "memory/memory.limit_in_bytes")
+    current = cgroup_file("memory.current", "memory/memory.usage_in_bytes")
+    if not (limit and current and limit.isdigit()):
+        return None
+    stat = dict(line.split() for line in (cgroup_file("memory.stat", "memory/memory.stat") or "").splitlines())
+    inactive = stat.get("total_inactive_file", stat.get("inactive_file", "0"))
+    swap = cgroup_file("memory.swap.current") or stat.get("total_swap", "0")
+    # Why: le cache inactif se récupère sans rien tuer ; le swap, lui, compte — une fois plein, le conteneur se fige.
+    return int(current) - int(inactive) + int(swap), int(limit)
+
+
 def process_memory() -> dict:
     """RSS and swap of this process in bytes, from /proc (0 when unavailable)."""
     rss = swap = 0

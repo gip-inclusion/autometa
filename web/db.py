@@ -49,13 +49,15 @@ def get_engine():
     if engine is None:
         engine = create_engine(
             config.DATABASE_URL,
-            pool_size=2,
-            max_overflow=3,
+            pool_size=config.DB_POOL_SIZE,
+            max_overflow=config.DB_MAX_OVERFLOW,
             pool_pre_ping=True,
         )
         SessionLocal = sessionmaker(bind=engine)
         _attach_slow_query_listener(engine)
-        logger.info("SQLAlchemy engine created (pool_size=2, max_overflow=3)")
+        logger.info(
+            "SQLAlchemy engine created (pool_size=%s, max_overflow=%s)", config.DB_POOL_SIZE, config.DB_MAX_OVERFLOW
+        )
     return engine
 
 

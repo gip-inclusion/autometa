@@ -125,7 +125,7 @@ preparations:                         # facultatif, 5 au plus, dans l'ordre ; ch
     repos: [proprietaire/depot]       # au-delà du cap, le run suivant reprend où celui-ci s'arrête
     organization: proprietaire
   - type: url                         # une page web ou un fichier texte public en https
-    url: https://example.org/notes.md
+    url: https://example.org/notes.md   # {date} y devient le jour du run (voir plus bas)
   - type: cron                        # la dernière sortie réussie d'une tâche de cron/ (jamais relancée)
     task: sync-tags                   # s3 : un jeu publié par publish_dataset (dataset: services.sqlite)
 files: [notes.md]                     # facultatif, 5 au plus, md, txt, csv ou json, 100 000 caractères
@@ -134,6 +134,33 @@ files: [notes.md]                     # facultatif, 5 au plus, md, txt, csv ou j
 Les types de préparation et leurs champs exacts sont ceux que rend `destinations` ; une base ou
 une page Notion doit être partagée avec l'intégration Notion d'Autometa (••• > Connexions), sinon
 la préparation le dit et le run n'est pas lancé. GitHub n'est lu que pour les dépôts publics.
+
+**Une adresse qui contient la date.** Quand une source publie un jour par adresse, l'`url` d'une
+préparation prend un gabarit, rempli à chaque run avec le jour du run à l'heure de Paris :
+
+| Gabarit | Run du 17 décembre 2026 |
+|---|---|
+| `{date}` | `2026-12-17` |
+| `{date:%d-%m-%Y}` | `17-12-2026` |
+| `{date-1:%d-%m-%Y}` (de 0 à 999 jours avant) | `16-12-2026` |
+| `{date:%Y}/{date:%m}/{date:%d}` | `2026/12/17` |
+
+Seuls `%d`, `%m` et `%Y` existent, collés ou séparés par un tiret, un point ou un soulignement ; la
+date ne se place jamais dans le nom du site. Un gabarit mal écrit est refusé à la proposition ; toute
+autre accolade part telle quelle. La relecture montre le gabarit, l'entrée du run l'adresse lue.
+
+Exemple, les nominations au Journal officiel par JORFSearch, une adresse par jour :
+
+```yaml
+preparations:
+  - type: url
+    url: https://jorfsearch.steinertriples.ch/{date-1:%d-%m-%Y}?format=JSON
+    cap: 200000                       # au-delà du cap par défaut : près de 100 000 caractères le 17/12/2026
+```
+
+Avant de choisir `{date}`, vérifier que la source a publié quand le cron des agents passe, le
+matin : JORFSearch répond une liste vide, sans erreur, pour un jour pas encore publié, et le run
+manquerait ce jour en silence. `{date-1}` lit la veille, complète.
 
 Les fichiers de l'agent restent dans Autometa : chacun est donné au run (dernière version) et
 l'agent en rend une nouvelle version entière (`"files"` dans sa sortie) ou y range des

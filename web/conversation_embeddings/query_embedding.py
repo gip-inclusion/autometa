@@ -1,25 +1,28 @@
-"""Prepare the message embedding model and embed search queries."""
+"""Prepare the message embedding model and embed search queries without loading the model in memory."""
 
 import logging
 import time
+from pathlib import Path
 from threading import Event
 
 import httpx
-from model2vec import StaticModel
+from huggingface_hub import snapshot_download
+from sqlalchemy.exc import SQLAlchemyError
 
-from web import config
+from web import alerts, config
+from web.conversation_embeddings.encode import Encoder
 from web.conversation_embeddings.generate_conversation_embeddings import normalize_embedding
 
 logger = logging.getLogger(__name__)
 
-_model = None
+_encoder: Encoder | None = None
 _MODEL_RETRY_DELAYS = (60, 60)
 
 
 def prepare_embedding_model(stop_event: Event) -> None:
-    """Load the model with bounded retries, using the local Hugging Face cache."""
-    global _model
-    if _model is not None:
+    """Fetch the model's files with bounded retries, then write its pieces to disk; nothing stays in memory."""
+    global _encoder
+    if _encoder is not None:
         return
 
     started = time.perf_counter()
@@ -29,8 +32,20 @@ def prepare_embedding_model(stop_event: Event) -> None:
         if stop_event.is_set():
             return
         try:
-            _model = StaticModel.from_pretrained(config.EMBEDDING_MODEL, force_download=False)
-        except OSError, httpx.HTTPError:
+            folder = snapshot_download(
+                config.EMBEDDING_MODEL,
+                revision=config.EMBEDDING_MODEL_REVISION,
+                allow_patterns=["tokenizer.json", "model.safetensors"],
+            )
+            _encoder = Encoder(Path(folder))
+        except ValueError as refusal:
+            logger.exception("Embedding model %s cannot be encoded from disk", config.EMBEDDING_MODEL)
+            alerts.notify_alert_channel(
+                f"Suggestions de conversations similaires coupées : le modèle {config.EMBEDDING_MODEL} "
+                f"ne peut pas être lu depuis le disque ({refusal})."
+            )
+            return
+        except OSError, httpx.HTTPError, SQLAlchemyError:
             # Why: this optional background task must not interrupt the app if model preparation fails.
             if attempt == max_attempts:
                 logger.exception("Embedding model preparation failed after %d attempts", attempt)
@@ -51,10 +66,10 @@ def prepare_embedding_model(stop_event: Event) -> None:
 
 
 def is_embedding_model_ready() -> bool:
-    """Return whether the model is loaded and ready to embed queries."""
-    return _model is not None
+    """Return whether the model's files and pieces are on disk, ready to embed queries."""
+    return _encoder is not None
 
 
 def embed_query(query: str) -> list[float]:
-    """Embed a query with the prepared model and normalize the resulting vector."""
-    return normalize_embedding(_model.encode([query])[0])
+    """Embed a query from the model's files on disk and normalize the resulting vector."""
+    return normalize_embedding(_encoder.encode(query))
