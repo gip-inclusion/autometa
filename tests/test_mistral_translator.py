@@ -14,6 +14,10 @@ USAGE = {"prompt_tokens": 1000, "completion_tokens": 20, "prompt_tokens_details"
 QUESTION = [{"role": "user", "content": "Bonjour"}]
 
 
+PICTURE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0="}}
+SENT_PICTURE = {"type": "image_url", "image_url": "data:image/png;base64,iVBORw0="}
+
+
 def chunk(delta, finish=None, usage=None):
     return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]} | ({"usage": usage} if usage else {})
 
@@ -107,6 +111,18 @@ def test_tool_calls_cut_into_pieces_come_out_whole_and_apart(mocker):
     ]
 
 
+def test_parallel_tool_calls_of_one_chunk_all_come_out(mocker):
+    pieces = [tool_delta(i, f'{{"file_path": "{i}.md"}}', id=f"aaaaaaaa{i}", name="Read") for i in range(3)]
+    together = {"tool_calls": [piece["tool_calls"][0] for piece in pieces]}
+    reply, _ = ask(mocker, [chunk(together, "tool_calls", USAGE)])
+
+    stream = events(reply)
+    starts = [e for e in stream if e["type"] == "content_block_start"]
+    inputs = [e["delta"]["partial_json"] for e in stream if e["type"] == "content_block_delta"]
+    assert [(e["index"], e["content_block"]["id"]) for e in starts] == [(i, f"aaaaaaaa{i}") for i in range(3)]
+    assert [json.loads(text) for text in inputs] == [{"file_path": f"{i}.md"} for i in range(3)]
+
+
 @pytest.mark.parametrize("finish", [None, "error"])
 def test_a_cut_stream_ends_in_an_error_and_plays_no_half_written_tool(mocker, finish):
     reply, _ = ask(mocker, [chunk(tool_delta(0, '{"command": "rm', id="aaaaaaaa1", name="Bash"), finish)])
@@ -189,7 +205,7 @@ def test_a_resumed_conversation_is_replayed_in_mistral_terms():
                 "role": "user",
                 "content": [
                     {"type": "tool_result", "tool_use_id": "toolu_01ABCDEFGH", "content": "du texte"},
-                    {"type": "tool_result", "tool_use_id": "aaaaaaaa2", "content": [{"type": "image"}]},
+                    {"type": "tool_result", "tool_use_id": "aaaaaaaa2", "content": [{"type": "document"}]},
                     {"type": "text", "text": "Rappel du CLI"},
                 ],
             },
@@ -219,9 +235,48 @@ def test_a_resumed_conversation_is_replayed_in_mistral_terms():
         {
             "role": "tool",
             "tool_call_id": "aaaaaaaa2",
-            "content": "[image non transmis au modèle]\n\nRappel du CLI\n\nEt ensuite ?",
+            "content": "[document non transmis au modèle]\n\nRappel du CLI\n\nEt ensuite ?",
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "blocks, sent",
+    [
+        ([PICTURE], [SENT_PICTURE]),
+        (
+            [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}, PICTURE, {"type": "text", "text": "c"}],
+            [{"type": "text", "text": "a\n\nb"}, SENT_PICTURE, {"type": "text", "text": "c"}],
+        ),
+        ([PICTURE, PICTURE], [SENT_PICTURE, SENT_PICTURE]),
+        (
+            [PICTURE, {"type": "image", "source": {"type": "url", "url": "https://example.org/a.png"}}],
+            [SENT_PICTURE, {"type": "text", "text": "[image non transmis au modèle]"}],
+        ),
+    ],
+    ids=["alone", "among-texts", "several", "by-address"],
+)
+def test_a_picture_reaches_the_model_from_the_user_and_from_a_tool(blocks, sent):
+    result = {"type": "tool_result", "tool_use_id": "aaaaaaaa1", "content": blocks}
+    request = mistral_request({
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": blocks}, {"role": "user", "content": [result]}],
+    })
+
+    assert request["messages"] == [
+        {"role": "user", "content": sent},
+        {"role": "tool", "tool_call_id": "aaaaaaaa1", "content": sent},
+    ]
+
+
+def test_a_reminder_after_a_picture_joins_the_tool_message():
+    result = {"type": "tool_result", "tool_use_id": "aaaaaaaa1", "content": [PICTURE]}
+    request = mistral_request({
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": [result, {"type": "text", "text": "Rappel du CLI"}]}],
+    })
+
+    assert [m["content"] for m in request["messages"]] == [[SENT_PICTURE, {"type": "text", "text": "Rappel du CLI"}]]
 
 
 def test_the_cache_key_holds_through_a_conversation_and_differs_between_two():

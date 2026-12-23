@@ -44,13 +44,26 @@ def mistral_tool_id(anthropic_id: str) -> str:
     return hashlib.sha256(anthropic_id.encode()).hexdigest()[:9]
 
 
-def block_text(content: str | list[dict] | None) -> str:
-    if isinstance(content, str):
-        return content
-    # Why: an image or a PDF is not passed on; the model must know it has not seen it.
-    return "\n".join(
-        b["text"] if b["type"] == "text" else f"[{b['type']} non transmis au modèle]" for b in content or []
-    )
+def filled_blocks(content: str | list[dict] | None) -> list[dict]:
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+    return [block for block in blocks if block["type"] != "text" or block["text"]]
+
+
+def mistral_content(blocks: list[dict]) -> str | list[dict]:
+    """The blocks as one text, or as a list of parts when they hold a picture."""
+    parts = []
+    for block in blocks:
+        if block["type"] == "image" and block["source"]["type"] == "base64":
+            source = block["source"]
+            parts.append({"type": "image_url", "image_url": f"data:{source['media_type']};base64,{source['data']}"})
+            continue
+        # Why: a PDF is not passed on; the model must know it has not seen it.
+        text = block["text"] if block["type"] == "text" else f"[{block['type']} non transmis au modèle]"
+        if parts and parts[-1]["type"] == "text":
+            parts[-1]["text"] += f"\n\n{text}"
+        else:
+            parts.append({"type": "text", "text": text})
+    return parts[0]["text"] if len(parts) == 1 and parts[0]["type"] == "text" else parts
 
 
 def assistant_message(blocks: list[dict]) -> dict:
@@ -67,10 +80,10 @@ def assistant_message(blocks: list[dict]) -> dict:
 
 
 def mistral_messages(body: dict) -> list[dict]:
-    messages = [{"role": "system", "content": block_text(body["system"])}] if body.get("system") else []
+    system = filled_blocks(body.get("system"))
+    messages = [{"role": "system", "content": system}] if system else []
     for message in body["messages"]:
-        content = message["content"]
-        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        blocks = filled_blocks(message["content"])
         if message["role"] == "assistant":
             answer = assistant_message(blocks)
             # Why: a stopped turn can leave an empty answer, which Mistral refuses.
@@ -82,17 +95,17 @@ def mistral_messages(body: dict) -> list[dict]:
                 messages.append({
                     "role": "tool",
                     "tool_call_id": mistral_tool_id(block["tool_use_id"]),
-                    "content": block_text(block.get("content")) or "(vide)",
+                    "content": filled_blocks(block.get("content")) or filled_blocks("(vide)"),
                 })
-        text = block_text([block for block in blocks if block["type"] != "tool_result"])
-        if not text:
+        said = [block for block in blocks if block["type"] != "tool_result"]
+        if not said:
             continue
         # Why: Mistral may refuse a user message right after a tool message, where the CLI puts its reminders.
         if messages and messages[-1]["role"] == "tool":
-            messages[-1]["content"] += f"\n\n{text}"
+            messages[-1]["content"] += said
         else:
-            messages.append({"role": message["role"], "content": text})
-    return messages
+            messages.append({"role": message["role"], "content": said})
+    return [m if m["role"] == "assistant" else m | {"content": mistral_content(m["content"])} for m in messages]
 
 
 def mistral_request(body: dict) -> dict:
@@ -106,7 +119,7 @@ def mistral_request(body: dict) -> dict:
         "stream": True,
         "stream_options": {"include_usage": True},
         # Why: Mistral reuses its cache between requests of the same key; the first question is what a conversation keeps.
-        "prompt_cache_key": hashlib.sha256(first_question.encode()).hexdigest()[:40],
+        "prompt_cache_key": hashlib.sha256(json.dumps(first_question).encode()).hexdigest()[:40],
     }
     # Why: a tool without a schema runs on Anthropic's servers, Mistral has no equivalent.
     if tools := [tool for tool in body.get("tools") or [] if "input_schema" in tool]:
