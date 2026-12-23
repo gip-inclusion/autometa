@@ -35,6 +35,7 @@ def test_the_cli_talks_to_the_translator_and_never_sees_the_key(mocker, monkeypa
     assert env["ANTHROPIC_API_KEY"] == ""
     assert {env[f"ANTHROPIC_DEFAULT_{family}_MODEL"] for family in ("OPUS", "SONNET", "HAIKU")} == {"mistral-test"}
     assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "1000000"
+    assert env["ENABLE_TOOL_SEARCH"] == "false"
 
 
 def test_the_other_engines_do_not_receive_the_mistral_key_either(monkeypatch):
@@ -48,6 +49,7 @@ def test_the_cli_runs_the_configured_model_without_web_search(mocker):
 
     assert args[args.index("--model") + 1] == "mistral-test"
     assert args[args.index("--disallowedTools") + 1] == "WebSearch"
+    assert "PreCompact" in args[args.index("--settings") + 1]
 
 
 @pytest.mark.parametrize(
@@ -73,6 +75,8 @@ def test_a_429_that_outlives_the_retries_of_the_cli_is_a_limit_of_one_minute(moc
         ({"transient_error": "API Error: 503 Mistral"}, "L'API de Mistral est momentanément indisponible"),
         ({"last_events": ["assistant: Failed to authenticate. API Error: 401 Mistral"]}, "MISTRAL_API_KEY"),
         ({}, "Process exited with code 1: bruit"),
+        ({"last_events": ["tool_result: API Error: 401 dans un log"]}, "Process exited with code 1: bruit"),
+        ({"last_events": ["assistant: API Error: 401"], "memory_kill": 1 << 30}, "1024 Mio"),
     ],
 )
 def test_a_failure_names_mistral(mocker, fields, shown):

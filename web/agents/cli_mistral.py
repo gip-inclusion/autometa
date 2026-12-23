@@ -54,6 +54,11 @@ class CLIMistralBackend(CLIBackend):
         message = super()._failure_message(outcome)
         if message.raw.get("transient"):
             message.content = "L'API de Mistral est momentanément indisponible. Réessayez dans quelques minutes."
-        elif any("API Error: 401" in event for event in outcome["last_events"]):
+        # Why: only what the CLI says itself; a tool may well have read a log that holds the same words.
+        elif (
+            message.type == "error"
+            and not (outcome["memory_kill"] or outcome["killed"])
+            and any(event.startswith("assistant:") and "API Error: 401" in event for event in outcome["last_events"])
+        ):
             message.content = "Mistral refuse la clé d'API (MISTRAL_API_KEY) : elle est fausse ou expirée."
         return message
