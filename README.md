@@ -301,7 +301,7 @@ tant qu'`OLLAMA_API_KEY` est vide, et Ollama Cloud dès qu'elle est renseignée.
 
 `AGENT_BACKEND=cli-mistral` et `MISTRAL_API_KEY` font tourner l'agent sur Mistral 5 Flash. Mistral n'a pas d'API
 compatible Anthropic : l'application traduit elle-même les échanges du CLI, dans son propre processus. Les
-conversations partent alors chez un tiers. Limites connues : ni images, ni PDF, ni recherche web ; `usage_events`
+conversations partent alors chez un tiers. Limites connues : ni PDF, ni recherche web ; `usage_events`
 n'a que les tokens de sortie, le log `agent.mistral.usage` a tout.
 
 ### Moteur de secours
