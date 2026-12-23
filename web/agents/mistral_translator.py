@@ -194,7 +194,7 @@ async def anthropic_events(lines: AsyncIterator[str]) -> AsyncIterator[dict]:
                 yield {"type": "content_block_delta", "index": index, "delta": {"type": f"{kind}_delta", kind: text}}
             for call in delta.get("tool_calls") or []:
                 function = call["function"]
-                slot = calls.setdefault(call.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                slot = calls.setdefault(call.get("index", call.get("id")), {"id": "", "name": "", "arguments": ""})
                 # Why: only the first piece of a call carries its id and its name.
                 slot["id"] = slot["id"] or call.get("id") or ""
                 slot["name"] = slot["name"] or function.get("name") or ""
@@ -204,7 +204,7 @@ async def anthropic_events(lines: AsyncIterator[str]) -> AsyncIterator[dict]:
             finish = choice.get("finish_reason") or finish
     if current:
         yield {"type": "content_block_stop", "index": index}
-    # Why: before the tool calls, so that a half-written one is never played.
+    # Why: before the tool calls, so that a cut one is not played; at the length limit it is, and the CLI refuses it.
     if finish not in STOP_REASONS:
         raise CutStreamError(f"Mistral cut its answer (finish_reason={finish})")
     for slot in calls.values():
@@ -249,12 +249,25 @@ def error_body(status: int, message: str) -> dict:
     return {"type": "error", "error": {"type": kind, "message": message}}
 
 
+def refusal_reason(answer: bytes) -> str:
+    """What Mistral says of the error, without the values it quotes: they can be the user's words."""
+    try:
+        reason = json.loads(answer)
+    except ValueError:
+        return "réponse illisible"
+    while isinstance(reason, dict):
+        reason = reason.get("message") or reason.get("detail")
+    if isinstance(reason, list):
+        reason = " ; ".join(f"{problem.get('loc')} {problem.get('msg')}" for problem in reason)
+    return str(reason)[:500]
+
+
 async def server_sent(upstream: httpx.Response) -> AsyncIterator[str]:
     async with contextlib.aclosing(upstream):
         try:
             async for event in anthropic_events(upstream.aiter_lines()):
                 yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
-        except (httpx.RequestError, CutStreamError) as error:
+        except (httpx.RequestError, CutStreamError, json.JSONDecodeError) as error:
             logger.warning("Mistral stream interrupted: %r", error)
             yield f"event: error\ndata: {json.dumps(error_body(502, f'Mistral: {error}'))}\n\n"
 
@@ -274,19 +287,19 @@ async def create_message(request: Request) -> Response:
         upstream = await client.send(call, stream=True)
         if upstream.is_error:
             async with contextlib.aclosing(upstream):
-                detail = (await upstream.aread()).decode(errors="replace")[:1000]
-            logger.warning("Mistral answered %s: %s", upstream.status_code, detail)
+                reason = refusal_reason(await upstream.aread())
+            logger.warning("Mistral answered %s: %s", upstream.status_code, reason)
             # Why: no retry here, the CLI has its own; without this header it retries a refused key for minutes.
             refused = upstream.is_client_error and upstream.status_code not in (408, 429)
             headers = {"x-should-retry": "false"} if refused else {}
             if wait := upstream.headers.get("retry-after"):
                 headers["retry-after"] = wait
-            return JSONResponse(error_body(upstream.status_code, f"Mistral: {detail}"), upstream.status_code, headers)
+            return JSONResponse(error_body(upstream.status_code, f"Mistral: {reason}"), upstream.status_code, headers)
         if body.get("stream"):
             return StreamingResponse(server_sent(upstream), media_type="text/event-stream")
         async with contextlib.aclosing(upstream):
             return JSONResponse(await anthropic_message(anthropic_events(upstream.aiter_lines())))
-    except (httpx.RequestError, CutStreamError) as error:
+    except (httpx.RequestError, CutStreamError, json.JSONDecodeError) as error:
         logger.warning("Mistral unreachable or cut: %r", error)
         return JSONResponse(error_body(502, f"Mistral: {error!r}"), 502)
 
@@ -334,8 +347,6 @@ class MistralTranslator:
         # Why: bound here, the port accepts connections before the server's thread is ready to answer them.
         listener = socket.create_server(("127.0.0.1", 0))
         settings = uvicorn.Config(create_app(self.token), log_config=None)
-        # Why: passed to the constructor, it would also silence the access log of the web server of this process.
-        settings.access_log = False
         # Why: a thread of its own, as uvicorn takes over the signals of the process when run from the main one.
         threading.Thread(
             target=uvicorn.Server(settings).run,

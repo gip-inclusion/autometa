@@ -160,6 +160,40 @@ def test_an_error_of_mistral_keeps_its_status_and_only_a_refusal_is_final(mocker
     assert len(received) == 1
 
 
+@pytest.mark.parametrize(
+    "wrap", [lambda problems: {"detail": problems}, lambda problems: {"message": {"detail": problems}}]
+)
+def test_what_mistral_quotes_of_the_user_reaches_neither_the_cli_nor_the_log(mocker, caplog, wrap):
+    problem = {"type": "string_type", "loc": ["body", "messages"], "msg": "Input should be a string", "input": "Jeanne"}
+    reply, _ = ask(mocker, httpx.Response(422, json=wrap([problem])))
+
+    assert "Input should be a string" in reply.json()["error"]["message"]
+    assert "Input should be a string" in caplog.text
+    assert "Jeanne" not in reply.text + caplog.text
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_an_unreadable_answer_is_an_api_error(mocker, stream):
+    reply, _ = ask(mocker, httpx.Response(200, text="data: {coupé\n\n"), stream=stream)
+
+    last = events(reply)[-1] if stream else reply.json()
+    assert last["error"]["type"] == "api_error"
+
+
+def test_parallel_tool_calls_without_an_index_stay_apart(mocker):
+    calls = [tool_delta(i, "{}", id=f"aaaaaaaa{i}", name="Read")["tool_calls"][0] for i in range(2)]
+    unnumbered = [{key: value for key, value in call.items() if key != "index"} for call in calls]
+    reply, _ = ask(mocker, [chunk({"tool_calls": unnumbered}, "tool_calls", USAGE)], stream=False)
+
+    assert [block["id"] for block in reply.json()["content"]] == ["aaaaaaaa0", "aaaaaaaa1"]
+
+
+def test_a_long_tool_call_gives_signs_of_life(mocker):
+    reply, _ = ask(mocker, [chunk(tool_delta(0, "{}", id="aaaaaaaa1", name="Read"), "tool_calls", USAGE)])
+
+    assert "ping" in [e["type"] for e in events(reply)]
+
+
 def test_an_unreachable_mistral_is_a_502(mocker):
     reply, _ = ask(mocker, httpx.ConnectError("coupé"))
 
@@ -185,6 +219,7 @@ def test_the_request_carries_the_key_and_the_configured_model(mocker):
 
     assert received[0].headers["authorization"] == "Bearer mistral-key"
     assert json.loads(received[0].content)["model"] == "mistral-5-flash"
+    assert json.loads(received[0].content)["max_tokens"] == 100
 
 
 def test_a_resumed_conversation_is_replayed_in_mistral_terms():
