@@ -21,7 +21,7 @@ Ordre de préférence, du plus au moins prioritaire :
 
 Ordre des schémas : chercher d'abord dans `reporting`, puis dans `public`, et seulement ensuite dans les schémas `raw*`. Les schémas `raw*` (hors `raw_dora` et `raw_rdvi`) contiennent les données brutes et demandent l'accord de l'utilisateur. Un schéma `raw*` ou une de ses tables nommé dans la demande vaut accord ; sinon, poser la question une fois, avec un bloc `options` qui nomme le schéma (`raw_marche` pour Le Marché), et attendre la réponse. Ne jamais annoncer que ces données sont interdites ou inaccessibles.
 
-Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer` et `fct_dora__orientations` (tables de référence) avant de se rabattre sur `raw_dora`.
+Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer`, `fct_dora__orientations` et `dim_dora__*` (tables de référence) avant de se rabattre sur `raw_dora`, qui n'a pas les orientations faites depuis La plateforme. Clés de jointure et valeurs obsolètes : `knowledge/dora/README.md`.
 
 ### Schémas autorisés
 
@@ -29,14 +29,15 @@ Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer` et `fct_dora_
 
 ### Tables de référence
 
-Toute table `dim_*` (dimension) ou `fct_*` (fait) est une table de référence, y compris si elle n'apparaît pas encore ci-dessous.
+Toute table `dim_*` (dimension) ou `fct_*` (fait) est une table de référence, y compris si elle n'apparaît pas encore ci-dessous. Elle l'emporte sur toute autre table du même sujet, même si le catalogue présente cette dernière comme principale (ESAT : `fct_esat__survey_answers`, pas `esat__survey_answers_core`).
 
 | Domaine | Tables |
 |---|---|
-| La plateforme (ex-Emplois) | `candidats`, `candidatures_echelle_locale`, `fiches_de_poste_par_candidature`, `structures`, `prolongations`, `organisations`, `utilisateurs`, `pass_agréments`, `suspensions_pass`, `suivi_auto_prescription`, `dim_emplois__candidats`, `dim_emplois__etablissements`, `dim_emplois__services`, `fct_emplois__pass`, `fct_emplois__prolongations`, `fct_emplois__demandes_prolongation`, `fct_emplois__suspensions`, `fct_emplois__inbound_parsing_mer_email`, `fct_logins_utilisateurs_emplois` |
+| La plateforme (ex-Emplois) | `candidats`, `candidatures_echelle_locale`, `fiches_de_poste_par_candidature`, `structures`, `organisations`, `utilisateurs`, `pass_agréments`, `suspensions_pass`, `suivi_auto_prescription`, `dim_emplois__candidats`, `dim_emplois__etablissements`, `dim_emplois__services`, `fct_emplois__pass`, `fct_emplois__prolongations`, `fct_emplois__demandes_prolongation`, `fct_emplois__suspensions`, `fct_emplois__inbound_parsing_mer_email`, `fct_logins_utilisateurs_emplois` |
 | ASP | `fluxIAE_Structure_v2`, `suivi_realisation_convention_par_structure`, `suivi_realisation_convention_mensuelle`, `suivi_etp_conventionnes_v2`, `fluxIAE_ContratMission_v2`, `fluxIAE_Salarie_v2` |
+| Support de La plateforme | `support_emplois_tickets_infos`, `support_emplois_tickets_metrics`, `support_emplois_tickets_tags` (absentes du catalogue : lire `knowledge/stats/support-emplois.md`) |
 | Mon Récap | `Contacts`, `Commandes`, `barometre` |
-| data·inclusion | `structures_v1`, `services_v1`, `dim_data_inclusion__structures`, `dim_data_inclusion__services` |
+| data·inclusion | `dim_data_inclusion__structures`, `dim_data_inclusion__services` (Soliguide compris, dont l'exposition publique est réglementée). Pas `services_v1` ni `structures_v1` : anciens tableaux de bord seulement, sans Soliguide |
 | Datalake | `pdi_base_unique_tous_les_pros` |
 | Dora | `fct_dora__imer`, `fct_dora__orientations`, `dim_dora__structures`, `dim_dora__services`, `dim_dora__users` |
 | ESAT | `dim_esat`, `fct_esat__survey_answers`, `fct_esat__survey_answers_mapping` |
