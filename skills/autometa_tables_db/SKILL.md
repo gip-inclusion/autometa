@@ -19,13 +19,13 @@ Ordre de préférence, du plus au moins prioritaire :
 2. **Tables documentées** : si les tables de référence ne couvrent pas le besoin, se limiter aux tables présentes dans `documentation.doc_autometa_tables`.
 3. Ne jamais requêter une table ni documentée ni de référence, ni un schéma hors de la liste ci-dessous : les schémas `staging*` et `intermediate*` sont des couches intermédiaires du pipeline, non destinées aux analyses, et le schéma `seeds` (référentiels dbt) ne se lit jamais.
 
-Ordre des schémas : chercher d'abord dans `reporting`, puis dans `public`, et seulement ensuite dans les schémas `raw*`. Les schémas `raw*` (hors `raw_dora` et `raw_rdvi`) contiennent les données brutes : avant d'y requêter, demander à l'utilisateur s'il veut vraiment aller chercher dans les données brutes, et attendre son accord.
+Ordre des schémas : chercher d'abord dans `reporting`, puis dans `public`, et seulement ensuite dans les schémas `raw*`. Les schémas `raw*` (hors `raw_dora` et `raw_rdvi`) contiennent les données brutes et demandent l'accord de l'utilisateur. Un schéma `raw*` ou une de ses tables nommé dans la demande vaut accord ; sinon, poser la question une fois, avec un bloc `options` qui nomme le schéma (`raw_marche` pour Le Marché), et attendre la réponse. Ne jamais annoncer que ces données sont interdites ou inaccessibles.
 
 Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer` et `fct_dora__orientations` (tables de référence) avant de se rabattre sur `raw_dora`.
 
 ### Schémas autorisés
 
-`reporting`, `public`, `monrecap`, `data_inclusion`, `esat`, `raw_dora`, `raw_rdvi`, plus `documentation` pour le catalogue. Les autres schémas `raw*` ne se lisent qu'après accord explicite de l'utilisateur. Le schéma `seeds` est interdit, même avec accord.
+`reporting`, `public`, `monrecap`, `data_inclusion`, `esat`, `raw_dora`, `raw_rdvi`, plus `documentation` pour le catalogue. Les autres schémas `raw*` suivent la règle d'accord ci-dessus. Le schéma `seeds` est interdit, même avec accord.
 
 ### Tables de référence
 
@@ -119,7 +119,7 @@ pour les colonnes, `documentation.doc_autometa_tables` pour leur sens), à inter
 | `esat` | Tables ESAT |
 | `raw_dora` | Tables Dora brutes — lisible sans demander |
 | `raw_rdvi` | Copie quotidienne du schéma `rdvi` (RDV-Insertion) de la base ETL qui alimente le Metabase rdvi — lisible sans demander. Lire `knowledge/rdvi/README.md` avant de requêter |
-| autres `raw*` | Données brutes — uniquement après accord de l'utilisateur |
+| autres `raw*` | Données brutes — avec accord |
 | `documentation` | Catalogue des tables (`doc_autometa_tables`) |
 
 Les schémas `staging*`, `intermediate*` et `seeds` sont hors périmètre.
