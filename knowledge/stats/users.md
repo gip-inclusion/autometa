@@ -1,6 +1,6 @@
 ---
-source: [metabase:stats, metabase:datalake]
-verifie_le: 2026-07-15
+source: autometa_tables_db
+verifie_le: 2026-12-24
 ---
 # Utilisateurs (les pros)
 
@@ -11,7 +11,7 @@ employeurs, prescripteurs, inspecteurs du travail.
 
 ## Source principale
 
-**Table :** `public.utilisateurs` (instance stats, database 2 ; aussi dans `autometa_tables_db`)
+**Table :** `public.utilisateurs` (`autometa_tables_db`)
 **Volumétrie :** ~92 000 comptes pour ~106 000 lignes : **une ligne par rattachement** (structure, organisation ou institution), jusqu'à plusieurs centaines pour un même compte. Compter `COUNT(DISTINCT id)` et dédupliquer par `id` avant toute jointure, sinon les lignes jointes (candidatures, orientations…) sont multipliées. Contrôler le total brut contre le total après jointure.
 **Scope :** Utilisateurs pros de La plateforme (ex-Emplois) exclusivement (mais les plus nombreux de la PDI).
 
@@ -23,9 +23,9 @@ employeurs, prescripteurs, inspecteurs du travail.
 | `email` | Email |
 | `type` | Vaut `professional` pour tous les comptes : ne distingue plus employeurs et prescripteurs. Le profil se lit au rattachement (voir ci-dessous) |
 | `prenom`, `nom` | Identité |
-| `dernière_connexion` | Date de dernière connexion |
-| `id_structure` | FK → `structures_v0` (employeurs) |
-| `id_organisation` | FK → `organisations_v0` (prescripteurs) |
+| `dernière_connexion` | Date de la **dernière** connexion, écrasée à chaque nouvelle : la grouper par semaine ou par mois ne donne pas une activité passée. Pour l'historique, `fct_logins_utilisateurs_emplois` (depuis le 20/05/2026, une ligne par nouvelle connexion constatée à un chargement, comptes supprimés retirés) ou Matomo |
+| `id_structure` | FK → `structures` (employeurs) |
+| `id_organisation` | FK → `organisations` (prescripteurs et orienteurs) |
 | `id_institution` | FK → `institutions` (prescripteurs institutionnels) |
 
 ### Requêtes courantes
@@ -50,34 +50,34 @@ Chaque ligne porte au plus un rattachement. Prescripteur habilité ou orienteur 
 
 | Profil | Table à joindre | Clé |
 |------|-----------------|-----|
-| Employeur | `structures_v0` | `id_structure = structures."ID"` |
-| Prescripteur ou orienteur | `organisations_v0` | `id_organisation = organisations.id` |
-| Institution (inspection, DDETS, DGEFP…) | `institutions` | `id_institution = institutions.id` |
+| Employeur | `structures` | `id_structure = structures.id` |
+| Prescripteur ou orienteur | `organisations` | `id_organisation = organisations.id` |
+| Institution (inspection, DDETS, DGEFP…) | `raw_emplois.institutions` (schéma brut : accord requis) | `id_institution = institutions.id` |
 
 ## Analyses géographiques
 
-**Table :** `public.tmp_utilisateurs_avec_departement`
-
-Table enrichie (un utilisateur peut apparaître plusieurs fois s'il a plusieurs structures).
+Le département se lit au rattachement ; un compte à plusieurs rattachements compte dans chacun de leurs départements, et un compte sans rattachement n'en a pas.
 
 ```sql
 -- Utilisateurs par département
-SELECT departement, COUNT(DISTINCT email) as nb
-FROM public.tmp_utilisateurs_avec_departement
-GROUP BY departement ORDER BY nb DESC;
+SELECT COALESCE(s.nom_département, o.nom_département) AS departement, COUNT(DISTINCT u.id) AS nb
+FROM public.utilisateurs u
+LEFT JOIN public.structures s ON s.id = u.id_structure
+LEFT JOIN public.organisations o ON o.id = u.id_organisation
+GROUP BY 1 ORDER BY nb DESC;
 ```
 
-## Données cross-produits (datalake)
+## Données cross-produits
 
 Pour les questions impliquant **plusieurs services** (utilisateurs communs La plateforme/Dora,
-présence multi-services, etc.), utiliser la table `pdi_base_unique_tous_les_pros` dans
-l'instance **datalake** (database 2). Voir [knowledge/datalake/README.md](../datalake/README.md#pdi_base_unique_tous_les_pros).
+présence multi-services, etc.) : `public.pdi_base_unique_tous_les_pros`, dans `autometa_tables_db`.
+Une ligne par utilisateur, produit et rattachement : compter des personnes par `COUNT(DISTINCT email)`.
+`id` n'identifie un utilisateur qu'avec `source`.
 
-| Colonne datalake | Équivalent stats |
+| Colonne | Équivalent dans `utilisateurs` |
 |------------------|------------------|
 | `email` | `email` |
 | `date_derniere_connexion` | `dernière_connexion` |
-| `type_utilisateur` | `type` |
-| `source` | (implicitement "Emplois" dans stats) |
+| `source` | (`Les emplois`) |
 
 Dashboard datalake utile : **Dashboard 24** — Utilisateurs Communs Emplois - Dora.
