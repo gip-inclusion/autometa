@@ -194,7 +194,7 @@ def test_filters_that_nothing_labels_and_lists_of_boxes_are_told(conversation: s
     assert said["unsaid"] == 0
 
 
-def test_a_question_says_what_it_is_about_and_can_leave_without_the_dashboard(
+def test_questions_say_what_they_are_about_and_leave_without_the_dashboard_until_it_is_put_back(
     conversation: str, ask, page: Page, dashboard: str
 ):
     target = page.locator("#chatTarget")
@@ -202,16 +202,22 @@ def test_a_question_says_what_it_is_about_and_can_leave_without_the_dashboard(
     opened(page, dashboard)
     expect(target).to_have_text("Sur : Candidatures par département")
 
-    target.get_by_role("button", name="Poser cette question sans le tableau de bord").click()
+    target.get_by_role("button", name="Continuer sans ce tableau de bord").click()
     expect(target).to_contain_text("Sans ce tableau")
     ask("Quelle heure est-il ?")
 
     expect(page.locator(".event-final-answer").last).to_have_text(
         "Réponse factice : Quelle heure est-il ?", timeout=15000
     )
+    ask("Et demain ?")
+    expect(page.locator(".event-final-answer").last).to_have_text("Réponse factice : Et demain ?", timeout=15000)
     expect(page.locator(".event-dashboard_context")).to_have_count(0)
-    expect(target).to_have_text("Sur : Candidatures par département")
+    page.reload(wait_until="domcontentloaded")
+    settled(page)
+    expect(target).to_contain_text("Sans ce tableau")
 
+    target.get_by_role("button", name="Le remettre").click()
+    expect(target).to_have_text("Sur : Candidatures par département")
     ask("Et ce graphique ?")
     expect(page.locator(".event-dashboard_context")).to_have_count(1, timeout=15000)
 
@@ -222,12 +228,12 @@ def test_a_question_says_what_it_is_about_and_can_leave_without_the_dashboard(
 def test_a_first_question_can_leave_without_the_dashboard(fake_agent, visit, ask, page: Page, dashboard: str):
     visit(f"/c/new?tdb={dashboard}")
     settled(page)
-    page.get_by_role("button", name="Poser cette question sans le tableau de bord").click()
+    page.get_by_role("button", name="Continuer sans ce tableau de bord").click()
     ask("Quelle heure est-il ?")
 
     expect(page.locator(".event-final-answer")).to_have_text("Réponse factice : Quelle heure est-il ?", timeout=15000)
     expect(page.locator(".event-dashboard_context")).to_have_count(0)
-    expect(page.locator("#chatTarget")).to_have_text("Sur : Candidatures par département")
+    expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
 
 
 def said_of_dashboard(page: Page) -> list[dict | None]:
@@ -255,25 +261,8 @@ def test_a_message_that_waits_can_leave_without_the_dashboard(conversation: str,
     page.locator("#chatInput").press("Enter")
 
     expect(page.locator(".event-queued")).to_have_count(1)
-    expect(page.locator("#chatTarget")).to_have_text("Sur : Candidatures par département")
-    assert [bool(said) for said in left] == [True, False]
-
-
-@pytest.mark.parametrize("running", [False, True], ids=["au repos", "pendant un tour"])
-def test_a_refused_message_stays_without_the_dashboard(
-    conversation: str, ask, page: Page, dashboard: str, running: bool
-):
-    opened(page, dashboard)
-    if running:
-        ask("[slow:60] Longue")
-        expect(page.locator("#chatCancelBtn")).to_be_visible()
-    page.locator("#chatTargetToggle").click()
-    page.route("**/messages", lambda route: route.fulfill(status=500, json={"error": "Refusé pour l'essai"}))
-    page.locator("#chatInput").fill("Quelle heure est-il ?")
-    page.locator("#chatInput").press("Enter")
-
-    expect(page.get_by_text("Refusé pour l'essai")).to_be_visible()
     expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
+    assert [bool(said) for said in left] == [True, False]
 
 
 def test_a_click_while_a_message_leaves_is_for_the_next_one(conversation: str, ask, page: Page, dashboard: str):
@@ -304,9 +293,7 @@ def test_a_question_asked_again_keeps_or_leaves_the_dashboard_as_the_first_time(
     ask("Et ce graphique ?")
     if rendered:
         expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
-    expect(page.locator("#chatTarget")).to_have_text("Sur : Candidatures par département")
-    if beside:
-        toggle.click()
+    toggle.click()
 
     left = said_of_dashboard(page)
     page.route("**/messages", lambda route: route.fulfill(status=500, json={"error": "Refusé pour l'essai"}))
@@ -329,8 +316,8 @@ def test_a_question_moved_to_a_new_conversation_still_leaves_alone_without_the_d
     expect(page.locator(".event-final-answer").last).to_have_text(
         "Réponse factice : Quelle heure est-il ?", timeout=15000
     )
-    expect(page.locator("#chatTarget")).to_have_text("Sur : Candidatures par département")
-    assert left == [None, None]
+    expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
+    assert [bool(said) for said in left] == [False, False]
 
 
 def test_a_question_about_a_dashboard_since_replaced_is_asked_again_without_one(

@@ -9,7 +9,7 @@
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
  *             dashboard-panel.js (dashboardAskedAbout, dashboardChanged, dashboardOfMessage, followTargets, lookAfterTurn,
- *             lookAtDashboard, messageLeft)
+ *             lookAtDashboard)
  */
 
 let currentConversationId = null;
@@ -201,9 +201,6 @@ async function sendToAgent(message, { bubble, draft, again } = {}) {
     const data = await response.json();
     if (currentConversationId !== convId) return;
 
-    // Why: a question asked without the dashboard is alone in that; the next one is about it again.
-    // Why: a conversation no longer there (404) sends the question again below, as it was to leave.
-    if ((response.ok || response.status === 404) && again === undefined) messageLeft(dashboard);
     if (response.ok && data.status === 'queued') {
       // Why: a turn this page did not know of was running: the message waits for its end, and the stream this
       // opens draws it under the thread, with the turn it now follows.

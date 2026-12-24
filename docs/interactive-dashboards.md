@@ -717,7 +717,7 @@ L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q
 
 Chaque question part avec ce que la page affiche : adresse, champs visibles, boutons choisis, onglet actif ; vingt réglages au plus, ceux que la personne a changés d'abord. Un champ sans `<label>` est dit par son nom dans le code : une étiquette se lit mieux. Pour les boutons, `aria-pressed` (ou la classe `active`) dit lequel est choisi, et `aria-selected` pour les onglets. Le texte d'un commentaire (`textarea`) n'est pas transmis. L'agent apprend aussi à qui est le tableau de bord, et si c'est la personne qui écrit.
 
-Au-dessus du champ de saisie, « Sur : <titre> » dit quel tableau de bord accompagne la question. Sa croix envoie la question suivante, et elle seule, sans lui.
+Au-dessus du champ de saisie, « Sur : <titre> » dit quel tableau de bord accompagne la question. Sa croix l'écarte : les questions partent sans lui jusqu'à ce que la personne le remette ou ouvre de nouveau un tableau de bord.
 
 Ce tableau de bord est aussi la **cible** : le seul qu'une demande peut modifier. Quand il n'y en a pas, l'agent la choisit lui-même par `update_dashboard` ou `create_dashboard` ; une ligne du fil le dit et le tableau de bord s'ouvre à côté, sauf si la personne écrit dans celui qui est ouvert ou en a ouvert ou fermé un entre-temps. Un tableau de bord créé s'ajoute à la cible sans prendre la place de celui qui est ouvert. Passer à un autre demande l'accord de la personne. Une demande groupée, acceptée une fois, en a plusieurs, comptés au-dessus du champ de saisie jusqu'à la fin de la réponse. Les scripts refusent une autre cible ; une écriture directe dans les fichiers n'est pas encore contrôlée.
 
