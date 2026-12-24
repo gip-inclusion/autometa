@@ -96,7 +96,7 @@ def test_pending_files_do_not_follow_navigation(conversation: str, page: Page):
     uploads: list[str] = []
     page.on("request", lambda request: uploads.append(request.url) if request.url.endswith("/files") else None)
     page.locator("#chatFileInput").set_input_files(files=[NOTE])
-    expect(page.locator(".pending-file")).to_have_count(1)
+    expect(page.locator("#chatPendingFiles .pending-file")).to_have_count(1)
 
     page.locator("#sidebar a[href='/c/new']").click()
     expect(page).to_have_url(re.compile(r"/c/new"))

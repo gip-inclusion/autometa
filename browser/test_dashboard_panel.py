@@ -193,6 +193,42 @@ def test_filters_that_nothing_labels_and_lists_of_boxes_are_told(conversation: s
     assert said["unsaid"] == 0
 
 
+def test_a_question_says_what_it_is_about_and_can_leave_without_the_dashboard(
+    conversation: str, ask, page: Page, dashboard: str
+):
+    target = page.locator("#chatTarget")
+    expect(target).to_be_hidden()
+    opened(page, dashboard)
+    expect(target).to_have_text("Sur : Candidatures par département")
+
+    target.get_by_role("button", name="Poser cette question sans le tableau de bord").click()
+    expect(target).to_contain_text("Sans ce tableau")
+    ask("Quelle heure est-il ?")
+
+    expect(page.locator(".event-final-answer").last).to_have_text(
+        "Réponse factice : Quelle heure est-il ?", timeout=15000
+    )
+    expect(page.locator(".event-dashboard_context")).to_have_count(0)
+    expect(target).to_have_text("Sur : Candidatures par département")
+
+    ask("Et ce graphique ?")
+    expect(page.locator(".event-dashboard_context")).to_have_count(1, timeout=15000)
+
+    page.locator("#dashboardClose").click()
+    expect(target).to_be_hidden()
+
+
+def test_a_first_question_can_leave_without_the_dashboard(fake_agent, visit, ask, page: Page, dashboard: str):
+    visit(f"/c/new?tdb={dashboard}")
+    settled(page)
+    page.get_by_role("button", name="Poser cette question sans le tableau de bord").click()
+    ask("Quelle heure est-il ?")
+
+    expect(page.locator(".event-final-answer")).to_have_text("Réponse factice : Quelle heure est-il ?", timeout=15000)
+    expect(page.locator(".event-dashboard_context")).to_have_count(0)
+    expect(page.locator("#chatTarget")).to_have_text("Sur : Candidatures par département")
+
+
 def test_an_unknown_dashboard_is_refused(visit, page: Page):
     visit("/c/new?tdb=nulle-part")
 

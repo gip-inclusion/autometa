@@ -4,7 +4,7 @@
  * Depends on: utils.js (appendToComposer, isAtBottom, scrollToBottom),
  *             render.js (showError),
  *             stream.js (currentConversationId, setSending, startStream),
- *             dashboard-panel.js (displayedDashboard)
+ *             dashboard-panel.js (displayedDashboard, setDashboardAside)
  */
 
 /**
@@ -24,6 +24,7 @@ async function queueMessage(convId, message) {
     // Why: the stream draws what follows — the bubble, or, if the turn had just ended, the end of its answer then the
     // question. This answer can be older than what the stream already drew.
     showAddedMembers(data.added);
+    if (response.ok) setDashboardAside(false);
     if (data.status === 'started') {
       startStream();
     } else if (data.status !== 'queued') {

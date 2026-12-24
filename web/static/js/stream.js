@@ -8,7 +8,7 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
- *             dashboard-panel.js (dashboardChanged, displayedDashboard, lookAfterTurn, lookAtDashboard)
+ *             dashboard-panel.js (dashboardChanged, displayedDashboard, lookAfterTurn, lookAtDashboard, setDashboardAside)
  */
 
 let currentConversationId = null;
@@ -197,6 +197,8 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     const data = await response.json();
     if (currentConversationId !== convId) return;
 
+    // Why: a question asked without the dashboard is alone in that; the next one is about it again.
+    if (response.ok) setDashboardAside(false);
     if (response.ok && data.status === 'queued') {
       // Why: a turn this page did not know of was running: the message waits for its end, and the stream this
       // opens draws it under the thread, with the turn it now follows.
