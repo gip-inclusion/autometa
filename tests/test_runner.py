@@ -274,6 +274,7 @@ def test_startup_plays_a_turn_to_its_close_while_redis_is_down(mocker, refused_r
     runner = make_runner(mocker, None)
     mocker.patch("web.runner.schema_ready", return_value=True)
     mock_store = patch_store(mocker)
+    runner.backend.send_message = stream_of(make_event("assistant", "Bonjour"))
     mock_store.take_turn.side_effect = handing_out(make_running().turn)
 
     async def _run():
@@ -283,7 +284,7 @@ def test_startup_plays_a_turn_to_its_close_while_redis_is_down(mocker, refused_r
 
     asyncio.run(_run())
 
-    mock_store.close_turn.assert_called_once()
+    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
 
 
 @pytest.mark.parametrize("schema", [{"return_value": False}, {"side_effect": SQLAlchemyError("db unreachable")}])
@@ -584,10 +585,11 @@ def test_a_turn_the_store_could_not_close_leaves_the_slot_without_signalling(run
 def test_a_redis_failure_at_turn_end_still_closes_the_turn(runner, mocker, fake_redis):
     mock_store = patch_store(mocker)
     mocker.patch.object(fake_redis, "set", side_effect=ConnectionError("redis down"))
+    runner.backend.send_message = stream_of(make_event("assistant", "Bonjour"))
 
     play(runner)
 
-    mock_store.close_turn.assert_called_once()
+    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
 
 
 def test_run_turn_surfaces_backend_error_event(runner, mocker):
