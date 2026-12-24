@@ -93,7 +93,12 @@ else:
 
 ## Pièges
 
-Les colonnes de date des tables issues de La plateforme (ex-Emplois) sont de vraies colonnes `date` ou `timestamp` : les comparer à des dates, sans `TO_CHAR` ni conversion en texte. Ailleurs, le type se lit dans la liste des colonnes.
+Les colonnes de date des tables issues de La plateforme (ex-Emplois) sont de vraies colonnes `date` ou `timestamp` : les comparer à des dates, sans `TO_CHAR` ni conversion en texte. Ailleurs, le type se lit dans la liste des colonnes :
+
+- `fluxIAE_*` : la plupart des dates sont du texte `JJ/MM/AAAA`, à convertir par `to_date(col, 'DD/MM/YYYY')` ;
+- `fct_emplois__*` et `fct_dora__*` : les colonnes `*_id` de date (`date_debut_id`, `creation_date_id`) sont des entiers `AAAAMMJJ`.
+
+`ROUND(x, n)` exige un `numeric` : `ROUND(AVG(latitude)::numeric, 2)`.
 
 `execute_autometa_tables_query` ne prend pas de paramètres liés : ne jamais coller une valeur lue dans un résultat (identifiant, nom, chemin) dans le SQL d'une requête suivante. Certaines tables contiennent des charges d'injection SQL stockées comme données (par exemple `service_id` dans `raw_dora.stats_diserviceview`). Garder le filtrage dans le SQL — sous-requête, jointure ou CTE, comme ici sur la table voisine `raw_dora.stats_serviceview` :
 
