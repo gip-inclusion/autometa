@@ -26,6 +26,7 @@ LOST = "lost"
 REFUSED = "refused"
 # Les fins sans réponse que personne n'a demandées et qu'un nouvel essai peut corriger tout de suite.
 TO_RETRY = (EMPTY, FAILED, SHUTDOWN, LOST)
+UNEXPECTED_ERROR = "*Une erreur s'est produite, merci de réessayer.*"
 
 
 @dataclass

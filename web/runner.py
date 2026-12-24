@@ -26,7 +26,19 @@ from lib.failure_detection import extract_snippet, find_failure_marker, record_f
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
 from web.engine_limits import limit_key
-from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import (
+    BUDGET,
+    CLEAN,
+    EMPTY,
+    FAILED,
+    LIMIT,
+    LOST,
+    REFUSED,
+    SHUTDOWN,
+    STOPPED,
+    UNEXPECTED_ERROR,
+    Turn,
+)
 
 from . import complexity, config, memory_guard, session_sync, uploads
 from .agents import get_agent
@@ -415,7 +427,7 @@ class TaskRunner:
         turn = running.turn
         conversation_id = turn.conversation_id
         fallback = config.AGENT_FALLBACK_BACKEND
-        outcome, note = FAILED, "*Une erreur s'est produite, merci de réessayer.*"
+        outcome, note = FAILED, UNEXPECTED_ERROR
 
         try:
             # Why: le disque des serveurs est vidé à chaque redémarrage, et l'agent lit les pièces jointes par leur chemin ;
@@ -675,7 +687,7 @@ class TaskRunner:
                 logger.exception("Agent error for %s", conversation_id)
                 span.set_status(Status(StatusCode.ERROR))
                 sentry_sdk.capture_exception()
-                agent_status, note = "error", "*Une erreur s'est produite, merci de réessayer.*"
+                agent_status, note = "error", UNEXPECTED_ERROR
             finally:
                 try:
                     _close_tool_log()

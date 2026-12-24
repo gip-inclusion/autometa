@@ -26,7 +26,7 @@ from web.helpers import KNOWLEDGE_ROOT, get_staging_dir, validate_conv_id
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
 from web.stores.conversations import MEMBER_LINES
-from web.stores.turns import FAILED
+from web.stores.turns import FAILED, UNEXPECTED_ERROR
 from web.uploads import (
     AVScanFailedError,
     BlockedFileTypeError,
@@ -583,7 +583,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
         if mentions is None:
             # Why: le tour est déjà réservé ; une erreur imprévue laisserait la conversation bloquée en needs_response.
             # Seul le tour de cette question se clôt : Arrêter puis un renvoi ont pu en ouvrir un autre entre-temps.
-            store.close_turn(conv_id, FAILED, question_id=user_msg.id)
+            store.close_turn(conv_id, FAILED, note=UNEXPECTED_ERROR, question_id=user_msg.id)
     prompt = mentions + content
 
     # Inject knowledge editing context for knowledge conversations
