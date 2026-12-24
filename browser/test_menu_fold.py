@@ -1,4 +1,4 @@
-"""Le menu de gauche, replié en une colonne d'icônes tant qu'un tableau de bord est ouvert à côté de la conversation."""
+"""Le menu de gauche, qui se replie en une colonne d'icônes : au choix de la personne, et d'office à côté d'un tableau de bord."""
 
 import re
 from collections.abc import Iterator
@@ -58,7 +58,7 @@ def expect_folded(page: Page) -> None:
 
 def expect_as_usual(page: Page) -> None:
     expect(page.locator("#sidebar")).to_have_css("width", "320px")
-    expect(fold_button(page)).to_have_count(0)
+    expect(fold_button(page)).to_have_attribute("aria-expanded", "true")
     expect(page.locator(".sidebar-tools")).to_be_visible()
     assert page.locator("#main").bounding_box()["x"] == 320
 
@@ -110,6 +110,29 @@ def test_the_choice_is_kept_for_the_next_dashboard(visit, page: Page, dashboard:
     expect_folded(page)
 
 
+def test_the_menu_folds_on_any_page_and_stays_so(visit, page: Page, dashboard: str):
+    visit("/dashboards")
+    expect_as_usual(page)
+
+    fold_button(page).click()
+    expect_folded(page)
+
+    page.locator("#nav-primary").get_by_role("link", name="Conversations").click()
+    expect(page).to_have_url(re.compile("/conversations"))
+    expect_folded(page)
+    page.reload(wait_until="domcontentloaded")
+    expect_folded(page)
+
+    visit(f"/c/new?tdb={dashboard}")
+    fold_button(page).click()
+    expect(page.locator("#sidebar")).to_have_css("width", "320px")
+    page.locator("#dashboardClose").click()
+    expect_folded(page)
+
+    fold_button(page).click()
+    expect_as_usual(page)
+
+
 def test_another_page_has_the_menu_as_usual(conversation: str, page: Page, dashboard: str):
     page.evaluate(f"openDashboard('{dashboard}')")
     expect_folded(page)
@@ -155,6 +178,32 @@ def test_the_first_paint_is_the_one_that_stays(conversation: str, page: Page, da
     assert page.evaluate("[...new Set(window.painted.map(String))]") == [f"{RAIL},{RAIL}"]
 
 
+def test_a_folded_menu_is_painted_so_from_the_start(conversation: str, page: Page):
+    fold_button(page).click()
+    expect_folded(page)
+    page.add_init_script(RECORD_FRAMES)
+
+    page.reload(wait_until="load")
+
+    page.wait_for_function("window.painted.length > 5")
+    assert page.evaluate("[...new Set(window.painted.map(String))]") == [f"{RAIL},{RAIL}"]
+
+
+@pytest.mark.parametrize("width", [1100, 1440, 1920])
+def test_folded_the_title_stays_against_the_menu(conversation: str, visit, page: Page, width: int):
+    page.set_viewport_size({"width": width, "height": 900})
+    fold_button(page).click()
+
+    for path, first in (
+        (f"/c/{conversation}", ".conv-back-link"),
+        ("/conversations", ".section-header h1"),
+        ("/dashboards", ".section-header h1"),
+    ):
+        visit(path)
+        expect_folded(page)
+        assert page.locator(first).bounding_box()["x"] == pytest.approx(RAIL + 16, abs=1)
+
+
 def test_the_menu_is_folded_before_the_rest_of_the_page_has_come(conversation: str, page: Page, dashboard: str):
     def cut(route: Route) -> None:
         answer = route.fetch()
@@ -167,6 +216,10 @@ def test_the_menu_is_folded_before_the_rest_of_the_page_has_come(conversation: s
 
     expect(page.locator("#section-explorations")).to_have_count(0)
     assert page.locator("#sidebar").bounding_box()["width"] == RAIL
+    expect(fold_button(page)).to_have_attribute("aria-expanded", "false")
+
+    fold_button(page).click()
+    expect(page.locator("#sidebar")).to_have_css("width", "320px")
 
 
 def test_leaving_for_another_page_gives_the_menu_back(conversation: str, page: Page, dashboard: str):

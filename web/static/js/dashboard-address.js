@@ -1,6 +1,7 @@
 /**
  * Which dashboard is open beside the conversation, as the address says it.
  * Loaded in the head, so that the page is first painted with the dashboard's place, and the menu folded beside it.
+ * Depends on: menu.js (showMenuAsChosen)
  */
 
 /**
@@ -18,6 +19,7 @@ function dashboardInAddress() {
  */
 function placeDashboard(open = dashboardInAddress() !== '') {
   document.documentElement.classList.toggle('with-dashboard', open);
+  showMenuAsChosen();
 }
 
 placeDashboard();
