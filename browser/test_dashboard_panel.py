@@ -1370,6 +1370,57 @@ def stays(page: Page, slug: str | None) -> None:
     assert page.evaluate("() => openedDashboard?.slug ?? null") == slug
 
 
+def test_what_the_reader_is_writing_stays_when_the_agent_chooses_another_dashboard(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    serve(another, commented("version 1"))
+    update_dashboard(slug=another, updater_email="e2e@inclusion.gouv.fr", has_persistence=True)
+    field = opened(page, another).get_by_label("Commentaire")
+    field.press_sequentially("à moitié")
+
+    dashboard_target.choose(turn, [dashboard])
+
+    stays(page, another)
+    expect(field).to_have_value("à moitié")
+    page.locator(".event-dashboard_target").get_by_role("link", name="Candidatures par département").click()
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+
+
+@pytest.mark.parametrize("closes", [False, True], ids=["ouvert", "ouvert puis fermé"])
+def test_a_dashboard_still_awaited_does_not_replace_what_the_reader_did_meanwhile(
+    turn: str, page: Page, dashboard: str, another: str, closes: bool
+):
+    address = f"**/api/dashboards/{dashboard}/version"
+    page.route(address, lambda route: route.fulfill(json={"title": "", "owner": "", "files": {}, "recent": []}))
+    with page.expect_response(address):
+        dashboard_target.choose(turn, [dashboard])
+    opened(page, another)
+    if closes:
+        page.locator("#dashboardClose").click()
+
+    page.unroute(address)
+
+    stays(page, None if closes else another)
+
+
+@pytest.mark.parametrize("switches", [False, True], ids=["fermé", "remplacé"])
+def test_a_reload_during_the_turn_keeps_what_the_reader_did_of_the_agent_s_choice(
+    turn: str, page: Page, dashboard: str, another: str, switches: bool
+):
+    dashboard_target.choose(turn, [dashboard])
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+    settled(page)
+    if switches:
+        opened(page, another)
+    else:
+        page.locator("#dashboardClose").click()
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(page.locator("#chatCancelBtn")).to_be_visible()
+    stays(page, another if switches else None)
+
+
 def test_a_dashboard_created_opens_only_when_none_is_open(turn: str, page: Page, dashboard: str, another: str):
     dashboard_target.add_created(turn, dashboard)
     expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")

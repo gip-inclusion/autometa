@@ -9,6 +9,7 @@
 
 let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, aside }
 let targetedTogether = 0; // how many dashboards the running request changes, when they are several
+let panelMoves = 0; // how many times what is open changed, or the agent chose what to open
 let dashboardLook = null; // the timer of the next look at what is served
 
 const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
@@ -112,24 +113,42 @@ function followTargets(blocks) {
     if (!block.matches('.event-dashboard_target')) continue;
     const links = block.querySelectorAll('a[href]');
     const isNew = links[0].matches('[data-created]');
+    const toFollow = isNewChoice(block);
     if (!isNew) targetedTogether = links.length > 1 ? links.length : 0;
     // Why: whoever only reads the conversation keeps the page they chose.
-    if (targetedTogether || !document.getElementById('chatInput')) continue;
+    if (!toFollow || targetedTogether || !document.getElementById('chatInput')) continue;
     if (!isNew || !openedDashboard) openTarget(links[0]);
   }
   showMessageTarget();
 }
 
 /**
- * Open the dashboard the agent chose. Why: one it has just created takes a moment to reach the storage.
+ * Whether this tab has not followed this choice yet. Why: a reload during the turn brings the choice again, and what
+ * its reader closed or opened since is theirs.
+ */
+function isNewChoice(block) {
+  const key = `autometa-target:${currentConversationId}`;
+  const id = Number(block.dataset.msgId);
+  if (id <= Number(sessionStorage.getItem(key))) return false;
+  sessionStorage.setItem(key, id);
+  return true;
+}
+
+/**
+ * Open the dashboard the agent chose, unless its reader is writing in the one open, or has opened or closed one
+ * meanwhile. Why: one it has just created takes a moment to reach the storage.
  */
 async function openTarget(link) {
   const slug = link.pathname.split('/')[2];
   const convId = currentConversationId;
+  const thread = link.closest('#chatOutput');
   if (openedDashboard?.slug === slug) return;
+  panelMoves++;
+  const move = panelMoves;
   for (let tries = 0; tries < 10; tries++) {
     const known = await servedDashboard(slug);
-    if (currentConversationId !== convId || !link.isConnected || known?.missing) return;
+    if (currentConversationId !== convId || !thread.isConnected || known?.missing) return;
+    if (panelMoves !== move || isBeingWritten(openedDashboard)) return;
     if (known?.files['index.html']) return openDashboard(slug, { title: link.textContent, known });
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
@@ -151,6 +170,11 @@ function isHeldByReader(opened) {
   if (!mayPersist(opened)) return drafts.includes(using) || (drafts.some(isComment) && wouldLose(opened));
   const { set, pressed, wrote } = changedInDashboard(opened);
   return Boolean(using || wouldLose(opened) || (wrote && (set.length || pressed.length)));
+}
+
+// Why: what they are writing there is not worth less than what a link, or the agent, would show in its place.
+function isBeingWritten(opened) {
+  return Boolean(opened?.frame && (isHeldByReader(opened) || draftsOf(opened.frame).length));
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -347,6 +371,7 @@ async function followShownPage(frame) {
 function clearDashboardStage() {
   document.getElementById('dashboardStage')?.replaceChildren();
   openedDashboard = null;
+  panelMoves++;
   showMessageTarget();
 }
 
@@ -452,9 +477,7 @@ document.addEventListener('click', async (e) => {
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
     if (!asks && address.searchParams.get('q') === shownVariant()) return showDashboardView('dashboard');
-    // Why: what they are writing there is not worth less than what the link shows.
-    const { frame } = openedDashboard;
-    if (frame && (isHeldByReader(openedDashboard) || draftsOf(frame).length)) return window.open(link.href, '_blank');
+    if (isBeingWritten(openedDashboard)) return window.open(link.href, '_blank');
   }
   const known = await servedDashboard(slug);
   if (!link.isConnected) return;
