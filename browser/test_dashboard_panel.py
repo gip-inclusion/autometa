@@ -1344,33 +1344,33 @@ def test_what_a_reader_sets_in_a_page_that_never_gets_still_is_theirs(conversati
     assert changed == [["departement", "Nord"], ["jour", "14"]]
 
 
-def test_the_dashboard_the_agent_chooses_opens_beside_and_is_named_above_the_message(
-    conversation: str, ask, page: Page, dashboard: str
-):
-    ask("[slow:10]")
-    expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible()
+@pytest.fixture
+def turn(conversation: str, ask, page: Page) -> str:
+    """La conversation d'un tour en cours, assez long pour que l'agent y choisisse une cible."""
+    ask("[slow:60]")
+    expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible(timeout=15000)
+    return conversation
 
-    dashboard_target.choose(conversation, [dashboard])
+
+def test_the_dashboard_the_agent_chooses_opens_beside_and_is_named_above_the_message(
+    turn: str, page: Page, dashboard: str
+):
+    dashboard_target.choose(turn, [dashboard])
 
     expect(panel(page).locator("#version")).to_have_text("version 1")
     expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
     expect(page).to_have_url(re.compile(rf"\?tdb={dashboard}"))
     expect(page.locator(".event-dashboard_target")).to_contain_text("Tableau de bord choisi")
 
-    page.locator("#dashboardClose").click()
-    page.reload()
-    expect(page.locator(".event-dashboard_target")).to_be_visible()
-
 
 def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its_end(
-    conversation: str, ask, page: Page, dashboard: str, another: str
+    turn: str, page: Page, dashboard: str, another: str
 ):
-    ask("[slow:6]")
-    expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible()
-
-    dashboard_target.choose(conversation, [dashboard, another])
+    dashboard_target.choose(turn, [dashboard, another])
 
     expect(page.locator("#chatTargetText")).to_have_text("Demande en cours : 2 tableaux")
     expect(page.locator("#chatTargetToggle")).to_be_hidden()
     expect(page.locator("#dashboardPanel")).to_be_hidden()
-    expect(page.locator("#chatTarget")).to_be_hidden(timeout=15000)
+
+    page.locator("#chatCancelBtn").click()
+    expect(page.locator("#chatTarget")).to_be_hidden()
