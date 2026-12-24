@@ -55,15 +55,16 @@ function displayedDashboard() {
   };
 }
 
+// Why: many dashboards that save do not say so; one seen saving is taken for one that does.
+function mayPersist(opened) {
+  return opened.persists !== false || dashboardRecords.get(opened.frame).saved.size > 0;
+}
+
 /**
  * Whether taking a page away could lose, or save half of, what its reader is writing in it
  */
 function isHeldByReader(opened) {
-  if (opened.persists === false) return false;
-  const { set, pressed } = changedInDashboard(opened);
-  return Boolean(
-    fieldBeingUsed(opened.frame) || dashboardRecords.get(opened.frame).unnamed || set.length || pressed.length,
-  );
+  return mayPersist(opened) && Boolean(fieldBeingUsed(opened.frame) || couldLose(opened.frame));
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -231,14 +232,13 @@ async function openDashboard(slug, { title = '', search = '', state = null, view
       followShownPage,
     );
     if (openedDashboard !== opened) return true;
-    const kept = state && toPutBack(opened, state);
     // Why: a page opened for the first time is shown at once; one that is put back as it was, once it is.
-    if (kept && [...kept.set, ...kept.pressed, ...kept.turned, ...kept.scroll].some(Boolean)) {
+    if (state && [...state.set, ...state.pressed, ...state.turned, ...state.scroll].some(Boolean)) {
       await still;
-      await restoreDashboard(frame, kept);
+      await restoreDashboard(frame, state);
       await stillDashboard(frame);
       if (openedDashboard !== opened) return true;
-      scrollDashboard(frame, kept.scroll);
+      scrollDashboard(frame, state.scroll);
     }
     opened.frame = frame;
     frame.inert = false;
@@ -288,7 +288,7 @@ function keepOpenedDashboard() {
   const opened = openedDashboard;
   if (!opened || !currentConversationId) return;
   try {
-    if (opened.frame) opened.state = toPutBack(opened, changedInDashboard(opened));
+    if (opened.frame) opened.state = changedInDashboard(opened);
     const { slug, title, search, state } = opened;
     sessionStorage.setItem(
       dashboardStorageKey(currentConversationId),
@@ -431,6 +431,7 @@ async function watchDashboard() {
       lookAtDashboard();
     } else if (openedDashboard === opened) {
       opened.offered = isDashboardKnown(opened) && isHeldByReader(opened);
+      opened.warned ||= opened.offered && couldLose(opened.frame);
       const said = opened.warned ? 'Vos changements non enregistrés seront perdus' : 'Nouvelle version disponible';
       dashboardNote(opened.offered ? said : '', { offer: opened.offered, anyway: opened.warned });
       if (!opened.offered) lookAtDashboard();
@@ -526,8 +527,8 @@ async function swapFrames(opened) {
   const record = dashboardRecords.get(old);
   // Why: asking for the new version leaves the field being typed in; the page saves it, then the new one reads it.
   if (opened.asked) await stillDashboard(old, 1000);
-  // Why: what the page did not save goes with it; its reader is told once, then their second click is their answer.
-  if (openedDashboard === opened && opened.asked && opened.persists !== false && !opened.warned && hasUnsaved(old)) {
+  // Why: what they were writing may be refused only now; they are told once, then their second click is their answer.
+  if (openedDashboard === opened && opened.asked && mayPersist(opened) && !opened.warned && couldLose(old)) {
     Object.assign(opened, { asked: false, warned: true });
     return false;
   }
@@ -541,7 +542,7 @@ async function swapFrames(opened) {
     // Why: the reader may go on using the page shown meanwhile; what they set last is what the new one takes.
     let applied = null;
     for (let round = 0; round < 3 && openedDashboard === opened; round++) {
-      const state = toPutBack(opened, changedInDashboard(opened));
+      const state = changedInDashboard(opened);
       const set = JSON.stringify([state.set, state.pressed, state.turned]);
       if (set === applied) break;
       applied = set;
@@ -549,7 +550,7 @@ async function swapFrames(opened) {
       await stillDashboard(frame);
     }
     const stays = openedDashboard === opened && dashboardRecords.get(old) === record;
-    if (stays && opened.asked && opened.persists !== false && fieldBeingUsed(old)) opened.asked = false;
+    if (stays && opened.asked && mayPersist(opened) && fieldBeingUsed(old)) opened.asked = false;
     if (!stays || (!opened.asked && isHeldByReader(opened))) {
       frame.remove();
       return false;

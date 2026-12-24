@@ -208,12 +208,13 @@ function startOfDashboard(frame) {
 
 /**
  * What its reader changed in a page since it was loaded, and only that. Why: a value they never touched belongs to
- * the page; put back, it would hide a new default, or write an old value over what someone else saved since.
+ * the page, and one the page saved is read back by it; put back, either could write an old value over what someone
+ * else saved since.
  */
 function changedInDashboard({ frame }) {
   const state = readDashboard(frame);
   const start = startOfDashboard(frame);
-  const { beyond } = dashboardRecords.get(frame);
+  const { beyond, saved } = dashboardRecords.get(frame);
   const chosen = state.choices.filter(({ buttons }) => buttons.some(({ selected }) => selected));
   const changed = state.choices.filter(({ buttons }) =>
     buttons.some(({ key, selected }) => key && start.buttons.has(key) && start.buttons.get(key) !== selected),
@@ -225,16 +226,21 @@ function changedInDashboard({ frame }) {
     ...state,
     choices: chosen,
     set: state.controls.filter(
-      ({ key, chosen }) => key && start.controls.has(key) && start.controls.get(key) !== JSON.stringify(chosen),
+      ({ key, chosen }) =>
+        key && !saved.has(key) && start.controls.has(key) && start.controls.get(key) !== JSON.stringify(chosen),
     ),
     pressed: changed.filter(wholly).map(({ buttons }) => buttons.filter(({ key }) => key)),
     turned: state.tabs.filter((tab) => !start.tabs.includes(tab)),
   };
 }
 
+/**
+ * The field its reader is writing in, if any; a list or a box to tick is set at once
+ */
 function fieldBeingUsed(frame) {
   const focused = document.activeElement === frame ? frame.contentDocument.activeElement : null;
-  const isField = 'input:not([type="button"], [type="submit"], [type="reset"], [type="image"]), select, textarea';
+  const set = ['button', 'submit', 'reset', 'image', 'checkbox', 'radio'].map((type) => `[type="${type}"]`);
+  const isField = `input:not(${set}), textarea`;
   return focused?.isContentEditable || focused?.matches(isField) ? focused : null;
 }
 
@@ -291,6 +297,15 @@ async function restoreDashboard(frame, state) {
   }
 }
 
+/**
+ * Whether taking a page away could lose something its reader set: a field nothing names cannot be found again, and a
+ * write that was not accepted may not be saved
+ */
+function couldLose(frame) {
+  const { unnamed, pending } = dashboardRecords.get(frame);
+  return Boolean(unnamed || pending.size);
+}
+
 function scrollDashboard(frame, [left, top]) {
   frame.contentWindow.scrollTo({ left, top, behavior: 'instant' });
 }
@@ -333,15 +348,21 @@ function watchPage(frame, record) {
   };
   const pageFetch = view.fetch;
   view.fetch = (...args) => {
-    const writes = mayWrite(...args);
-    if (writes) goesBeyond();
     const answer = pageFetch.apply(view, args);
+    if (mayWrite(...args)) {
+      noteWrite(
+        record,
+        answer.then(
+          ({ ok }) => ok,
+          () => false,
+        ),
+      );
+    }
     record.waiting++;
     answer.then(
       (response) => {
         record.waiting--;
         if (!response.ok) record.errors.push(`${response.status} ${response.url.split('?')[0]}`);
-        else if (writes) noteSaved(record, args[1]?.body);
       },
       () => {
         record.waiting--;
@@ -352,14 +373,16 @@ function watchPage(frame, record) {
   const { open: pageOpen, send: pageSend } = view.XMLHttpRequest.prototype;
   const asked = new WeakMap();
   view.XMLHttpRequest.prototype.open = function (method, ...rest) {
-    if (mayWrite(rest[0], { method })) goesBeyond();
     asked.set(this, { address: rest[0], method });
     return pageOpen.call(this, method, ...rest);
   };
   view.XMLHttpRequest.prototype.send = function (body) {
     const { address, method } = asked.get(this) ?? {};
     if (mayWrite(address, { method, body })) {
-      this.addEventListener('load', () => this.status < 400 && noteSaved(record, body));
+      noteWrite(
+        record,
+        new Promise((resolve) => this.addEventListener('loadend', () => resolve(this.status > 0 && this.status < 400))),
+      );
     }
     return pageSend.call(this, body);
   };
@@ -382,8 +405,9 @@ function watchPage(frame, record) {
         // Why: a page taken away loses the focus, which its scripts would take for its reader leaving a field. And a
         // calendar or a searchable list fills its field by a script, right after its reader's click.
         if (record.left) e.stopImmediatePropagation();
-        else if (['input', 'change'].includes(name) && (e.isTrusted || Date.now() - record.acted < 1000)) {
-          noteTyping(frame, record, e.target);
+        else if (['input', 'change'].includes(name)) {
+          if (e.isTrusted) Object.assign(record, { clicked: null, saves: false });
+          noteTyping(frame, record, e.target, e.isTrusted || Date.now() - record.acted < 1000);
         }
       },
       true,
@@ -402,37 +426,32 @@ function watchPage(frame, record) {
 }
 
 /**
- * The words typed in a field; null for one that only offers choices
+ * Take what its reader just set as saved by the page: playing it again would write it again, maybe over what someone
+ * else saved since. Until the write is accepted, it could be lost.
  */
-function typedText(field) {
-  if (field.matches('select, [type="checkbox"], [type="radio"]')) return null;
-  return (field.value ?? field.textContent).trim();
-}
-
-/**
- * Take as saved what a page sent once it was accepted: the words it holds, and every choice, whose value may be sent
- * under another form
- */
-function noteSaved(record, body) {
-  for (const field of record.unsaved) {
-    const text = typedText(field);
-    const unread = text === null || typeof body !== 'string';
-    if (unread || body.includes(JSON.stringify(text).slice(1, -1))) record.unsaved.delete(field);
+async function noteWrite(record, accepted) {
+  if (record.clicked) record.beyond.add(record.clicked);
+  // Why: a button that saves sends every field; a field that saves itself does it at once or after a short wait.
+  const since = record.saves ? 0 : Date.now() - 10000;
+  const sent = [...record.changed.keys()].filter((key) => record.changed.get(key) >= since);
+  for (const key of sent) {
+    record.saved.add(key);
+    record.pending.add(key);
   }
+  const { unnamed } = record;
+  if (!(await accepted)) return;
+  for (const key of sent) record.pending.delete(key);
+  if (unnamed >= since && record.unnamed === unnamed) record.unnamed = 0;
 }
 
-/**
- * Whether a page holds something its reader set that it has not saved. Why: a field emptied or taken away by its page
- * once saved holds nothing any more.
- */
-function hasUnsaved(frame) {
-  return [...dashboardRecords.get(frame).unsaved].some((field) => field.isConnected && typedText(field) !== '');
-}
-
-function noteTyping(frame, record, field) {
-  record.unsaved.add(field);
+function noteTyping(frame, record, field, byReader) {
   const key = dashboardControls(frame.contentDocument).find(({ control }) => control === field)?.key;
-  if (!key) record.unnamed = true;
+  if (key) {
+    record.changed.set(key, Date.now());
+    record.saved.delete(key);
+  }
+  if (!byReader) return;
+  if (!key) record.unnamed = Date.now();
   else if (!record.start) record.touched.add(key);
 }
 
@@ -442,7 +461,10 @@ function noteClick(frame, record, target) {
   const choice = dashboardChoices(frame.contentDocument).find(({ buttons }) =>
     buttons.some(({ button }) => button.contains(target)),
   );
-  record.clicked = choice?.buttons.find(({ button }) => button.contains(target)).key;
+  const chosen = choice?.buttons.find(({ button }) => button.contains(target));
+  record.clicked = chosen?.key;
+  const button = target.closest('button, [role="button"], input[type="button"], input[type="submit"]');
+  record.saves = Boolean(button) && (!chosen || doesMore(button));
   if (!record.start) for (const { key } of choice?.buttons ?? []) record.touched.add(key);
 }
 
@@ -465,7 +487,18 @@ function followPages(frame) {
 function recordPage(frame, { late = false } = {}) {
   const page = frame.contentDocument;
   if (!frame.isConnected || (page && dashboardRecords.get(frame)?.page === page)) return;
-  const record = { page, late, errors: [], waiting: 0, touched: new Set(), beyond: new Set(), unsaved: new Set() };
+  const record = {
+    page,
+    late,
+    errors: [],
+    waiting: 0,
+    touched: new Set(), // the keys its reader changed before its start was known
+    beyond: new Set(), // the keys of the buttons seen doing more than choosing
+    changed: new Map(), // when each field was last changed
+    saved: new Set(), // the keys of the fields it saves itself
+    pending: new Set(), // among them, those whose write is not accepted yet, or was refused
+    unnamed: 0, // when a field that nothing names was last changed
+  };
   dashboardRecords.set(frame, record);
   if (!page) return;
   watchPage(frame, record);

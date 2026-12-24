@@ -354,17 +354,44 @@ def test_a_default_the_new_version_changes_shows_unless_its_reader_had_chosen(
     expect(page.frame_locator(SHOWN).get_by_label("Département")).to_have_value("48", timeout=20000)
 
 
-def test_fields_a_dashboard_saves_itself_are_not_played_again(conversation: str, page: Page, dashboard: str):
+# Un filtre que la page enregistre dès qu'il change, comme beaucoup de tableaux qui ne le déclarent pas.
+AUTOSAVED = """
+document.getElementById('departement').addEventListener('change', (e) => fetch('/api/query', {
+  method: 'POST', body: JSON.stringify({ sql: 'insert', params: [e.target.value] }),
+}));
+"""
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["déclaré", "non déclaré"])
+def test_a_field_the_page_saves_itself_is_never_played_again(
+    conversation: str, page: Page, dashboard: str, declared: bool
+):
+    saved = []
+    page.route("**/api/query", lambda route: (saved.append(route.request.post_data), route.fulfill(json={})))
+    serve(dashboard, {"app.js": SCRIPT + AUTOSAVED})
+    update_dashboard(slug=dashboard, updater_email="e2e@inclusion.gouv.fr", has_persistence=declared)
+    settle_filters(page, dashboard)
+    assert len(saved) == 1
+
+    change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2") + AUTOSAVED})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
+    assert panel(page).locator("body").evaluate("() => window.scrollY") == 400
+
+    page.reload(wait_until="domcontentloaded")
+    expect(settled(page).locator("#picked")).to_be_empty()
+    assert len(saved) == 1
+
+
+def test_a_filter_of_a_dashboard_that_saves_other_things_is_put_back(conversation: str, page: Page, dashboard: str):
     update_dashboard(slug=dashboard, updater_email="e2e@inclusion.gouv.fr", has_persistence=True)
     settle_filters(page, dashboard)
 
     change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2")})
-    page.locator("#dashboardShowNew").click(timeout=25000)
 
-    shown = page.frame_locator(SHOWN)
-    expect(shown.locator("#version")).to_have_text("version 2", timeout=20000)
-    expect(shown.locator("#picked")).to_be_empty()
-    assert shown.locator("body").evaluate("() => window.scrollY") == 400
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
+    expect(panel(page).get_by_label("Département")).to_have_value("48")
+    expect(page.locator("#dashboardShowNew")).to_be_hidden()
 
 
 def test_a_version_that_could_not_be_fetched_is_tried_again(conversation: str, page: Page, dashboard: str):
@@ -460,13 +487,22 @@ def test_a_field_being_typed_in_holds_a_dashboard_that_saves_until_its_reader_as
     assert page.evaluate("() => window.saved") == ["version 1|à moitié"]
 
 
-@pytest.mark.parametrize("answer", [None, 502], ids=["never sent", "refused"])
-def test_the_reader_is_told_before_what_the_page_did_not_save_is_lost(
-    conversation: str, page: Page, dashboard: str, answer: int | None
-):
-    page.route("**/api/query", lambda route: route.fulfill(status=answer))
+def test_what_a_page_never_sent_is_put_back_in_its_new_version(conversation: str, page: Page, dashboard: str):
+    serve(dashboard, commented("version 1"))
+    update_dashboard(slug=dashboard, updater_email="e2e@inclusion.gouv.fr", has_persistence=True)
+    opened(page, dashboard).get_by_label("Commentaire").press_sequentially("à moitié")
+
+    change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2")})
+    page.get_by_role("button", name="Afficher la nouvelle version").click(timeout=25000)
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+    expect(panel(page).get_by_label("Commentaire")).to_have_value("à moitié")
+
+
+def test_the_reader_is_told_before_what_the_server_refused_is_lost(conversation: str, page: Page, dashboard: str):
+    page.route("**/api/query", lambda route: route.fulfill(status=502))
     first = commented("version 1")
-    serve(dashboard, {**first, "app.js": first["app.js"] + (SENT if answer else "")})
+    serve(dashboard, {**first, "app.js": first["app.js"] + SENT})
     update_dashboard(slug=dashboard, updater_email="e2e@inclusion.gouv.fr", has_persistence=True)
     shown = opened(page, dashboard)
     shown.get_by_label("Commentaire").press_sequentially("à moitié")
@@ -521,12 +557,13 @@ def test_the_page_left_does_not_take_the_swap_for_its_reader_leaving_a_field(
 def test_what_a_dashboard_became_since_it_was_opened_is_known_before_its_swap(
     conversation: str, page: Page, dashboard: str
 ):
-    settle_filters(page, dashboard)
+    serve(dashboard, commented("version 1"))
+    opened(page, dashboard).get_by_label("Commentaire").press_sequentially("à moit")
     update_dashboard(
         slug=dashboard, updater_email="e2e@inclusion.gouv.fr", has_persistence=True, title="Candidatures annotées"
     )
 
-    change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2")})
+    change(page, dashboard, commented("version 2"))
 
     expect(page.locator("#dashboardShowNew")).to_be_visible(timeout=25000)
     expect(page.locator("#dashboardTitle")).to_have_text("Candidatures annotées")
