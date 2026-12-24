@@ -17,7 +17,7 @@ from web import conversation_actions, dashboard_context
 from web.database import store
 from web.helpers import format_day, to_local
 from web.slack_context import left_out
-from web.stores.conversations import FROM_CHANNEL, MEMBER_LINES
+from web.stores.conversations import FROM_CHANNEL, MEMBER_LINES, THREAD_KINDS
 
 logger = logging.getLogger(__name__)
 
@@ -338,20 +338,11 @@ def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list
         if kind == "assistant" and joining is not None:
             grouped[joining][1].append((message_id, content))
             continue
-        if kind in ("user", "assistant", "report", "limit", "slack_context", "dashboard_context", *MEMBER_LINES):
+        if kind in (*THREAD_KINDS, *MEMBER_LINES):
             grouped.append((kind, [(message_id, content)]))
         # Why: tool calls show in the sidebar; in the thread they just end the answer being joined. A member's line
         # written meanwhile does not: it comes after the answer, which goes on.
-        if kind in (
-            "user",
-            "assistant",
-            "report",
-            "limit",
-            "slack_context",
-            "dashboard_context",
-            "tool_use",
-            "tool_result",
-        ):
+        if kind in (*THREAD_KINDS, "tool_use", "tool_result"):
             joining = len(grouped) - 1 if kind == "assistant" else None
     return grouped, joining
 
@@ -543,7 +534,7 @@ class Live:
             max((message_id for message_id, kind, _ in messages if kind == "user"), default=0) if running else None
         )
         # Why: a message's time and author never change; they are read again only when a message comes without them.
-        dated = ("user", "assistant", "report", "limit", "slack_context", "dashboard_context", *MEMBER_LINES)
+        dated = (*THREAD_KINDS, *MEMBER_LINES)
         if any(kind in dated and message_id not in self.details for message_id, kind, _ in messages):
             self.details = store.get_thread_details(self.conv_id)
         shown = thread(

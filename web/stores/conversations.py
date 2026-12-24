@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 # Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
+# Why: ce que le fil montre d'un échange ; les appels d'outils sont dans le panneau latéral.
+THREAD_KINDS = ("user", "assistant", "report", "limit", "slack_context", "dashboard_context")
 # Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
 FROM_CHANNEL = "slack-channel"
 
@@ -1046,17 +1048,7 @@ class ConversationsMixin:
                 select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
-                .where(
-                    kind.in_((
-                        "user",
-                        "assistant",
-                        "report",
-                        "limit",
-                        "slack_context",
-                        "dashboard_context",
-                        *MEMBER_LINES,
-                    ))
-                )
+                .where(kind.in_((*THREAD_KINDS, *MEMBER_LINES)))
                 .order_by(MsgModel.timestamp, MsgModel.id)
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
