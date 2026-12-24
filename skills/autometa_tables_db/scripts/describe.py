@@ -1,4 +1,4 @@
-"""Décrit une table d'autometa_tables_db sans montrer aucune valeur : schémas, colonnes, volumes, unicité, catalogue."""
+"""Décrit une table d'autometa_tables_db sans montrer aucune valeur : schémas, colonnes, volumes, unicité des identifiants, catalogue."""
 
 import argparse
 import re
@@ -9,11 +9,26 @@ from sqlalchemy.dialects import postgresql
 
 from lib.query import CallerType, QueryResult, execute_autometa_tables_query
 
-# Why: n_distinct vaut -(1 - null_frac) quand le planificateur n'a vu aucun doublon.
+# Why: l'ordre et la liste sont ceux de SKILL.md, « Règles de sélection des tables ».
+READABLE_SCHEMAS = (
+    "reporting",
+    "public",
+    "monrecap",
+    "data_inclusion",
+    "esat",
+    "raw_dora",
+    "raw_rdvi",
+    "documentation",
+)
+# Why: n_distinct vaut 0 quand il est inconnu, -(1 - null_frac) quand l'échantillon n'a aucun doublon.
 COLUMNS_SQL = """
-SELECT n.nspname AS schema, c.relkind IN ('v', 'm') AS is_view, c.reltuples AS row_count,
-       a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, s.null_frac,
-       CASE WHEN s.n_distinct < 0 THEN -s.n_distinct * c.reltuples ELSE s.n_distinct END AS distinct_count,
+SELECT n.nspname AS schema, c.relkind IN ('v', 'm') AS is_view, nullif(greatest(c.reltuples, 0), 0) AS row_count,
+       cast(greatest(pg_stat_get_last_analyze_time(c.oid), pg_stat_get_last_autoanalyze_time(c.oid)) AS date)
+           AS analyzed_on,
+       a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS not_null, s.null_frac,
+       CASE WHEN s.null_frac = 1 THEN 0
+            WHEN s.n_distinct < 0 THEN -s.n_distinct * nullif(greatest(c.reltuples, 0), 0)
+            ELSE nullif(s.n_distinct, 0) END AS distinct_count,
        s.n_distinct < 0 AND abs(1 - s.null_frac + s.n_distinct) < 1e-6 AS is_unique,
        EXISTS (
            SELECT 1 FROM pg_index i
@@ -48,8 +63,8 @@ def read(sql: str, name: str) -> list[dict]:
     return [dict(zip(result.data["columns"], row, strict=True)) for row in result.data["rows"]]
 
 
-def count_exactly(schema: str, name: str, columns: list[dict]) -> bool:
-    """Complète les colonnes d'une table sans statistiques par un comptage, abandonné après le délai."""
+def count_exactly(schema: str, name: str, columns: list[dict]) -> str | None:
+    """Complète les colonnes d'une table sans statistiques par un comptage ; rend la raison d'un échec."""
     identifiers = [c for c in columns if IDENTIFIER.search(c["name"])]
     query = select(
         func.count(),
@@ -58,82 +73,110 @@ def count_exactly(schema: str, name: str, columns: list[dict]) -> bool:
     ).select_from(table(name, schema=schema))
     result = run_query(str(query.compile(dialect=postgresql.dialect(paramstyle="named"))).replace(":", r"\:"))
     if not result.success:
-        return False
+        return (result.error or "raison inconnue").splitlines()[0]
     rows, *counts = result.data["rows"][0]
     for c, filled in zip(columns, counts, strict=False):
         c.update(row_count=rows, null_frac=1 - filled / rows if rows else None)
     for c, found in zip(identifiers, counts[len(columns) :], strict=True):
-        c.update(distinct_count=found, is_unique=0 < found == counts[columns.index(c)])
-    return True
+        c.update(distinct_count=found, is_unique=found == counts[columns.index(c)], counted=True)
+    return None
 
 
-def number(value: float | None) -> str:
-    return "?" if value is None or value < 0 else f"{round(value):,}".replace(",", " ")
+def number(value: float | None, exact: bool) -> str:
+    return "?" if value is None else f"{'' if exact else '≈ '}{round(value):,}".replace(",", " ")
+
+
+def share(value: float | None) -> str:
+    if value is None:
+        return "?"
+    return "<0,1 %" if 0 < value < 0.001 else f"{value * 100:.1f} %".replace(".", ",")
 
 
 def one_line(text: str | None) -> str:
     return " ".join((text or "").split()).replace("|", "\\|")
 
 
-def grain(columns: list[dict], proof: str | None) -> str:
-    identifiers = [c for c in columns if IDENTIFIER.search(c["name"])]
-    unique = [
-        f"`{c['name']}` ({'index unique' if c['has_unique_index'] else proof})"
-        for c in identifiers
-        if (c["has_unique_index"] or (proof and c["is_unique"])) and not c["null_frac"]
-    ]
-    if unique:
-        return f"Une valeur par ligne : {', '.join(unique)}."
-    if not identifiers:
+def uniqueness(c: dict) -> str:
+    counted = c.get("counted", False)
+    if c["has_unique_index"] or (counted and c["is_unique"] and c["null_frac"] != 1):
+        without_null = c["not_null"] or (counted and c["null_frac"] == 0)
+        proof = "index unique" if c["has_unique_index"] else "compté"
+        return f"unique{'' if without_null else ' hors NULL'} ({proof})"
+    if c["null_frac"] == 1:
+        return "vide ou presque"
+    if c["is_unique"]:
+        return f"probablement unique{' hors NULL' if c['null_frac'] else ''}, à vérifier par COUNT(DISTINCT …)"
+    if c["distinct_count"] is None:
+        return "unicité inconnue, à vérifier par COUNT(DISTINCT …)"
+    return "répété"
+
+
+def grain(columns: list[dict]) -> str:
+    if columns[0]["row_count"] == 0:
+        return "Table vide : rien à compter."
+    verdicts = {c["name"]: uniqueness(c) for c in columns if IDENTIFIER.search(c["name"])}
+    if not verdicts:
         return "Aucune colonne d'identifiant : chercher ce qui distingue deux lignes avant de les compter."
-    if not proof:
-        return "Unicité des identifiants inconnue : comparer COUNT(*) et COUNT(DISTINCT …)."
-    return "Aucun identifiant unique : ne pas compter les lignes comme des entités, utiliser COUNT(DISTINCT …)."
+    if set(verdicts.values()) == {"répété"}:
+        return "Aucun identifiant unique : ne pas compter les lignes comme des entités, utiliser COUNT(DISTINCT …)."
+    return f"Identifiants : {' ; '.join(f'`{name}` {verdict}' for name, verdict in verdicts.items())}."
 
 
 def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dict]) -> str:
     # Why: une vue ou une table jamais analysée n'a ni volume ni statistiques.
-    estimated = columns[0]["row_count"] >= 0 and any(c["null_frac"] is not None for c in columns)
-    proof = "estimé" if estimated else "compté" if count_exactly(schema, name, columns) else None
+    estimated = columns[0]["row_count"] and any(c["null_frac"] is not None for c in columns)
+    failure = None if estimated else count_exactly(schema, name, columns)
+    rows, analyzed_on = columns[0]["row_count"], columns[0]["analyzed_on"]
+    exact = not estimated and failure is None
+    analysis = "" if exact or rows is None else f", dernière analyse : {analyzed_on or 'date inconnue'}"
     names = {c["name"] for c in columns}
     entry = max(catalog.values(), key=lambda e: len(names & e["columns"].keys()), default=None)
     documented = entry["columns"] if entry else {}
     kind = "vue" if columns[0]["is_view"] else "table"
     lines = [
-        f"## {schema}.{name} ({kind}, {'≈ ' if estimated else ''}{number(columns[0]['row_count'])} lignes)",
+        f"## {schema}.{name} ({kind}, {number(rows, exact)} lignes{analysis})",
         f"Catalogue : {(entry and one_line(entry['description'])) or 'table non décrite'}",
-        grain(columns, proof),
+        grain(columns),
     ]
+    if failure:
+        lines.append(f"Comptage impossible : {failure}")
     if gone := sorted(documented.keys() - names):
         lines.append(f"Au catalogue mais absentes de cette table, ne pas les utiliser : {', '.join(gone)}.")
     lines += ["", "| colonne | type | % NULL | valeurs distinctes | sens |", "|---|---|---|---|---|"]
     for c in columns:
-        nulls = "?" if c["null_frac"] is None else f"{c['null_frac']:.1%}"
         lines.append(
-            f"| {one_line(c['name'])} | {c['type']} | {nulls} | {number(c['distinct_count'])} "
-            f"| {one_line(documented.get(c['name']))} |"
+            f"| {one_line(c['name'])} | {c['type']} | {share(c['null_frac'])} "
+            f"| {number(c['distinct_count'], c.get('counted', False))} | {one_line(documented.get(c['name']))} |"
         )
     return "\n".join(lines)
 
 
 def report(target: str) -> str:
-    """Description de chaque table du nom demandé, `nom` ou `schéma.nom`."""
+    """Description de `schéma.nom`, ou de chaque table `nom` des schémas lisibles sans accord."""
     wanted, _, name = target.replace('"', "").rpartition(".")
+    if wanted == "seeds":
+        raise LookupError(f"{target} : le schéma seeds ne se lit jamais, même avec accord.")
     relations: dict[str, list[dict]] = {}
     for row in read(COLUMNS_SQL, name):
         relations.setdefault(row["schema"], []).append(row)
     catalog: dict[int, dict] = {}
     for row in read(CATALOG_SQL, name):
         entry = catalog.setdefault(row["table_id"], {"description": row["table_description"], "columns": {}})
-        entry["columns"][row["column_name"]] = row["column_description"]
+        if row["column_name"]:
+            entry["columns"][row["column_name"]] = row["column_description"]
     if not relations:
         documented = " Le catalogue la décrit encore, mais elle n'existe plus." if catalog else ""
-        sys.exit(f"Aucune table {name} dans la base, majuscules et accents compris.{documented}")
+        raise LookupError(f"Aucune table {name} dans la base, majuscules et accents compris.{documented}")
     if wanted and wanted not in relations:
-        sys.exit(f"Aucune table {name} dans {wanted} ; elle existe dans : {', '.join(relations)}.")
-    parts = [
-        describe(schema, name, columns, catalog) for schema, columns in relations.items() if wanted in ("", schema)
-    ]
+        raise LookupError(f"Aucune table {name} dans {wanted} ; elle existe dans : {', '.join(relations)}.")
+    shown = [wanted] if wanted else [schema for schema in READABLE_SCHEMAS if schema in relations]
+    others = ", ".join(schema for schema in relations if schema not in shown)
+    rule = "raw* : demander l'accord, puis relancer avec schéma.table ; autres schémas : hors périmètre"
+    if not shown:
+        raise LookupError(f"{name} existe seulement dans : {others} ({rule}).")
+    parts = [describe(schema, name, relations[schema], catalog) for schema in shown]
+    if others and not wanted:
+        parts.append(f"Non décrite dans : {others} ({rule}).")
     if len(relations) > 1:
         note = f"{name} existe dans plusieurs schémas : {', '.join(relations)}."
         parts.insert(0, f"{note} Le catalogue ne dit pas lequel il décrit : vérifier que le sens convient.")
@@ -143,8 +186,15 @@ def report(target: str) -> str:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tables", nargs="+", metavar="TABLE", help="nom de table, ou schéma.table")
+    missing = False
     for target in parser.parse_args(argv).tables:
-        print(report(target), end="\n\n")
+        try:
+            print(report(target), end="\n\n")
+        except LookupError as error:
+            missing = True
+            print(error, end="\n\n")
+    if missing:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
