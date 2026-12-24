@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass
 from datetime import timedelta
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from sqlalchemy import func, select, text, update
 
 from lib import prompts
@@ -266,16 +266,9 @@ def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: i
         raise UsageLimit(reset.strftime("%H:%M UTC"))
     if reply.get("is_error") or not reply.get("structured_output"):
         # Why: the reply's text may quote a conversation; the log gets how the call ended, not what it said.
-        raise ValueError(f"model call failed: {reply.get('subtype')}, {reply.get('terminal_reason')}")
+        logger.warning("audit: model call failed: %s, %s", reply.get("subtype"), reply.get("terminal_reason"))
+        raise ValueError("model call failed")
     return answer.model_validate(reply["structured_output"])
-
-
-def reason(error: Exception) -> str:
-    """Why a model call failed, without anything the model wrote: an answer out of shape names its fields only."""
-    if isinstance(error, ValidationError):
-        fields = [".".join(map(str, e["loc"])) + " : " + e["msg"] for e in error.errors(include_input=False)[:5]]
-        return " ; ".join(fields)
-    return type(error).__name__ if isinstance(error, subprocess.TimeoutExpired) else str(error)[:200]
 
 
 def audited(batch: dict, index: list[dict], work: Path, policy: Policy) -> audit.AuditOutput:
@@ -303,7 +296,7 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
         checks = ask(prompt, policy.verifier_model, Checks, work, policy.verifier_minutes).checks
     except (subprocess.TimeoutExpired, OSError, ValueError) as error:
         # Why: an unchecked serious finding is still worth an admin's look; it is recorded as unverified.
-        logger.warning("audit: verification of batch %s failed: %s", batch["id"], reason(error))
+        logger.warning("audit: verification of batch %s failed: %s", batch["id"], type(error).__name__)
         checks = []
     return audit.checked(output.findings, {check.key: check for check in checks})
 
@@ -419,7 +412,7 @@ def process(
             limit["reset"] = str(error)
             return
         except (subprocess.TimeoutExpired, OSError, ValueError) as error:
-            logger.warning("audit: batch %s, attempt %s failed: %s", batch["id"], attempt, reason(error))
+            logger.warning("audit: batch %s, attempt %s failed: %s", batch["id"], attempt, type(error).__name__)
             settle_batch(run.id, batch["id"], status="failed", attempts=batch["attempts"] + attempt)
             continue
         counts = record(run, kept, authors, dates)

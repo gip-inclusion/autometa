@@ -624,6 +624,19 @@ def test_a_model_call_that_fails_or_answers_out_of_shape_is_an_error(mocker, tmp
         audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
 
+def test_a_failed_batch_logs_the_class_of_the_error_and_nothing_a_model_wrote(mocker, caplog):
+    start_after()
+    make_conversation("aaa")
+    quote = "Bonjour, je cherche un poste de menuisier"
+    mocker.patch("web.audit_run.alerts.notify_alert_channel")
+    mocker.patch("web.audit_run.ask", side_effect=ValueError(quote))
+
+    audit_run.nightly(POLICY)
+
+    assert "attempt 1 failed: ValueError" in caplog.text
+    assert quote not in caplog.text
+
+
 def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(mocker):
     start_after()
     _, answer = make_conversation("aaa")
