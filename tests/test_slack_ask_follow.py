@@ -127,6 +127,21 @@ def test_a_turn_that_did_not_end_well_says_so_whatever_the_agent_had_written(moc
     assert [block["type"] for block in final["blocks"]] == ["section", "context"]
 
 
+def test_a_turn_still_open_when_the_follow_up_gives_up_is_said_to_run_on_with_the_link(mocker, world):
+    web, conv_id, _ = started(mocker, world)
+    world.store.add_message(conv_id, "assistant", "Je cherche.")
+    ticks = iter([0, 0, 0, 7200])
+    mocker.patch.object(slack_ask, "time", mocker.MagicMock(monotonic=lambda: next(ticks)))
+
+    followed(world, web, conv_id)
+
+    final = web.chat_update.call_args.kwargs
+    assert final["text"] == "Autometa travaille encore sur cette demande : la réponse sera dans la conversation."
+    assert [block["type"] for block in final["blocks"]] == ["section", "context"]
+    assert f"<{BASE}/c/{conv_id}|" in final["blocks"][-1]["elements"][0]["text"]
+    assert world.store.get_conversation(conv_id).needs_response is True
+
+
 def test_the_complexity_alert_is_neither_the_answer_nor_glued_to_it(mocker, world):
     web, conv_id, question = started(mocker, world)
     answered(world, conv_id, ("assistant", "La vraie réponse."), ("assistant", f"\n\n{complexity.ALERT_MESSAGE}"))

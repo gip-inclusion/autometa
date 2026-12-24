@@ -266,12 +266,12 @@ def turn_note(conv_id: str, question_id: int) -> str:
 
 
 def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
-    """La réponse finale du tour ouvert par cette question, en blocs que Slack ne lit pas ; ou qu'il n'a pas abouti."""
+    """La réponse finale du tour ouvert par cette question, en blocs que Slack ne lit pas ; ou l'état du tour."""
     turn = store.get_thread_messages(conv_id, question_id)
     later = [message_id for message_id, kind, _ in turn if kind == "user" and message_id > question_id]
     # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent.
-    said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2].strip() != complexity.ALERT_MESSAGE]
-    grouped = conversation_html.grouping(said)[0]
+    spoken = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2].strip() != complexity.ALERT_MESSAGE]
+    grouped = conversation_html.grouping(spoken)[0]
     answers = [
         slack_excerpts.unfronted("".join(content for _, content in parts)).strip()
         for kind, parts in grouped
@@ -280,10 +280,13 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     final = next((text for text in reversed(answers) if text), "")
     *asked, kept = turn_note(conv_id, question_id).split("\n")
     asked, kept = aside("".join(asked)), aside(kept)
-    if not final or store.outcome_of(conv_id, question_id) != CLEAN:
-        failed = "La demande n'a pas abouti."
-        text = {"type": "plain_text", "text": failed, "emoji": False}
-        return failed, [*asked, {"type": "section", "text": text}, *kept, link(conv_id)]
+    outcome = store.outcome_of(conv_id, question_id)
+    if not final or outcome != CLEAN:
+        said = "La demande n'a pas abouti."
+        if outcome is None:
+            said = "Autometa travaille encore sur cette demande : la réponse sera dans la conversation."
+        text = {"type": "plain_text", "text": said, "emoji": False}
+        return said, [*asked, {"type": "section", "text": text}, *kept, link(conv_id)]
     blocks, cut = slack_excerpts.answer_blocks(final)
     more = [{"type": "section", "text": {"type": "plain_text", "text": "… suite dans Autometa", "emoji": False}}]
     first = next(iter(slack_excerpts.read(final[:4000])[0]), "Réponse d'Autometa")
