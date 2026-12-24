@@ -62,6 +62,8 @@ Voir aussi : [plateforme-ex-emplois.md § Two Dimensions](../sites/plateforme-ex
 
 ### Évolution historique (volume)
 
+**Purge RGPD** : La plateforme anonymise les candidats sans aucune activité depuis deux ans (ni connexion, ni candidature, ni orientation, ni PASS IAE ou diagnostic encore valide depuis), et supprime leurs candidatures. Un comptage sur une période ancienne baisse donc avec le temps : recalculées le 24/12/2026, les candidatures autonomes de 2021 sont 23 268, contre 33 481 ci-dessous. Ne pas mesurer une évolution ni suivre une cohorte ancienne sur les seules lignes restantes sans le dire. Tableau relevé en janvier 2026 :
+
 | Année | Candidatures | Candidats uniques | Taux d'acceptation |
 |-------|--------------|-------------------|-------------------|
 | 2021 | 33 481 | 10 662 | 12,0 % |
