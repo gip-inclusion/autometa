@@ -4,7 +4,7 @@
  * Depends on: utils.js (appendToComposer, isAtBottom, scrollToBottom),
  *             render.js (showError),
  *             stream.js (currentConversationId, setSending, startStream),
- *             dashboard-panel.js (dashboardOfMessage, messageLeft)
+ *             dashboard-panel.js (dashboardOfMessage)
  */
 
 /**
@@ -12,12 +12,11 @@
  */
 async function queueMessage(convId, message) {
   setSending(true);
-  const dashboard = dashboardOfMessage();
   try {
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message, dashboard }),
+      body: JSON.stringify({ content: message, dashboard: dashboardOfMessage() }),
     });
     const data = await response.json();
     if (currentConversationId !== convId) return;
@@ -25,7 +24,6 @@ async function queueMessage(convId, message) {
     // Why: the stream draws what follows — the bubble, or, if the turn had just ended, the end of its answer then the
     // question. This answer can be older than what the stream already drew.
     showAddedMembers(data.added);
-    if (response.ok) messageLeft(dashboard);
     if (data.status === 'started') {
       startStream();
     } else if (data.status !== 'queued') {

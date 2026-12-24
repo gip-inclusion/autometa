@@ -49,17 +49,10 @@ function displayedDashboard() {
 }
 
 /**
- * What the message being written says of the open dashboard; nothing when it is to leave without it
+ * What the message being written says of the open dashboard; nothing while it is set aside
  */
 function dashboardOfMessage() {
   return openedDashboard?.aside ? undefined : displayedDashboard();
-}
-
-/**
- * Take the dashboard back once its message has left without it. Why: a click while it was leaving is for the next one.
- */
-function messageLeft(dashboard) {
-  if (!dashboard) setDashboardAside(false);
 }
 
 /**
@@ -89,7 +82,7 @@ function showMessageTarget() {
   text.title = said;
   const toggle = document.getElementById('chatTargetToggle');
   toggle.innerHTML = aside ? 'Le remettre' : '<i class="ri-close-line" aria-hidden="true"></i>';
-  toggle.title = aside ? '' : 'Poser cette question sans le tableau de bord';
+  toggle.title = aside ? '' : 'Continuer sans ce tableau de bord';
   toggle.ariaLabel = toggle.title || null;
 }
 

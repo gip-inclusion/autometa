@@ -717,7 +717,7 @@ L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q
 
 Chaque question part avec ce que la page affiche : adresse, champs visibles, boutons choisis, onglet actif ; vingt réglages au plus, ceux que la personne a changés d'abord. Un champ sans `<label>` est dit par son nom dans le code : une étiquette se lit mieux. Pour les boutons, `aria-pressed` (ou la classe `active`) dit lequel est choisi, et `aria-selected` pour les onglets. Le texte d'un commentaire (`textarea`) n'est pas transmis. L'agent apprend aussi à qui est le tableau de bord, et si c'est la personne qui écrit.
 
-Au-dessus du champ de saisie, « Sur : <titre> » dit quel tableau de bord accompagne la question. Sa croix envoie la question suivante, et elle seule, sans lui.
+Au-dessus du champ de saisie, « Sur : <titre> » dit quel tableau de bord accompagne la question. Sa croix l'écarte : les questions partent sans lui jusqu'à ce que la personne le remette ou ouvre de nouveau un tableau de bord.
 
 À partir de 992 px de large (tablette en paysage comprise), la conversation et le tableau de bord sont côte à côte ; en dessous, un sélecteur passe de l'un à l'autre. Le menu de gauche se replie en une colonne d'icônes par un bouton, sur toutes les pages, et de lui-même côte à côte. Le choix est retenu dans le navigateur, à part pour le côte à côte.
 
