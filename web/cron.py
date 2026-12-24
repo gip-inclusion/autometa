@@ -66,6 +66,14 @@ BATCH_START = {
     "tableaux-publies": (6, 0),
     "xl": (1, 0),
 }
+# Taille du conteneur de chaque lot — recopie de cron.json, M quand il n'en dit rien.
+BATCH_SIZE = {
+    "synchros": "M",
+    "maintenance": "M",
+    "tableaux-internes": "L",
+    "tableaux-publies": "L",
+    "xl": "XL",
+}
 
 
 def cadence(schedule: str) -> str:
