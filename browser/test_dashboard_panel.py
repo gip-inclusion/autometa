@@ -10,6 +10,7 @@ from playwright.sync_api import FrameLocator, Page, Route, expect
 from lib.dashboards import update_dashboard
 from tests.dashboard_files import INDEX, SCRIPT, STYLE, declared, put, serve
 from web import dashboard_target, s3
+from web.database import store
 
 pytestmark = pytest.mark.browser
 
@@ -1447,3 +1448,21 @@ def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its
 
     page.locator("#chatCancelBtn").click()
     expect(page.locator("#chatTarget")).to_be_hidden()
+
+
+@pytest.mark.parametrize("to_new", [True, False], ids=["nouvelle", "autre"])
+def test_the_count_of_a_request_stays_with_its_conversation(
+    turn: str, page: Page, dashboard: str, another: str, to_new: bool
+):
+    other = store.create_conversation(user_id=store.get_conversation(turn).user_id).id
+    store.add_message(other, "user", "Bonjour")
+    page.reload(wait_until="domcontentloaded")
+    dashboard_target.choose(turn, [dashboard, another])
+    expect(page.locator("#chatTargetText")).to_have_text("Demande en cours : 2 tableaux")
+
+    page.locator(f"#sidebar a[href='/c/{'new' if to_new else other}']").first.click()
+    expect(page).to_have_url(re.compile(rf"/c/{'new' if to_new else other}$"))
+    expect(page.locator("#chatTarget")).to_be_hidden()
+    opened(page, dashboard)
+
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")

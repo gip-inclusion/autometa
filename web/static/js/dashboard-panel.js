@@ -422,6 +422,8 @@ async function initDashboardPanel() {
  * Let go of the panel before the page changes; htmx keeps a copy of what is left of it
  */
 function leaveDashboard() {
+  targetedTogether = 0;
+  showMessageTarget();
   if (!openedDashboard) return;
   keepOpenedDashboard();
   clearDashboardStage();
