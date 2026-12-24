@@ -257,6 +257,12 @@ function startOfDashboard(frame) {
 function changedInDashboard({ frame }) {
   const state = readDashboard(frame);
   const start = startOfDashboard(frame);
+  const drafts = new Set(draftsOf(frame));
+  const written = new Set(
+    dashboardControls(frame.contentDocument)
+      .filter(({ control }) => drafts.has(control))
+      .map(({ key }) => key),
+  );
   const { beyond, changed: played, wrote } = dashboardRecords.get(frame);
   const chosen = state.choices.filter(({ buttons }) => buttons.some(({ selected }) => selected));
   const changed = state.choices.filter(({ buttons }) =>
@@ -268,10 +274,12 @@ function changedInDashboard({ frame }) {
   return {
     ...state,
     choices: chosen,
-    set: state.controls.filter(
-      ({ key, chosen }) =>
-        played.has(key) && start.controls.has(key) && start.controls.get(key) !== JSON.stringify(chosen),
-    ),
+    set: state.controls
+      .filter(
+        ({ key, chosen }) =>
+          played.has(key) && start.controls.has(key) && start.controls.get(key) !== JSON.stringify(chosen),
+      )
+      .map((control) => ({ ...control, draft: written.has(control.key) })),
     wrote,
     pressed: changed.filter(wholly).map(({ buttons }) => buttons.filter(({ key }) => key)),
     turned: state.tabs.filter((tab) => !start.tabs.includes(tab)),
@@ -279,9 +287,9 @@ function changedInDashboard({ frame }) {
 }
 
 // Why: a page that saved what is set in it reads it back itself; playing it again could write it over what someone else
-// saved since.
+// saved since. A text it never sent is only laid back in its field, which writes nothing.
 function toPutBack(state) {
-  return state.wrote ? { ...state, set: [], pressed: [] } : state;
+  return state.wrote ? { ...state, set: state.set.filter(({ draft }) => draft), pressed: [] } : state;
 }
 
 /**
@@ -326,10 +334,12 @@ async function restoreDashboard(frame, state) {
     if (!active && !leaves && state.turned.includes(name)) tab.click();
   }
   for (const wanted of state.pressed) await pressButtons(frame, wanted);
-  const saved = new Map(state.set.map((control) => [control.key, control.chosen]));
+  const record = dashboardRecords.get(frame);
+  record.wrote ||= state.wrote;
+  const saved = new Map(state.set.map((control) => [control.key, control]));
   for (const { control, key } of dashboardControls(page)) {
-    const chosen = saved.get(key);
-    if (chosen === undefined) continue;
+    if (!saved.has(key)) continue;
+    const { chosen, draft } = saved.get(key);
     if (typeof chosen === 'boolean') {
       if (control.checked === chosen) continue;
       control.checked = chosen;
@@ -342,17 +352,14 @@ async function restoreDashboard(frame, state) {
       if (control.options && ![...control.options].some((option) => option.value === chosen)) continue;
       control.value = chosen;
     }
+    if (draft) {
+      record.changed.add(key);
+      record.unsaved.add(control);
+    }
+    if (state.wrote) continue;
     control.dispatchEvent(new Event('input', { bubbles: true }));
     control.dispatchEvent(new Event('change', { bubbles: true }));
   }
-}
-
-/**
- * Whether taking a page away would lose something its reader set: neither saved, as far as can be told, nor put back
- */
-function wouldLose(frame) {
-  const { unnamed, wrote } = dashboardRecords.get(frame);
-  return (unnamed || wrote) && hasUnsaved(frame);
 }
 
 function scrollDashboard(frame, [left, top]) {
@@ -405,10 +412,11 @@ function watchPage(frame, record) {
       (response) => {
         record.waiting--;
         if (!response.ok) record.errors.push(`${response.status} ${response.url.split('?')[0]}`);
-        else if (writes) noteSaved(record, args[1]?.body);
+        if (writes) noteAnswer(record, response.ok, args[1]?.body);
       },
       () => {
         record.waiting--;
+        if (writes) noteAnswer(record, false);
       },
     );
     return answer;
@@ -423,7 +431,7 @@ function watchPage(frame, record) {
     const { address, method } = asked.get(this) ?? {};
     if (mayWrite(address, { method, body })) {
       noteWrite(record);
-      this.addEventListener('load', () => this.status < 400 && noteSaved(record, body));
+      this.addEventListener('loadend', () => noteAnswer(record, this.status > 0 && this.status < 400, body));
     }
     return pageSend.call(this, body);
   };
@@ -474,23 +482,49 @@ function typedText(field) {
 }
 
 /**
- * Take as saved what a page sent once it was accepted: the words it holds, and every choice, whose value may be sent
- * under another form
+ * Take as saved what a page sent once it was accepted: the texts it holds, and every choice, whose value may be sent
+ * under another form, unless a write was refused, which may be any choice's
  */
 function noteSaved(record, body) {
   for (const field of record.unsaved) {
     const text = typedText(field);
-    const unread = text === null || typeof body !== 'string';
-    if (unread || body.includes(JSON.stringify(text).slice(1, -1))) record.unsaved.delete(field);
+    if (text === null ? record.refused : typeof body === 'string' && !holdsValue(body, text)) continue;
+    record.unsaved.delete(field);
   }
 }
 
+// Why: a text found inside a longer one was not sent.
+function holdsValue(body, text) {
+  const bare = /^\d+$/.test(text) && new RegExp(`(?<=[:,[]\\s*)${text}(?=\\s*[,\\]}])`).test(body);
+  return bare || body.includes(JSON.stringify(text));
+}
+
 /**
- * Whether a page holds something its reader set that it has not saved. Why: a field emptied or taken away by its page
- * once saved holds nothing any more.
+ * The texts its reader wrote in a page that it has not sent. Why: a field emptied or taken away by its page once saved
+ * holds nothing any more.
  */
-function hasUnsaved(frame) {
-  return [...dashboardRecords.get(frame).unsaved].some((field) => field.isConnected && typedText(field) !== '');
+function draftsOf(frame) {
+  const { unsaved } = dashboardRecords.get(frame);
+  return [...unsaved].filter((field) => field.isConnected && typedText(field));
+}
+
+/**
+ * Whether taking a page away would lose something its reader set: not saved, as far as can be told, nor put back
+ */
+function wouldLose(frame) {
+  const { unsaved, wrote } = dashboardRecords.get(frame);
+  const named = new Set(
+    dashboardControls(frame.contentDocument)
+      .filter(({ key }) => key)
+      .map(({ control }) => control),
+  );
+  const chosen = [...unsaved].some((field) => field.isConnected && typedText(field) === null);
+  return (wrote && chosen) || draftsOf(frame).some((field) => !named.has(field));
+}
+
+function noteAnswer(record, accepted, body) {
+  if (accepted) noteSaved(record, body);
+  else record.refused = true;
 }
 
 /**
@@ -509,8 +543,7 @@ function noteTyping(frame, record, field, byReader) {
   const value = `${field.checked}${field.value ?? field.textContent}`;
   if (record.values.get(field) !== value) record.unsaved.add(field);
   record.values.set(field, value);
-  if (!key) record.unnamed = true;
-  else if (!record.start) record.touched.add(key);
+  if (key && !record.start) record.touched.add(key);
 }
 
 function noteClick(frame, record, target) {
@@ -552,8 +585,8 @@ function recordPage(frame, { late = false } = {}) {
     changed: new Set(), // the keys of the fields changed since it was loaded
     unsaved: new Set(), // the fields its reader changed and that it has not saved, as far as can be told
     values: new WeakMap(), // what its reader last put in each field
-    unnamed: false, // whether its reader changed a field that nothing tells from the others
     wrote: false, // whether it wrote something after a change or a click
+    refused: false, // whether one of its writes was refused
   };
   dashboardRecords.set(frame, record);
   if (!page) return;

@@ -534,7 +534,7 @@ def test_a_field_saved_while_typing_is_not_played_again_once_left(
     assert sent == [["a", "mien"]]
 
 
-def test_a_write_accepted_after_another_was_refused_does_not_hide_the_loss(
+def test_a_text_the_server_refused_is_put_back_without_being_sent_again(
     conversation: str, page: Page, dashboard: str, sent: list
 ):
     shown = saving(page, dashboard, TWO_FIELDS)
@@ -544,16 +544,83 @@ def test_a_write_accepted_after_another_was_refused_does_not_hide_the_loss(
 
     change(page, dashboard, {"index.html": TWO_FIELDS.replace("version 1", "version 2")})
 
-    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus", timeout=25000)
-    expect(shown.locator("#a")).to_have_value("refusé")
+    page.get_by_role("button", name="Afficher la nouvelle version").click(timeout=25000)
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+    expect(panel(page).locator("#a")).to_have_value("refusé")
     assert sent == [["a", "refusé"], ["b", "accepté"]]
 
 
-def test_a_link_with_filters_leaves_what_is_being_written(conversation: str, ask, page: Page, dashboard: str):
+# Une note par ligne, chacune avec son bouton : ce qu'on écrit n'est enregistré qu'au clic.
+WITH_BUTTONS = SAVES % (
+    "".join(
+        f'<p><input id="{key}"><button onclick="save(\'{key}\', {key}.value)">Garder {key}</button></p>' for key in "ab"
+    )
+    + '<select id="etat" onchange="save(\'etat\', this.value)"><option>neuf</option><option>refusé</option></select>'
+)
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["déclaré", "non déclaré"])
+def test_a_text_never_sent_outlives_a_reload_and_a_new_version(
+    conversation: str, page: Page, dashboard: str, sent: list, declared: bool
+):
+    shown = saving(page, dashboard, WITH_BUTTONS, declared=declared)
+    shown.locator("#b").press_sequentially("12")
+    shown.locator("#a").press_sequentially("120")
+    with page.expect_response("**/api/query"):
+        shown.get_by_role("button", name="Garder a").click()
+
+    page.reload(wait_until="domcontentloaded")
+    expect(settled(page).locator("#b")).to_have_value("12")
+    expect(panel(page).locator("#a")).to_have_value("")
+
+    change(page, dashboard, {"index.html": WITH_BUTTONS.replace("version 1", "version 2")})
+    page.get_by_role("button", name="Afficher la nouvelle version").click(timeout=25000)
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+    expect(panel(page).locator("#b")).to_have_value("12")
+    assert sent == [["a", "120"]]
+
+
+def test_a_choice_the_server_refused_is_told_lost(conversation: str, page: Page, dashboard: str, sent: list):
+    shown = saving(page, dashboard, WITH_BUTTONS)
+    shown.locator("#version").click()
+    shown.locator("#etat").select_option("refusé")
+    shown.locator("#a").press_sequentially("accepté")
+    shown.get_by_role("button", name="Garder a").click()
+
+    change(page, dashboard, {"index.html": WITH_BUTTONS.replace("version 1", "version 2")})
+
+    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus", timeout=25000)
+
+    page.get_by_role("button", name="Afficher quand même la nouvelle version").click()
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+    expect(page.locator("#dashboardNote")).to_be_empty()
+
+
+def test_a_draft_whose_field_becomes_one_of_several_is_told_lost(conversation: str, page: Page, dashboard: str):
+    html = (
+        SAVES
+        % '<input name="note"><button onclick="this.before(document.querySelector(\'input\').cloneNode())">Ajouter</button>'
+    )
+    shown = saving(page, dashboard, html, declared=True)
+    shown.locator("input").press_sequentially("brouillon")
+    shown.get_by_role("button", name="Ajouter").click()
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus", timeout=25000)
+
+
+@pytest.mark.parametrize("html", [TWO_FIELDS, WITH_BUTTONS], ids=["enregistré en quittant", "jamais envoyé"])
+def test_a_link_with_filters_leaves_what_is_being_written(
+    conversation: str, ask, page: Page, dashboard: str, sent: list, html: str
+):
     ask(f"[la Lozère](/interactive/{dashboard}/?dept=48)")
     link = page.locator(".event-final-answer").last.get_by_role("link", name="la Lozère")
     expect(link).to_be_visible(timeout=15000)
-    shown = saving(page, dashboard, TWO_FIELDS)
+    shown = saving(page, dashboard, html)
     shown.locator("#a").press_sequentially("brouillon")
     shown.locator("#version").click()
 
@@ -563,6 +630,17 @@ def test_a_link_with_filters_leaves_what_is_being_written(conversation: str, ask
     assert beside.value.url.endswith("?dept=48")
     beside.value.close()
     expect(shown.locator("#a")).to_have_value("brouillon")
+
+
+def test_a_new_version_that_leads_to_another_dashboard_opens_that_one(
+    conversation: str, page: Page, dashboard: str, another: str
+):
+    serve(another, {"data.json": "{}"})
+    opened(page, dashboard)
+
+    change(page, dashboard, {"app.js": f"location.replace('/interactive/{another}/')"})
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Embauches", timeout=25000)
 
 
 def test_a_dashboard_that_only_leads_to_another_opens_that_one(
@@ -679,30 +757,6 @@ def test_what_a_page_never_sent_is_put_back_in_its_new_version(conversation: str
 
     expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
     expect(panel(page).get_by_label("Commentaire")).to_have_value("à moitié")
-
-
-def test_the_reader_is_told_before_what_the_server_refused_is_lost(conversation: str, page: Page, dashboard: str):
-    page.route("**/api/query", lambda route: route.fulfill(status=502))
-    first = commented("version 1")
-    serve(dashboard, {**first, "app.js": first["app.js"] + SENT})
-    update_dashboard(slug=dashboard, updater_email="e2e@inclusion.gouv.fr", has_persistence=True)
-    shown = opened(page, dashboard)
-    shown.get_by_label("Commentaire").press_sequentially("à moitié")
-
-    change(page, dashboard, commented("version 2"))
-
-    page.get_by_role("button", name="Afficher la nouvelle version").click(timeout=25000)
-
-    anyway = page.get_by_role("button", name="Afficher quand même la nouvelle version")
-    expect(anyway).to_be_visible(timeout=20000)
-    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus")
-    expect(shown.locator("#version")).to_have_text("version 1")
-    expect(shown.get_by_label("Commentaire")).to_have_value("à moitié")
-
-    anyway.click()
-
-    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
-    expect(anyway).to_be_hidden()
 
 
 def test_a_stylesheet_does_not_wait_for_the_reader_of_a_dashboard_that_saves(

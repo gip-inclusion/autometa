@@ -58,8 +58,7 @@ function mayPersist(opened) {
 function isHeldByReader(opened) {
   if (!mayPersist(opened)) return false;
   const { set, pressed, wrote } = changedInDashboard(opened);
-  const { unnamed } = dashboardRecords.get(opened.frame);
-  return Boolean(fieldBeingUsed(opened.frame) || unnamed || (wrote && (set.length || pressed.length)));
+  return Boolean(fieldBeingUsed(opened.frame) || wouldLose(opened.frame) || (wrote && (set.length || pressed.length)));
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -371,7 +370,8 @@ document.addEventListener('click', async (e) => {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
     if (!asks && address.searchParams.get('q') === shownVariant()) return showDashboardView('dashboard');
     // Why: what they are writing there is not worth less than what the link shows.
-    if (openedDashboard.frame && isHeldByReader(openedDashboard)) return window.open(link.href, '_blank');
+    const { frame } = openedDashboard;
+    if (frame && (isHeldByReader(openedDashboard) || draftsOf(frame).length)) return window.open(link.href, '_blank');
   }
   const known = await servedDashboard(slug);
   if (!link.isConnected) return;
@@ -583,6 +583,7 @@ async function swapFrames(opened) {
     }
     frame.classList.add('is-shown');
     const fade = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
+    followShownPage(frame);
     await frame.animate([{ opacity: 0 }, { opacity: 1 }], { duration: fade }).finished;
     old.remove();
     return true;
