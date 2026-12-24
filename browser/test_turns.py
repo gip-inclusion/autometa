@@ -3,7 +3,7 @@
 from collections.abc import Callable
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import BrowserContext, Page, expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("fake_agent")]
 
@@ -59,3 +59,24 @@ def test_a_turn_without_an_answer_says_why_and_offers_to_ask_again(
     ask("bonjour")
     expect(page.locator(".event-final-answer").last).to_contain_text("Réponse factice : bonjour", timeout=15000)
     expect(offer).to_have_count(0)
+
+
+def test_a_tab_left_behind_does_not_ask_again_what_another_one_already_did(
+    page: Page, context: BrowserContext, visit, ask: Callable[[str], None]
+):
+    visit("/c/new")
+    ask("[error] attends")
+    expect(page.locator("#recoveryMessage")).to_be_visible(timeout=15000)
+    left = context.new_page()
+    # Why: une page au premier plan se met à jour toute seule ; seul un onglet caché garde son ancien bouton.
+    left.add_init_script("Object.defineProperty(document, 'hidden', { get: () => true })")
+    left.goto(page.url, wait_until="domcontentloaded")
+    expect(left.locator("#recoveryMessage")).to_be_visible()
+    page.locator("#recoveryMessage").get_by_role("button", name="Réessayer").click()
+    expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+
+    left.locator("#recoveryMessage").get_by_role("button", name="Réessayer").click()
+
+    expect(left.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+    left.reload(wait_until="domcontentloaded")
+    expect(left.locator(".event-user")).to_have_count(2)
