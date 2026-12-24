@@ -292,7 +292,7 @@ def conversations(
     everything: bool = Query(default=False, alias="toutes"),
 ):
     """Universal conversation list (also reports). Renamed from /rechercher."""
-    # Why: un admin ne trouve ici les conversations privées des autres que s'il les demande (« Toutes les conversations »).
+    # Why: un admin ne trouve ici les conversations privées des autres que s'il les demande (« Conversations privées »).
     readable = access.readable_by(user_email, as_admin=everything)
     # Parse show param: single value, empty = all
     show_convos = show in ("", "convos", "mine", "shared", "slack")

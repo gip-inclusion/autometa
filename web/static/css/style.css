@@ -2669,6 +2669,16 @@ body.has-sidebar {
   margin: 0.5rem 0 0 0.75rem;
 }
 
+.filter-every .filter-label {
+  white-space: nowrap;
+}
+
+.filter-every .badge {
+  font-size: 0.625rem;
+  padding: 0.15em 0.4em;
+  vertical-align: middle;
+}
+
 .conv-item-lock {
   font-size: 14px;
   color: #6c757d;
