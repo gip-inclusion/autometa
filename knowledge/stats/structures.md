@@ -8,14 +8,14 @@ Structures d'insertion par l'activité économique (SIAE) et autres employeurs i
 
 ## Source de données
 
-Table : `public.structures`, une ligne par fiche employeur de La plateforme.
+Table : `public.structures`, une ligne par fiche employeur de La plateforme. Elle ne les contient pas toutes : environ 1 240 SIAE et antennes présentes dans `raw_emplois` y manquent au 24/12/2026, selon un critère non établi.
 
 ## Choisir le grain
 
 Une fiche n'est pas une structure juridique. `source` dit ce qu'on compte ; toujours l'annoncer :
 
-- `Export ASP` : SIAE conventionnées, seules à compter juridiquement (DGEFP, ASP) ;
-- `Utilisateur (Antenne)` : antennes créées par un employeur, sans existence juridique, rattachées à une SIAE de l'export ASP ;
+- `Export ASP` : SIAE venues de l'export de l'ASP, actives ou non ;
+- `Utilisateur (Antenne)` : antennes créées par un employeur, sans existence juridique, rattachées à une SIAE de l'export ASP ou à un GEIQ ;
 - `Export GEIQ`, `Utilisateur (OPCS)`, `Staff Itou (OPCS)`, `Staff Itou` : hors ASP.
 
 **SIRET partagés** : un même SIRET porte plusieurs fiches de types différents (240 SIRET pour 483 fiches au 24/12/2026). Un rapprochement par SIRET seul multiplie les lignes : ajouter le `type`, ou ramener d'abord à une ligne par SIRET.
@@ -37,7 +37,7 @@ Une fiche n'est pas une structure juridique. `source` dit ce qu'on compte ; touj
 Au 24/12/2026, actives et inactives.
 
 ```sql
--- SIAE par type, au sens juridique
+-- SIAE par type, hors antennes ; `fiches` compte aussi les inactives, les conventions en cours se lisent dans `actives`
 SELECT type, COUNT(*) AS fiches, COUNT(*) FILTER (WHERE active = 1) AS actives
 FROM public.structures
 WHERE source = 'Export ASP'

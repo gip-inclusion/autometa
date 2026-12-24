@@ -23,7 +23,7 @@ employeurs, prescripteurs, inspecteurs du travail.
 | `email` | Email |
 | `type` | Vaut `professional` pour tous les comptes : ne distingue plus employeurs et prescripteurs. Le profil se lit au rattachement (voir ci-dessous) |
 | `prenom`, `nom` | Identité |
-| `dernière_connexion` | Date de la **dernière** connexion, écrasée à chaque nouvelle : la grouper par semaine ou par mois ne donne pas une activité passée. Pour l'historique, `fct_logins_utilisateurs_emplois` (depuis le 20/05/2026, une ligne par nouvelle connexion constatée à un chargement, comptes supprimés retirés) ou Matomo |
+| `dernière_connexion` | Date de la **dernière** connexion, écrasée à chaque nouvelle : la grouper par semaine ou par mois ne donne pas une activité passée. Pour l'historique, `fct_logins_utilisateurs_emplois` (depuis le 20/05/2026, une ligne par nouvelle connexion constatée à un chargement, comptes supprimés retirés ; filtrer `last_login >= '2026-05-20'` pour une activité) ou Matomo |
 | `id_structure` | FK → `structures` (employeurs) |
 | `id_organisation` | FK → `organisations` (prescripteurs et orienteurs) |
 | `id_institution` | FK → `institutions` (prescripteurs institutionnels) |
@@ -56,7 +56,7 @@ Chaque ligne porte au plus un rattachement. Prescripteur habilité ou orienteur 
 
 ## Analyses géographiques
 
-Le département se lit au rattachement ; un compte à plusieurs rattachements compte dans chacun de leurs départements, et un compte sans rattachement n'en a pas.
+Le département se lit au rattachement ; un compte à plusieurs rattachements compte dans chacun de leurs départements, et la ligne sans département réunit les comptes sans rattachement, ceux des institutions et ceux dont la fiche manque dans `structures`.
 
 ```sql
 -- Utilisateurs par département

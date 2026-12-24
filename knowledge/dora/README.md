@@ -20,7 +20,7 @@ Une question Dora se traite d'abord dans `autometa_tables_db`, selon le skill `a
 
 | Colonne | `dora` et `dora-data-inclusion` | `emplois` (La plateforme) |
 |---|---|---|
-| `fct_dora__imer.user_id` | `dim_dora__users.id` | `utilisateurs.id` (une ligne par rattachement : dédupliquer) |
+| `fct_dora__imer.user_id` | `dim_dora__users.id` | `utilisateurs.id` (une ligne par rattachement : dédupliquer), ou `candidats.id` si `user_kind = 'emplois_job_seeker'` ; types différents, joindre par `id::text = user_id` |
 | `fct_dora__orientations.prescriber_structure_id_dora` | `dim_dora__structures.id` | NULL |
 | `fct_dora__orientations.prescriber_organization_id_emplois` | NULL | `organisations.uid`, pas `id` |
 | `fct_dora__orientations.prescriber_structure_id_emplois` | NULL | `structures.uid`, pas `id` ; rempli si l'orientation vient d'un employeur |
@@ -33,7 +33,7 @@ Une question Dora se traite d'abord dans `autometa_tables_db`, selon le skill `a
 
 - `services_servicecategory` : filtrer `is_obsolete = FALSE`, comme le fait Dora à la saisie. Les sous-catégories ne sont pas copiées dans `autometa_tables_db`.
 - `services_service.short_desc` : obsolète, vide pour les services créés depuis la mi-octobre 2026. Lire `dim_dora__services.description`.
-- `structures_structureputativemember` : demandes et invitations de rattachement **en attente**. La ligne est supprimée à l'acceptation comme au refus : cette table ne donne ni flux ni délai de traitement.
+- `structures_structureputativemember` : demandes et invitations de rattachement **en attente**. La ligne est supprimée à l'acceptation, au refus et à l'expiration : cette table ne donne ni flux ni délai de traitement.
 - `stats_deploymentstate.state` (par département) : 0 aucun contact, 1 en cours d'échanges, 2 premières saisies de services, 3 déploiement en cours, 4 finalisation du déploiement.
 
 ## Qu'est-ce que Dora ?

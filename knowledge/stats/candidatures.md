@@ -31,7 +31,7 @@ Le champ `état` indique l'avancement du traitement par l'employeur destinataire
 L'apostrophe de `Action préalable à l’embauche` est typographique, celle de `Candidature à l'étude` est droite.
 
 - **Acceptée** : `état = 'Candidature acceptée'`. Une embauche annulée ensuite passe à `Embauche annulée` et n'y est plus.
-- **Refus automatique** : `candidature_refusée_automatiquement = 1` (motif `Refus automatique`), posé par La plateforme après 60 jours sans mise à jour d'une candidature nouvelle ou à l'étude. Le motif reste si l'état change ensuite : au 24/12/2026, 10 448 de ces candidatures sont `Candidature acceptée`. Pour compter des refus, ajouter `état = 'Candidature refusée'`.
+- **Refus automatique** : `candidature_refusée_automatiquement = 1` (motif `Refus automatique`), posé par La plateforme après 60 jours sans mise à jour d'une candidature nouvelle ou à l'étude. Le motif reste si l'état change ensuite : des milliers de ces candidatures sont `Candidature acceptée`. Pour compter des refus, ajouter `état = 'Candidature refusée'`.
 - Un refus automatique n'est pas une réponse de l'employeur : dire s'il est compté dans un taux de réponse.
 - Garder les mêmes listes d'états dans toute une analyse, et les écrire dans la réponse.
 

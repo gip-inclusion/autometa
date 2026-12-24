@@ -140,7 +140,7 @@ int__courriels_personnels_v1 (1 col), int__contacts_v1 (6 cols), int__urls_v1 (6
 
 ### Finals
 
-Les colonnes de `int__structures_v1` et `int__services_v1` sont proches de celles des marts (voir section `public_marts`), sans `score_qualite` ni les flags `_is_valid`, `_is_closed`, `_in_opendata`, `_has_valid_address`, `_has_pii`, ajoutés au passage en marts : les filtrer ailleurs que sur `marts__structures_v1` et `marts__services_v1` échoue. `_is_closed` n'existe que pour les structures.
+Les colonnes de `int__structures_v1` et `int__services_v1` sont proches de celles des marts (voir section `public_marts`), sans `score_qualite` ni les flags `_is_valid`, `_is_closed`, `_in_opendata`, `_has_valid_address`, `_has_pii`, ajoutés au passage en marts : les filtrer sur ces deux tables échoue. `_has_valid_address` existe aussi dans `int__adresses_v1`. `_is_closed` n'existe que pour les structures.
 
 **int__erreurs_validation_v1** (9 cols, 605 lignes) : id, source, resource_type, schema_version, model_class, type, loc, msg, input (jsonb).
 

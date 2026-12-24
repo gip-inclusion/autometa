@@ -7,7 +7,7 @@ verifie_le: 2026-12-24
 ## Source
 
 Table : `public.taux_transformation_prescripteurs`
-Une ligne par candidat. Colonnes clés : `sous_type_auteur_diagnostic` (code), `type_auteur_diagnostic_detaille` (libellé)
+Une ligne par candidat. Colonnes clés : `sous_type_auteur_diagnostic` (`Prescripteur FT`, `Prescripteur ODC`… : filtrer sur `'ODC'` ne renvoie rien), `type_auteur_diagnostic_detaille` (libellé)
 
 ## Requête
 

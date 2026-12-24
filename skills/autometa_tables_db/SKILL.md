@@ -21,7 +21,7 @@ Ordre de préférence, du plus au moins prioritaire :
 
 Ordre des schémas : chercher d'abord dans `reporting`, puis dans `public`, et seulement ensuite dans les schémas `raw*`. Les schémas `raw*` (hors `raw_dora` et `raw_rdvi`) contiennent les données brutes et demandent l'accord de l'utilisateur. Un schéma `raw*` ou une de ses tables nommé dans la demande vaut accord ; sinon, poser la question une fois, avec un bloc `options` qui nomme le schéma (`raw_marche` pour Le Marché), et attendre la réponse. Ne jamais annoncer que ces données sont interdites ou inaccessibles.
 
-Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer`, `fct_dora__orientations` et `dim_dora__*` (tables de référence) avant de se rabattre sur `raw_dora`, qui n'a pas les orientations faites depuis La plateforme. Clés de jointure et valeurs obsolètes : `knowledge/dora/README.md`.
+Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer`, `fct_dora__orientations` et `dim_dora__*` (tables de référence) avant de se rabattre sur `raw_dora`, qui n'a que quelques-unes des orientations faites depuis La plateforme. Clés de jointure et valeurs obsolètes : `knowledge/dora/README.md`.
 
 ### Schémas autorisés
 
@@ -29,7 +29,7 @@ Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer`, `fct_dora__o
 
 ### Tables de référence
 
-Toute table `dim_*` (dimension) ou `fct_*` (fait) est une table de référence, y compris si elle n'apparaît pas encore ci-dessous. Elle l'emporte sur toute autre table du même sujet, même si le catalogue présente cette dernière comme principale (ESAT : `fct_esat__survey_answers`, pas `esat__survey_answers_core`).
+Toute table `dim_*` (dimension) ou `fct_*` (fait) est une table de référence, y compris si elle n'apparaît pas encore ci-dessous. Pour l'ESAT, prendre `fct_esat__survey_answers`, pas `esat__survey_answers_core`, même si le catalogue la dit principale.
 
 | Domaine | Tables |
 |---|---|
@@ -95,7 +95,7 @@ else:
 
 Les colonnes de date des tables issues de La plateforme (ex-Emplois) sont de vraies colonnes `date` ou `timestamp` : les comparer à des dates, sans `TO_CHAR` ni conversion en texte. Ailleurs, le type se lit dans la liste des colonnes :
 
-- `fluxIAE_*` : la plupart des dates sont du texte `JJ/MM/AAAA`, à convertir par `to_date(col, 'DD/MM/YYYY')` ;
+- `fluxIAE_*` : la plupart des dates sont du texte `JJ/MM/AAAA`, à convertir par `to_date(col, 'DD/MM/YYYY')`. Exceptions : `fluxIAE_Formations` est en `AAAA-MM-JJ`, `fluxIAE_BenefSorties_ASP` contient des numéros de jour Excel ;
 - `fct_emplois__*` et `fct_dora__*` : les colonnes `*_id` de date (`date_debut_id`, `creation_date_id`) sont des entiers `AAAAMMJJ`.
 
 `ROUND(x, n)` exige un `numeric` : `ROUND(AVG(latitude)::numeric, 2)`.
