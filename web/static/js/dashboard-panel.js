@@ -8,6 +8,7 @@
  */
 
 let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, aside }
+let targetedTogether = 0; // how many dashboards the running request changes, when they are several
 let dashboardLook = null; // the timer of the next look at what is served
 
 const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
@@ -78,16 +79,18 @@ function dashboardAskedAbout(question) {
 function showMessageTarget() {
   const target = document.getElementById('chatTarget');
   if (!target) return;
-  target.hidden = !openedDashboard;
-  if (!openedDashboard) return;
-  const { title, aside } = openedDashboard;
+  target.hidden = !openedDashboard && !targetedTogether;
+  if (target.hidden) return;
+  const { title, aside } = targetedTogether ? {} : openedDashboard;
   target.classList.toggle('is-aside', Boolean(aside));
-  const said = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  let said = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  if (targetedTogether) said = `Demande en cours : ${targetedTogether} tableaux`;
   const text = document.getElementById('chatTargetText');
   // Why: a screen reader says a status again each time it is written, even unchanged.
   if (text.textContent !== said) text.textContent = said;
   text.title = said;
   const toggle = document.getElementById('chatTargetToggle');
+  toggle.hidden = Boolean(targetedTogether);
   toggle.innerHTML = aside ? 'Le remettre' : '<i class="ri-close-line" aria-hidden="true"></i>';
   toggle.title = aside ? '' : 'Poser cette question sans le tableau de bord';
   toggle.ariaLabel = toggle.title || null;
@@ -97,6 +100,37 @@ function setDashboardAside(aside) {
   if (!openedDashboard) return;
   openedDashboard.aside = aside;
   showMessageTarget();
+}
+
+/**
+ * Follow the agent when it chooses what a request changes: one dashboard opens beside the conversation, several are
+ * only counted above the message until the turn ends
+ */
+function followTargets(blocks) {
+  for (const block of blocks) {
+    if (block.matches('.event-user')) targetedTogether = 0;
+    if (!block.matches('.event-dashboard_target')) continue;
+    const links = block.querySelectorAll('a[href]');
+    targetedTogether = links.length > 1 ? links.length : 0;
+    // Why: whoever only reads the conversation keeps the page they chose.
+    if (links.length === 1 && document.getElementById('chatInput')) openTarget(links[0]);
+  }
+  showMessageTarget();
+}
+
+/**
+ * Open the dashboard the agent chose. Why: one it has just created takes a moment to reach the storage.
+ */
+async function openTarget(link) {
+  const slug = link.pathname.split('/')[2];
+  const convId = currentConversationId;
+  if (openedDashboard?.slug === slug) return;
+  for (let tries = 0; tries < 10; tries++) {
+    const known = await servedDashboard(slug);
+    if (currentConversationId !== convId || !link.isConnected || known?.missing) return;
+    if (known?.files['index.html']) return openDashboard(slug, { title: link.textContent, known });
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
 }
 
 // Why: many dashboards that save do not say so; one seen saving is taken for one that does.
@@ -449,6 +483,8 @@ function lookAtDashboard() {
 
 // Why: the stream closes with its turn, whose last files may reach the storage just after.
 function lookAfterTurn() {
+  targetedTogether = 0;
+  showMessageTarget();
   lookAtDashboard();
   setTimeout(watchDashboard, 10000);
 }

@@ -9,7 +9,7 @@ from playwright.sync_api import FrameLocator, Page, Route, expect
 
 from lib.dashboards import update_dashboard
 from tests.dashboard_files import INDEX, SCRIPT, STYLE, declared, put, serve
-from web import s3
+from web import dashboard_target, s3
 
 pytestmark = pytest.mark.browser
 
@@ -1340,3 +1340,35 @@ def test_what_a_reader_sets_in_a_page_that_never_gets_still_is_theirs(conversati
 
     changed = page.evaluate("() => changedInDashboard(openedDashboard).set.map(({ key, chosen }) => [key, chosen])")
     assert changed == [["departement", "Nord"], ["jour", "14"]]
+
+
+def test_the_dashboard_the_agent_chooses_opens_beside_and_is_named_above_the_message(
+    conversation: str, ask, page: Page, dashboard: str
+):
+    ask("[slow:10]")
+    expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible()
+
+    dashboard_target.choose(conversation, [dashboard])
+
+    expect(panel(page).locator("#version")).to_have_text("version 1")
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
+    expect(page).to_have_url(re.compile(rf"\?tdb={dashboard}"))
+    expect(page.locator(".event-dashboard_target")).to_contain_text("Tableau de bord choisi")
+
+    page.locator("#dashboardClose").click()
+    page.reload()
+    expect(page.locator(".event-dashboard_target")).to_be_visible()
+
+
+def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its_end(
+    conversation: str, ask, page: Page, dashboard: str, another: str
+):
+    ask("[slow:6]")
+    expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible()
+
+    dashboard_target.choose(conversation, [dashboard, another])
+
+    expect(page.locator("#chatTargetText")).to_have_text("Demande en cours : 2 tableaux")
+    expect(page.locator("#chatTargetToggle")).to_be_hidden()
+    expect(page.locator("#dashboardPanel")).to_be_hidden()
+    expect(page.locator("#chatTarget")).to_be_hidden(timeout=15000)

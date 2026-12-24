@@ -5618,6 +5618,15 @@ body.no-sidebar .section-header .container-fluid {
   text-align: right;
 }
 
+.event-dashboard_target {
+  margin: 0.375rem 0;
+  padding: 0;
+  border: 0;
+  color: var(--bs-gray-600);
+  font-size: 0.75rem;
+}
+
+.event-dashboard_target a,
 .event-dashboard_context a {
   color: inherit;
 }

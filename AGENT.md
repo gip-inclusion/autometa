@@ -204,6 +204,10 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 - Chaque diagramme Mermaid porte son titre natif (`title` du diagramme, ou l'en-tête `title:`).
 - Une réponse longue est découpée par des titres `##`.
 
+## Modifier un tableau de bord
+
+Un seul tableau de bord à la fois : la cible, celui que l'interface nomme au-dessus du message. Le skill `update_dashboard`, à lancer avant de toucher aux fichiers, la choisit quand il n'y en a pas, et refuse d'en changer sans l'accord de l'utilisateur. Ne modifier aucun fichier d'un autre tableau de bord. Pour une demande qui en vise plusieurs, suivre la procédure groupée du skill. Dans Slack, où la cible ne se voit pas, nommer le tableau de bord modifié dans la réponse.
+
 ## Montrer un tableau de bord
 
 Quand l'utilisateur demande à voir ou à ouvrir un tableau de bord, trouver son slug avec `skills/list_dashboards.py`, puis écrire seul sur une ligne un lien Markdown vers `/interactive/<slug>/`, avec son titre pour texte. Pour une déclinaison, prendre son lien (`update_dashboard.py --slug <slug> --show`) et son libellé pour texte. L'interface en fait une carte, que l'utilisateur ouvre à côté de la conversation ou en plein écran. L'agent ne peut pas l'ouvrir à sa place : ne pas chercher comment faire. Si plusieurs correspondent, donner une carte pour chacun et laisser l'utilisateur choisir.

@@ -8,6 +8,7 @@ description: Update a dashboard's metadata (title, description, tags, flags, arc
 **Point d'entrée canonique** pour toute modification d'un tableau de bord existant. Dès qu'un utilisateur exprime le souhait de modifier un TDB, lance ce skill **avant** de toucher aux fichiers du dossier. Il :
 
 - Résout le slug (échec explicite si inconnu).
+- Fait du TDB la **cible** de la demande, montrée au-dessus du message, et refuse si une autre est en place (cf. § La cible).
 - Met à jour les métadonnées DB en transaction.
 - Renvoie l'`originating_user_email` (premier auteur, ≠ utilisateur courant) et les conventions de codage à respecter pour la suite.
 
@@ -15,14 +16,29 @@ description: Update a dashboard's metadata (title, description, tags, flags, arc
 
 **TDB d'un autre utilisateur** : si le premier auteur du TDB (`dashboards.first_author_email`) diffère de l'utilisateur courant, l'avertir explicitement que ce TDB ne lui appartient pas et obtenir sa confirmation avant toute modification (métadonnées ou fichiers). Voir `AGENT.md`, « Ne pas détruire le travail d'autres utilisateurs ».
 
-**Toujours confirmer la cible avec l'utilisateur si le slug n'a pas été donné explicitement** (par URL ou nom exact). L'erreur classique est de modifier le mauvais TDB ou de recréer un doublon en croyant éditer.
+### La cible
+
+Toute modification passe par la cible : le TDB ouvert à côté de la conversation, nommé au-dessus du message, ou celui que ce skill a choisi pour la demande. L'erreur classique est de modifier le mauvais TDB ou de recréer un doublon en croyant éditer.
+
+- **La demande vise la cible en place** : lancer ce skill, sans confirmation.
+- **Pas de cible, et la demande désigne clairement un seul TDB** : lancer ce skill, sans confirmation. Il en fait la cible, et l'interface l'ouvre à côté de la conversation. Écrire son titre dans la réponse.
+- **La demande semble viser un autre TDB que la cible** : le skill refuse. Demander à l'utilisateur s'il veut passer à l'autre, puis relancer avec `--replace-target` après son oui, dans un message ultérieur. Jamais de `--replace-target` sans ce oui.
+- **Plusieurs TDB d'un coup** : lister leurs titres, obtenir un seul oui pour la liste, puis les choisir ensemble avant de modifier le premier :
+  ```bash
+  python skills/update_dashboard/scripts/target_dashboards.py --slugs tdb-a,tdb-b,tdb-c
+  ```
+  Ce choix ne vaut que pour la demande en cours.
+
+Ces règles ne remplacent pas l'avertissement pour le TDB d'un autre utilisateur, dû même quand ce TDB est la cible.
+
+### Trouver le TDB
 
 1. Lister les candidats actifs :
    ```bash
    python skills/list_dashboards.py | grep -i <indice>
    ```
 2. **Aucun match** : c'est probablement une création — pivoter vers `create_dashboard`, ou demander à l'utilisateur de clarifier.
-3. **Un seul match** : présenter le titre et le lien `/interactive/{slug}/` à l'utilisateur, et demander confirmation explicite avant d'invoquer `update_dashboard`.
+3. **Un seul match** : si la demande le désigne clairement, continuer. Au moindre doute (le titre ne dit pas ce que l'utilisateur décrit), présenter le titre et le lien `/interactive/{slug}/` et demander.
 4. **Plusieurs matches** : les lister (titre + lien) et laisser l'utilisateur trancher.
 
 Ne jamais inventer ou deviner un slug.
@@ -80,6 +96,7 @@ L'agent **DOIT** lire `conventions_doc_path` (avec son outil Read) avant de modi
 | `--has-persistence true\|false` | Met à jour le flag |
 | `--cron-schedule CADENCE` | Cadence `daily`/`weekly`/`monthly` (ou leur crontab équivalent) ; modifie `cron_schedule` en DB |
 | `--cron-timeout N` | Timeout d'un run cron en secondes ; modifie `cron_timeout` en DB |
+| `--replace-target` | Modifie ce TDB à la place de la cible en place. Seulement après le oui de l'utilisateur, dans un message ultérieur |
 | `--archive` | Passe `is_archived=true` |
 | `--unarchive` | Passe `is_archived=false` |
 | `--add-variant CLÉ=LIBELLÉ` | Déclare une déclinaison (répétable). Clé en `[a-z0-9-]`, 1 à 64 caractères ; libellé obligatoire. Le jeton du lien est la clé, ou un UUID si le tableau est obfusqué ; il ne change plus. Clé déjà déclarée → refus. |
@@ -94,7 +111,7 @@ adapter — cf. `docs/interactive-dashboards.md` § Mode multi-sources.
 
 > **Note** : `--has-cron`, `--has-api-access`, `--has-persistence` attendent une valeur explicite `true|false` (contrairement à `create_dashboard` où ce sont des flags sans valeur). C'est volontaire — ici il faut pouvoir *désactiver* un flag déjà à `true`, alors qu'à la création le défaut est toujours `false`.
 
-Sans aucun argument modificateur, le skill ne touche pas la DB et retourne juste les conventions.
+Sans aucun argument modificateur, le skill ne change rien au TDB : il en fait la cible et retourne les conventions.
 
 ## Variables d'environnement
 
@@ -108,7 +125,7 @@ L'`originating_user_email` (= premier auteur du TDB) est lu en DB par la fonctio
 ## Codes de retour
 
 - `0` — succès, JSON sur stdout.
-- `1` — slug inconnu, mutex `--set-tags` ⇄ `--add-tags`/`--remove-tags`, ou autre erreur métier.
+- `1` — slug inconnu, autre cible en place, mutex `--set-tags` ⇄ `--add-tags`/`--remove-tags`, ou autre erreur métier.
 - `2` — variables d'env manquantes (bug d'intégration).
 
 ## Étape finale : vérifier avant de donner le lien

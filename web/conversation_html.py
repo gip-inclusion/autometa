@@ -302,6 +302,16 @@ def dashboard_mention(content: str) -> Markup:
     ).format(shown["address"], "\n".join(dashboard_context.displayed(shown)), shown["title"])
 
 
+def dashboard_target(content: str) -> Markup:
+    """The dashboards the agent chose to change for a request, each with its link."""
+    chosen = json.loads(content)["dashboards"]
+    links = Markup(", ").join(
+        Markup('<a href="/interactive/{}/">{}</a>').format(each["slug"], each["title"]) for each in chosen
+    )
+    said = "Tableau de bord choisi" if len(chosen) == 1 else f"{len(chosen)} tableaux de bord choisis"
+    return Markup('<i class="ri-focus-3-line" aria-hidden="true"></i> {} : {}').format(said, links)
+
+
 def block(
     conv_id: str,
     kind: str,
@@ -323,6 +333,8 @@ def block(
             return {"html": slack_context(content)}
         if kind == "dashboard_context":
             return {"html": dashboard_mention(content)}
+        if kind == "dashboard_target":
+            return {"html": dashboard_target(content)}
         return {"html": Markup('<i class="ri-time-line" aria-hidden="true"></i><div>{}</div>').format(content)}
     except Exception:
         # Why: a message the renderer cannot read must not make its whole conversation impossible to open.
