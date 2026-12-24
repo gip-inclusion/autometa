@@ -332,6 +332,7 @@ def test_on_a_tablet_held_sideways_both_are_in_sight(conversation: str, page: Pa
     expect(page.locator("#dashboardSwitch")).to_be_hidden()
     expect(page.locator("#chatInput")).to_be_visible()
     expect(page.locator("#dashboardStage")).to_be_visible()
+    assert page.locator(SHOWN).bounding_box()["width"] > width / 2
 
 
 def test_back_and_forward_keep_what_each_conversation_has_open(conversation: str, visit, page: Page, dashboard: str):

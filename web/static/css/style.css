@@ -5567,3 +5567,106 @@ body.no-sidebar .section-header .container-fluid {
     order: 1;
   }
 }
+
+/* ==========================================================================
+   Folded menu: a rail, while a dashboard is open beside the conversation (menu.js)
+   ========================================================================== */
+.menu-fold {
+  display: none;
+}
+
+@media (min-width: 992px) {
+  :root:is(.dashboard-expected, :has(.with-dashboard)) .sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  :root:is(.dashboard-expected, :has(.with-dashboard)) .menu-fold {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: none;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--bs-gray-700);
+    font-size: 1.25rem;
+  }
+
+  .menu-fold:hover {
+    background: var(--bs-gray-200);
+  }
+
+  .menu-fold:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: -2px;
+  }
+
+  /* Why: the page takes its new width at once, so that the thread and the charts are laid out once; the menu alone
+     slides, over it. */
+  .app-sidebar {
+    transition: width 0.18s ease-out;
+  }
+
+  :root:is(.dashboard-expected, :has(.with-dashboard)):not(.menu-unfolded) {
+    --sidebar-width: 4rem;
+
+    .sidebar-header {
+      flex-direction: column;
+      gap: 0.75rem;
+      padding-inline: 0;
+    }
+
+    .menu-fold i {
+      transform: scaleX(-1);
+    }
+
+    .sidebar-conversations,
+    .sidebar-tools {
+      display: none;
+    }
+
+    .sidebar-nav .nav-link {
+      justify-content: center;
+      padding-inline: 0;
+      /* Why: evens out the border that marks the active link on the left. */
+      border-right: 3px solid transparent;
+    }
+
+    .sidebar-nav .nav-link i {
+      font-size: 1.25rem;
+    }
+
+    /* Why: a link's words are its tooltip, for the pointer and the keyboard; fixed, they leave the rail, which clips
+       what it holds. */
+    .sidebar-brand span,
+    .sidebar-nav .nav-link span {
+      position: fixed;
+      left: calc(var(--sidebar-width) + 0.25rem);
+      padding: 0.25rem 0.5rem;
+      border-radius: 0.25rem;
+      background: var(--bs-gray-900);
+      color: white;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      line-height: 1.4;
+      white-space: nowrap;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .sidebar-brand:is(:hover, :focus-visible) span,
+    .sidebar-nav .nav-link:is(:hover, :focus-visible) span {
+      opacity: 1;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar {
+    transition: none;
+  }
+}
