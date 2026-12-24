@@ -3,7 +3,8 @@
  * The server holds the queue; the page only draws what it says.
  * Depends on: utils.js (appendToComposer, isAtBottom, scrollToBottom),
  *             render.js (showError),
- *             stream.js (currentConversationId, setSending, startStream)
+ *             stream.js (currentConversationId, setSending, startStream),
+ *             dashboard-panel.js (displayedDashboard)
  */
 
 /**
@@ -15,7 +16,7 @@ async function queueMessage(convId, message) {
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message }),
+      body: JSON.stringify({ content: message, dashboard: displayedDashboard() }),
     });
     const data = await response.json();
     if (currentConversationId !== convId) return;

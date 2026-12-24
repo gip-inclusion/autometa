@@ -709,6 +709,20 @@ Les dashboards sont servis sous `/interactive/{dossier}/`. Pas d'étape de build
 
 Un dashboard peut être modifié depuis n'importe quelle conversation, du moment que l'utilisateur précise lequel. Identifier le dossier concerné dans `data/interactive/`, appliquer les changements, puis **toujours donner à l'utilisateur l'URL relative du dashboard** (`/interactive/{dossier}/`) pour qu'il puisse constater la mise à jour directement.
 
+### À côté de la conversation
+
+« Discuter » (liste et fiche des tableaux de bord) ouvre une conversation avec le tableau de bord à côté ; un lien `/interactive/<slug>/` cliqué dans une conversation l'y ouvre aussi.
+
+L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q=<jeton>` pour une déclinaison) : l'enregistrer ou l'envoyer rouvre le tableau de bord à côté ; sans elle, rien ne s'ouvre. Les filtres et le défilement ne sont gardés que dans l'onglet.
+
+Chaque question part avec ce que la page affiche : adresse, champs nommés et visibles, boutons choisis, onglet actif. Donner un `<label>` aux filtres, `aria-selected` aux onglets et `aria-pressed` (ou la classe `active`) aux boutons d'un même groupe suffit pour que l'agent les lise. L'agent apprend aussi à qui est le tableau de bord, et si c'est la personne qui écrit.
+
+À partir de 992 px de large (tablette en paysage comprise), la conversation et le tableau de bord sont côte à côte ; en dessous, un sélecteur passe de l'un à l'autre.
+
+Pendant une réponse et juste après, la page ouverte se met à jour dès que les fichiers modifiés sont sur S3, sans rechargement visible : le défilement et les filtres changés par la personne sont gardés. Une version qui échoue laisse la précédente affichée. Un tableau de bord déclaré `has_persistence` attend, lui, que la personne demande la nouvelle version tant qu'elle y écrit ou y a changé un filtre. Si elle y a changé quelque chose que la page n'a pas envoyé au serveur, l'interface l'avertit que ce sera perdu et lui demande un second clic. Un bouton qui enregistre, envoie, exporte, supprime ou change de page n'est jamais recliqué, et les autres boutons de son groupe non plus.
+
+Limite : les scripts d'une nouvelle version s'exécutent une fois dans un cadre caché avant qu'elle ne s'affiche ; une page qui écrit dès son chargement écrit donc aussi à ce moment-là, même si la version n'est finalement pas montrée.
+
 ## Tags valides
 
 Valeurs contrôlées pour les champs `website` et `tags` des skills `create_dashboard`/`update_dashboard`.

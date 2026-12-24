@@ -5315,3 +5315,255 @@ body.no-sidebar .section-header .container-fluid {
   font-size: 0.9rem;
   white-space: pre-line;
 }
+
+/* ==========================================================================
+   A dashboard open beside the conversation (dashboard-panel.js)
+   ========================================================================== */
+.dashboard-switch,
+.dashboard-panel {
+  display: none;
+}
+
+#section-explorations.with-dashboard {
+  grid-template-columns: minmax(22rem, 2fr) minmax(0, 3fr);
+}
+
+.with-dashboard .section-header {
+  grid-column: 1 / -1;
+}
+
+.with-dashboard .dashboard-panel {
+  display: flex;
+  flex-direction: column;
+  grid-column: 2;
+  grid-row: 2 / span 2;
+  min-width: 0;
+  border-left: 1px solid var(--bs-border-color);
+  background: white;
+}
+
+.with-dashboard .section-body {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+.with-dashboard .chat-bar-container {
+  grid-column: 1;
+  grid-row: 3;
+  min-width: 0;
+}
+
+/* Why: the conversation keeps too little width for a third column. */
+.with-dashboard .actions-sidebar {
+  display: none;
+}
+
+.with-dashboard .chat-with-sidebar,
+.with-dashboard .chat-with-sidebar.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.with-dashboard .chat-output {
+  padding: 1.5rem;
+}
+
+.with-dashboard .chat-guide-banner,
+.with-dashboard .chat-bar-actions .chat-flag-btn {
+  display: none;
+}
+
+/* Why: on two lines, the invitation to write is cut by the field, which has one while it is empty. */
+.with-dashboard .chat-input:placeholder-shown,
+.with-dashboard .chat-input::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.with-dashboard .event-user {
+  margin-left: 2rem;
+  margin-right: 0;
+}
+
+.dashboard-panel-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-shrink: 0;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.dashboard-panel-header h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-panel-owner {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--bs-gray-700);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-panel-note {
+  flex: 1;
+  color: var(--bs-gray-600);
+  font-size: 0.75rem;
+}
+
+.dashboard-panel-header a,
+.dashboard-panel-header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--bs-gray-700);
+  text-decoration: none;
+}
+
+.dashboard-panel-header .dashboard-panel-offer {
+  width: auto;
+  padding: 0 0.625rem;
+  color: var(--bs-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.dashboard-panel-header .dashboard-panel-offer[hidden] {
+  display: none;
+}
+
+.dashboard-panel-header a:hover,
+.dashboard-panel-header button:hover {
+  background: var(--bs-gray-200);
+}
+
+.dashboard-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Why: a page being loaded has the size it will be shown at, so that its charts are drawn once. */
+.dashboard-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: white;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dashboard-frame.is-shown,
+.dashboard-frame.is-leaving {
+  opacity: 1;
+}
+
+.dashboard-frame.is-shown {
+  pointer-events: auto;
+}
+
+/* What was open beside the conversation when a question left, under it */
+.event-dashboard_context {
+  margin: 0.375rem 0 0;
+  padding: 0;
+  border: 0;
+  color: var(--bs-gray-600);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.event-dashboard_context a {
+  color: inherit;
+}
+
+/* Why: both keep their place and their size while one is hidden, so neither scrolls nor redraws when it comes back. */
+@media (max-width: 991.98px) {
+  #section-explorations.with-dashboard {
+    grid-template-rows: auto auto 1fr auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .with-dashboard .dashboard-switch {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.375rem 1rem;
+    border-bottom: 1px solid var(--bs-border-color);
+    background: white;
+  }
+
+  .dashboard-switch button {
+    flex: 1;
+    padding: 0.375rem 0.5rem;
+    border: none;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: var(--bs-gray-700);
+    font-size: 0.875rem;
+  }
+
+  .dashboard-switch button[aria-pressed="true"] {
+    background: var(--bs-gray-100);
+    color: var(--bs-primary);
+    font-weight: 600;
+  }
+
+  .with-dashboard .dashboard-panel {
+    grid-column: 1;
+    grid-row: 3 / span 2;
+    border-left: 0;
+  }
+
+  .with-dashboard .section-body {
+    grid-row: 3;
+  }
+
+  .with-dashboard .chat-bar-container {
+    grid-row: 4;
+  }
+
+  .with-dashboard:not([data-view="dashboard"]) .dashboard-panel,
+  .with-dashboard[data-view="dashboard"] .section-body,
+  .with-dashboard[data-view="dashboard"] .chat-bar-container {
+    visibility: hidden;
+  }
+}
+
+/* Why: beside the title, the offer of a new version would leave no room for either. */
+@media (max-width: 575.98px) {
+  .dashboard-panel-header:has(.dashboard-panel-offer:not([hidden])) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .dashboard-panel-header:has(.dashboard-panel-offer:not([hidden])) h2 {
+    flex: 1 1 0;
+  }
+
+  .dashboard-panel-header:has(.dashboard-panel-offer:not([hidden])) .dashboard-panel-note {
+    flex-basis: calc(100% - 6rem);
+    order: 1;
+  }
+
+  .dashboard-panel-header .dashboard-panel-offer {
+    order: 1;
+  }
+}
