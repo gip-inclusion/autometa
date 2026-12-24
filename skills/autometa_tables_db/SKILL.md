@@ -111,6 +111,22 @@ GROUP BY v.service_id
 
 Si une valeur doit vraiment transiter par Python (autre source, nom de personne) : n'admettre que les valeurs du type attendu (entier, UUID, code au format vérifié) et écarter les autres ; une chaîne libre n'entre dans le SQL que construite par le script, en littéral aux apostrophes doublées.
 
+## Compter juste
+
+- **Grain** : avant de nommer une unité (personnes, organisations, rendez-vous…), comparer `COUNT(*)` et `COUNT(DISTINCT id)`, et compter les identifiants.
+- **Jointure** : agréger chaque table enfant dans sa sous-requête avant de joindre, et contrôler le nombre de lignes avant et après.
+- **Clé** : un résultat vide ou minuscule après une jointure fait vérifier la clé (type, format, origine) avant toute conclusion. Les lignes sans correspondance sont « non rapprochées » : ne leur donner une cause qu'après les avoir interrogées.
+- **NULL** : compter les NULL de la colonne avant une distribution, une moyenne ou un stock entre deux dates, et dire s'ils sont exclus.
+- **Structures** : fixer et annoncer le grain (organisme, structure conventionnée, antenne, fiche) avant tout indicateur par structure. Un SIRET peut être partagé : compter ses doublons avant de rapprocher par SIRET. Voir `knowledge/stats/structures.md`.
+- **Repère national** : le calculer sur toutes les lignes, territoires comparés compris. Un `CASE … ELSE 'National'` donne « France hors ces territoires », à nommer ainsi.
+
+```sql
+SELECT CASE WHEN GROUPING(s.région) = 1 THEN 'France entière' ELSE s.région END AS territoire,
+       COUNT(*) AS structures
+FROM public.structures s
+GROUP BY GROUPING SETS ((s.région), ())
+```
+
 ## Schémas disponibles
 
 Cette liste est indicative — la source de vérité est la base elle-même (`information_schema`
