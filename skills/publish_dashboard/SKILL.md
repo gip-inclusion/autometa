@@ -20,6 +20,13 @@ Ne jamais pousser des fichiers directement sur S3 et ne jamais insérer / modifi
 
 Ne jamais inventer un slug ou un `publication_id`. Si plusieurs publications correspondent (cas typique du staging avec plusieurs versions actives), les présenter avant de dépublier.
 
+## Ce que devient une version publiée
+
+- La version publiée est un instantané du dossier du TDB au moment de la publication. Modifier le TDB ne la change pas : il faut republier.
+- Si l'instantané contient un `cron.py`, c'est cette copie qui tourne, à la cadence du TDB, et met à jour les données de l'instantané puis le lien public. `refresh` recopie seulement l'instantané, sans lancer de `cron.py`. Ni l'un ni l'autre ne reprend le dossier du TDB.
+- Aucune commande ne revient à un instantané précédent : corriger le TDB, puis republier.
+- Pour savoir ce que montre le lien public, lire l'instantané, pas le dossier du TDB : `s3.publications.download("<slug>/<publication_id>/index.html")` (`from web import s3`).
+
 ## Bloqueurs côté serveur
 
 `web.publications.publish()` lève `PublicationBlocked` (code retour `1`) si :
