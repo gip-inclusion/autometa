@@ -1255,6 +1255,8 @@ def test_a_script_the_browser_kept_is_taken_again_when_the_dashboard_opens(
     visit(f"/interactive/{dashboard}/")
     expect(page.locator("#version")).to_have_text("version 1")
     serve(dashboard, {"app.js": SCRIPT.replace("version 1", "version 2")})
+    # Why: l'adresse signée du stockage est la même pendant une seconde : le navigateur y reprendrait l'ancien fichier.
+    page.wait_for_timeout(1100)
 
     visit(f"/c/{conversation}")
     opened(page, dashboard)
