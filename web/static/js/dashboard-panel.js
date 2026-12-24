@@ -53,13 +53,16 @@ function mayPersist(opened) {
 }
 
 /**
- * Whether taking a page away could lose, or save half of, what its reader is writing in it. In a page that saves
- * nothing, only a comment is worth waiting for.
+ * Whether taking a page away could lose, or save half of, what its reader is writing in it. In a page that is
+ * not known to save, only what is being typed and a comment are worth waiting for.
  */
 function isHeldByReader(opened) {
-  if (!mayPersist(opened)) return draftsOf(opened.frame).some(isComment) && wouldLose(opened);
+  const using = fieldBeingUsed(opened.frame);
+  const drafts = draftsOf(opened.frame);
+  // Why: put back in another page, a text still being typed would be taken for finished, and saved so.
+  if (!mayPersist(opened)) return drafts.includes(using) || (drafts.some(isComment) && wouldLose(opened));
   const { set, pressed, wrote } = changedInDashboard(opened);
-  return Boolean(fieldBeingUsed(opened.frame) || wouldLose(opened) || (wrote && (set.length || pressed.length)));
+  return Boolean(using || wouldLose(opened) || (wrote && (set.length || pressed.length)));
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -435,13 +438,13 @@ async function watchDashboard() {
       Object.assign(opened, { offered: false, asked: false, warned: false });
       return;
     }
-    if (print !== opened.seen) Object.assign(opened, { seen: print, tries: 0 });
+    if (print !== opened.seen) Object.assign(opened, { seen: print, tries: 0, warned: false });
     if (await updateDashboard(opened, served)) {
       Object.assign(opened, { print, offered: false, asked: false, warned: false });
     } else if (openedDashboard === opened && opened.asked) {
       lookAtDashboard();
     } else if (openedDashboard === opened) {
-      opened.offered = isDashboardKnown(opened) && isHeldByReader(opened);
+      opened.offered = opened.warned || (isDashboardKnown(opened) && isHeldByReader(opened));
       opened.warned ||= opened.offered && !fieldBeingUsed(opened.frame) && wouldLose(opened);
       const resets = isDashboardKnown(opened) && dashboardRecords.get(opened.frame).wrote;
       const news = resets ? 'Nouvelle version, filtres remis à zéro' : 'Nouvelle version disponible';
@@ -479,7 +482,7 @@ async function updateDashboard(opened, served) {
       return { mark: served.files[path], links: links.filter((link) => link.href.split('?')[0] === address) };
     });
   const inPlace = (sheets) => sheets.every((sheet) => sheet.links.length);
-  if (!inPlace(changedSheets()) && !opened.asked && isHeldByReader(opened)) return false;
+  if (!inPlace(changedSheets()) && !opened.asked && (opened.warned || isHeldByReader(opened))) return false;
   dashboardNote('Mise à jour…');
   await refreshKeptFiles(askedFiles(opened, changed));
   if (openedDashboard !== opened) return false;
@@ -554,8 +557,9 @@ async function swapFrames(opened) {
     await still;
     // Why: the reader may go on using the page shown meanwhile; what they set last is what the new one takes.
     let applied = null;
+    let state = null;
     for (let round = 0; round < 3 && openedDashboard === opened; round++) {
-      const state = toPutBack(changedInDashboard(opened));
+      state = toPutBack(changedInDashboard(opened));
       const set = JSON.stringify([state.set, state.pressed, state.turned]);
       if (set === applied) break;
       applied = set;
@@ -570,6 +574,12 @@ async function swapFrames(opened) {
     }
     if (isBroken(frame, old)) {
       throw new BrokenDashboard(`Broken version: ${dashboardRecords.get(frame).errors.join(' ; ')}`);
+    }
+    // Why: the new version may have renamed or dropped the field of a text its reader has not saved.
+    if (!opened.warned && dropsDraft(frame, state, mayPersist(opened))) {
+      Object.assign(opened, { asked: false, warned: true });
+      frame.remove();
+      return false;
     }
 
     scrollDashboard(frame, readDashboard(old).scroll);

@@ -364,6 +364,15 @@ async function restoreDashboard(frame, state) {
   }
 }
 
+/**
+ * Whether a page lacks a text of its reader that was to be put back in it; in one that is not known to save, only a
+ * comment counts
+ */
+function dropsDraft(frame, { set }, persists) {
+  const held = new Map(dashboardControls(frame.contentDocument).map(({ control, key }) => [key, control.value]));
+  return set.some(({ key, chosen, draft, written }) => draft && (persists || written) && held.get(key) !== chosen);
+}
+
 function scrollDashboard(frame, [left, top]) {
   frame.contentWindow.scrollTo({ left, top, behavior: 'instant' });
 }

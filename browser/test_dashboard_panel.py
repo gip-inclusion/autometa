@@ -625,6 +625,40 @@ def test_a_comment_in_a_field_added_since_the_page_was_loaded_is_told_lost(
     expect(shown.locator("#note")).to_have_value("brouillon")
 
 
+@pytest.mark.parametrize("declared", [True, False], ids=["déclaré", "non déclaré"])
+def test_a_comment_whose_field_the_new_version_renames_is_told_lost(
+    conversation: str, page: Page, dashboard: str, declared: bool
+):
+    html = SAVES % '<textarea id="note"></textarea>'
+    shown = saving(page, dashboard, html, declared=declared)
+    shown.locator("#note").press_sequentially("brouillon")
+    shown.locator("#version").click()
+
+    renamed = html.replace("version 1", "version 2").replace('id="note"', 'id="commentaire"')
+    change(page, dashboard, {"index.html": renamed})
+
+    expect(page.locator("#dashboardNote")).to_have_text(LOST, timeout=25000)
+    expect(shown.locator("#note")).to_have_value("brouillon")
+
+    page.get_by_role("button", name="Afficher quand même la nouvelle version").click()
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+
+
+def test_a_text_still_being_typed_is_not_saved_by_the_new_version(
+    conversation: str, page: Page, dashboard: str, sent: list
+):
+    html = SAVES % """<textarea id="note" onchange="save('note', this.value)"></textarea>"""
+    shown = saving(page, dashboard, html, declared=False)
+    shown.locator("#note").press_sequentially("à moit")
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.locator("#dashboardNote")).to_have_text("Nouvelle version disponible", timeout=25000)
+    shown.locator("#note").press_sequentially("ié")
+    expect(shown.locator("#note")).to_have_value("à moitié")
+    assert sent == []
+
+
 def test_a_choice_refused_after_an_earlier_one_was_accepted_is_told_lost(conversation: str, page: Page, dashboard: str):
     held = []
 
@@ -844,13 +878,12 @@ def test_the_page_left_does_not_take_the_swap_for_its_reader_leaving_a_field(
 ):
     serve(dashboard, commented("version 1"))
     shown = opened(page, dashboard)
-    shown.get_by_label("Commentaire").press_sequentially("à moitié")
+    shown.get_by_label("Commentaire").click()
 
     change(page, dashboard, commented("version 2"))
 
     expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
     expect(panel(page).get_by_label("Commentaire")).to_be_focused()
-    expect(panel(page).get_by_label("Commentaire")).to_have_value("à moitié")
     assert [said for said in page.evaluate("() => window.saved ?? []") if said.startswith("version 1")] == []
 
 
@@ -1090,6 +1123,7 @@ def test_a_page_is_shown_once_loaded_and_what_its_reader_sets_at_once_is_kept(
     assert page.evaluate("() => isDashboardKnown()") is False
     waiting.pop().fulfill(status=404)
     page.wait_for_function("() => isDashboardKnown()")
+    page.locator("#chatInput").focus()
 
     change(page, dashboard, commented("version 2"))
 
