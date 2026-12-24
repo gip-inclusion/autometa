@@ -125,6 +125,7 @@ body.has-sidebar {
 /* itou-theme sets `.nav-link:focus-visible { outline: 0 }` with no replacement ring */
 .sidebar-nav .nav-link:focus-visible,
 .sidebar-brand:focus-visible,
+.menu-fold:focus-visible,
 .sidebar-view-more:focus-visible,
 .offcanvas .nav-link:focus-visible {
   outline: 2px solid var(--bs-primary);
@@ -5324,7 +5325,7 @@ body.no-sidebar .section-header .container-fluid {
   display: none;
 }
 
-#section-explorations.with-dashboard {
+.with-dashboard #section-explorations {
   grid-template-columns: minmax(22rem, 2fr) minmax(0, 3fr);
 }
 
@@ -5497,7 +5498,7 @@ body.no-sidebar .section-header .container-fluid {
 
 /* Why: both keep their place and their size while one is hidden, so neither scrolls nor redraws when it comes back. */
 @media (max-width: 991.98px) {
-  #section-explorations.with-dashboard {
+  .with-dashboard #section-explorations {
     grid-template-rows: auto auto 1fr auto;
     grid-template-columns: minmax(0, 1fr);
   }
@@ -5540,9 +5541,9 @@ body.no-sidebar .section-header .container-fluid {
     grid-row: 4;
   }
 
-  .with-dashboard:not([data-view="dashboard"]) .dashboard-panel,
-  .with-dashboard[data-view="dashboard"] .section-body,
-  .with-dashboard[data-view="dashboard"] .chat-bar-container {
+  .with-dashboard #section-explorations:not([data-view="dashboard"]) .dashboard-panel,
+  .with-dashboard #section-explorations[data-view="dashboard"] .section-body,
+  .with-dashboard #section-explorations[data-view="dashboard"] .chat-bar-container {
     visibility: hidden;
   }
 }
@@ -5576,13 +5577,13 @@ body.no-sidebar .section-header .container-fluid {
 }
 
 @media (min-width: 992px) {
-  :root:is(.dashboard-expected, :has(.with-dashboard)) .sidebar-header {
+  .with-dashboard .sidebar-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
 
-  :root:is(.dashboard-expected, :has(.with-dashboard)) .menu-fold {
+  .with-dashboard .menu-fold {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -5600,18 +5601,13 @@ body.no-sidebar .section-header .container-fluid {
     background: var(--bs-gray-200);
   }
 
-  .menu-fold:focus-visible {
-    outline: 2px solid var(--bs-primary);
-    outline-offset: -2px;
-  }
-
   /* Why: the page takes its new width at once, so that the thread and the charts are laid out once; the menu alone
      slides, over it. */
   .app-sidebar {
     transition: width 0.18s ease-out;
   }
 
-  :root:is(.dashboard-expected, :has(.with-dashboard)):not(.menu-unfolded) {
+  .with-dashboard:not(.menu-unfolded) {
     --sidebar-width: 4rem;
 
     .sidebar-header {
