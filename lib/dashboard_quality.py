@@ -1,8 +1,10 @@
 """Vérification visuelle d'un tableau de bord, rendu dans un navigateur sans écran avant d'en partager le lien."""
 
+import fcntl
 import logging
 import re
 import threading
+import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -194,13 +196,30 @@ def judge(observation: dict, expected_charts: int = 0) -> list[dict]:
     return issues
 
 
+@contextmanager
+def only_browser(wait: float = 60) -> Iterator[None]:
+    """Un seul navigateur à la fois dans le conteneur ; TimeoutError si la place ne se libère pas en `wait` secondes."""
+    give_up_at = time.monotonic() + wait
+    # Why: le verrou tombe avec son processus, même tué : aucun fichier oublié ne bloque les vérifications suivantes.
+    with open(config.WORKDIR_ROOT / "verify_dashboard.lock", "w") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() >= give_up_at:
+                    raise TimeoutError("une autre vérification occupe le navigateur, relancer plus tard") from error
+                time.sleep(0.5)
+        yield
+
+
 def verify(target: str, expected_charts: int = 0) -> dict:
     """Verdict sur le TDB désigné par son dossier ou son slug."""
     directory = Path(target) if Path(target).is_dir() else config.INTERACTIVE_DIR / target
     if not (directory / "index.html").is_file():
         issues = [issue("index.html introuvable")]
     else:
-        with serve(directory.resolve()) as url, sync_playwright() as playwright:
+        with only_browser(), serve(directory.resolve()) as url, sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             issues = judge(observe(browser.new_page(), url), expected_charts)
             browser.close()

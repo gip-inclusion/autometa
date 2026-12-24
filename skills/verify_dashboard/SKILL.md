@@ -8,6 +8,11 @@ description: Vérifier la qualité visuelle d'un tableau de bord (TDB) en le ren
 Affiche le TDB comme le verrait un utilisateur et rend un verdict **réussi / échoué** avec la liste des
 problèmes. Le skill sert lui-même le dossier du TDB : aucune application démarrée n'est nécessaire.
 
+La vérification porte sur la **copie locale** (`data/interactive/{slug}/`), alors que l'application sert la
+copie S3. Un fichier écrit en local, par Bash aussi, y est recopié en quelques secondes ; un passage planifié
+du `cron.py` écrit sur S3 sans mettre à jour la copie locale. Si l'utilisateur voit autre chose que le
+verdict, comparer avec le fichier servi : `s3.interactive.download("<slug>/data.json")` (`from web import s3`).
+
 ## Quand le lancer
 
 Après `create_dashboard` ou `update_dashboard`, **une fois les fichiers du TDB écrits** — et, s'il a un
@@ -66,7 +71,8 @@ vérifiées ».
 - **Échoué** (code `1`) : corriger chaque problème de sévérité `error`, puis relancer — **trois
   tentatives au plus**. Si des problèmes restent, donner le lien **en les listant** à l'utilisateur ;
   ne jamais présenter le TDB comme vérifié.
-- **Audit impossible** (code `2`, aucun JSON, raison sur stderr) : le navigateur n'a pas pu tourner.
+- **Audit impossible** (code `2`, aucun JSON, raison sur stderr) : le navigateur n'a pas pu tourner, ou
+  une autre vérification l'occupe (une seule à la fois par conteneur) : dans ce cas, relancer une fois.
   Ne pas toucher au TDB ni consommer de tentative ; donner le lien en disant qu'il n'a **pas** été
   vérifié. Sur Scalingo, le navigateur est installé au build par `bin/post_compile` : son absence
   signale un build à reprendre.

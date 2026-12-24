@@ -56,6 +56,8 @@ Les logs Django structurés (`django_datadog_logger`) portent, en plus du messag
 
 ## Pièges — tous rencontrés en vrai
 
+**Un compte est un nombre de lignes de log, pas de requêtes.** Une même requête HTTP peut en écrire plusieurs. Pour compter des requêtes sur une application Django (La plateforme, Marché), ajouter `@logger.name:django_datadog_logger.middleware.request_log` : une ligne par requête, erreurs comprises (`@http.status_code` pour les écarter). Sans ce filtre, compter les identifiants distincts (`--distinct '@http.request_id'`), valeur approchée. Ailleurs, regarder d'abord un échantillon.
+
 **`queryString` écrase les paramètres répétés.** `?states=new&states=processing` est stocké comme `"processing"` : une seule valeur, la dernière. La présence du paramètre et le comptage par utilisateur restent justes, mais toute sélection multiple est aplatie. Dès que les **valeurs** comptent, dumper **`@http.url`** et parser en local (`urllib.parse.parse_qs`). C'est la raison d'être du champ par défaut du dump.
 
 **La présence d'un paramètre ne vaut pas usage.** Les formulaires sérialisent tous leurs champs, vides compris : `?states=new&archived=&start_date=&end_date=`. Filtrer sur `:?*` (valeur non vide), jamais `:*`. Sur les candidatures de La plateforme (ex-Emplois), l'écart était d'un facteur 40 (842 « utilisateurs » de `start_date` contre 18 réels).

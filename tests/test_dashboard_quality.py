@@ -1,5 +1,6 @@
 """Tests du verdict de qualité visuelle d'un tableau de bord (lib/dashboard_quality)."""
 
+import fcntl
 import json
 
 import httpx
@@ -8,7 +9,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from lib import dashboard_quality
-from lib.dashboard_quality import judge, observe, verify
+from lib.dashboard_quality import judge, observe, only_browser, verify
 from skills.verify_dashboard.scripts import verify_dashboard
 
 PAGE_STATE = {"charts": [], "text": "x", "overflow": 0, "error": "", "loading": ""}
@@ -261,9 +262,12 @@ def test_verify_serves_the_dashboard_folder_and_judges_it(tmp_path, mocker):
     (tmp_path / "tdb").mkdir()
     (tmp_path / "tdb" / "index.html").write_text("<h1>Mon TDB</h1>")
     mocker.patch.object(dashboard_quality, "sync_playwright")
+    mocker.patch.object(dashboard_quality.config, "WORKDIR_ROOT", tmp_path)
     served = {}
 
     def fake_observe(page, url):
+        with pytest.raises(TimeoutError), only_browser(wait=0):
+            pytest.fail("un second navigateur a démarré")
         served["index"] = httpx.get(url, timeout=5).text
         served["api"] = httpx.get(url.replace("/interactive/tdb/", "/api/query"), timeout=5).status_code
         return make_observation()
@@ -274,6 +278,18 @@ def test_verify_serves_the_dashboard_folder_and_judges_it(tmp_path, mocker):
 
     assert result == {"target": str(tmp_path / "tdb"), "passed": True, "issues": []}
     assert served == {"index": "<h1>Mon TDB</h1>", "api": 404}
+
+
+def test_a_verification_waits_for_the_browser_of_another_one(tmp_path, mocker):
+    mocker.patch.object(dashboard_quality.config, "WORKDIR_ROOT", tmp_path)
+    with open(tmp_path / "verify_dashboard.lock", "w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        sleep = mocker.patch.object(
+            dashboard_quality.time, "sleep", side_effect=lambda _: fcntl.flock(other, fcntl.LOCK_UN)
+        )
+
+        with only_browser():
+            sleep.assert_called_once()
 
 
 @pytest.mark.parametrize(("passed", "exit_code"), [(True, 0), (False, 1)])
@@ -290,8 +306,14 @@ def test_dod_1_the_command_prints_the_verdict_and_exits_on_it(mocker, capsys, pa
     verify_mock.assert_called_once_with("mon-tdb", 2)
 
 
-def test_dod_14_a_browser_that_cannot_run_exits_2_without_a_verdict(mocker, capsys):
-    error = PlaywrightError("BrowserType.launch: Executable doesn't exist at /app/.playwright/chromium_headless_shell")
+@pytest.mark.parametrize(
+    "error",
+    [
+        PlaywrightError("BrowserType.launch: Executable doesn't exist at /app/.playwright/chromium_headless_shell"),
+        TimeoutError("une autre vérification occupe le navigateur"),
+    ],
+)
+def test_dod_14_a_browser_that_cannot_run_exits_2_without_a_verdict(mocker, capsys, error):
     mocker.patch.object(verify_dashboard, "verify", side_effect=error)
     mocker.patch("sys.argv", ["verify_dashboard.py", "mon-tdb"])
 
@@ -301,4 +323,4 @@ def test_dod_14_a_browser_that_cannot_run_exits_2_without_a_verdict(mocker, caps
     output = capsys.readouterr()
     assert exit_info.value.code == 2
     assert output.out == ""
-    assert "audit impossible, aucun verdict : BrowserType.launch: Executable doesn't exist" in output.err
+    assert f"audit impossible, aucun verdict : {error}" in output.err
