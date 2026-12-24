@@ -5570,20 +5570,20 @@ body.no-sidebar .section-header .container-fluid {
 }
 
 /* ==========================================================================
-   Folded menu: a rail, while a dashboard is open beside the conversation (menu.js)
+   Folded menu: a rail (menu.js)
    ========================================================================== */
 .menu-fold {
   display: none;
 }
 
 @media (min-width: 992px) {
-  .with-dashboard .sidebar-header {
+  .sidebar-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
 
-  .with-dashboard .menu-fold {
+  .menu-fold {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -5607,7 +5607,7 @@ body.no-sidebar .section-header .container-fluid {
     transition: width 0.18s ease-out;
   }
 
-  .with-dashboard:not(.menu-unfolded) {
+  .menu-folded {
     --sidebar-width: 4rem;
 
     .sidebar-header {
@@ -5657,6 +5657,11 @@ body.no-sidebar .section-header .container-fluid {
     .sidebar-brand:is(:hover, :focus-visible) span,
     .sidebar-nav .nav-link:is(:hover, :focus-visible) span {
       opacity: 1;
+    }
+
+    /* Why: what these titles head takes the whole width; a centred title would leave the edge as the page widens. */
+    :is(#section-explorations, #section-rechercher, #section-dashboards) .section-header .container {
+      max-width: none;
     }
   }
 }

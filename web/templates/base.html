@@ -17,8 +17,8 @@
 
   <!-- App styles -->
   <link rel="stylesheet" href="{{ static_url('css/style.css') }}">
-  <script src="{{ static_url('js/dashboard-address.js') }}"></script>
   <script src="{{ static_url('js/menu.js') }}"></script>
+  <script src="{{ static_url('js/dashboard-address.js') }}"></script>
 
   {% if matomo_tag_manager_container_id and matomo_tracking_url %}
   <!-- Matomo Tag Manager -->
@@ -62,9 +62,10 @@
         <img src="/static/favicon.svg" alt="" width="48" height="48">
         <span>Autometa</span>
       </a>
-      <button type="button" class="menu-fold" id="menuFold" aria-controls="sidebar" aria-expanded="false" aria-label="Menu principal" title="Déplier le menu">
+      <button type="button" class="menu-fold" id="menuFold" aria-controls="sidebar" aria-expanded="true" aria-label="Menu principal" title="Replier le menu">
         <i class="ri-menu-fold-line" aria-hidden="true"></i>
       </button>
+      <script>showMenuState();</script>
     </div>
 
     <nav class="sidebar-nav" role="navigation" id="nav-primary" aria-label="Navigation principale" tabindex="-1">
