@@ -8,6 +8,11 @@ description: Vérifier la qualité visuelle d'un tableau de bord (TDB) en le ren
 Affiche le TDB comme le verrait un utilisateur et rend un verdict **réussi / échoué** avec la liste des
 problèmes. Le skill sert lui-même le dossier du TDB : aucune application démarrée n'est nécessaire.
 
+La vérification porte sur la **copie locale** (`data/interactive/{slug}/`), alors que l'application sert la
+copie S3. Un fichier écrit en local, par Bash aussi, y est recopié en quelques secondes ; un passage planifié
+du `cron.py` écrit sur S3 sans mettre à jour la copie locale. Si l'utilisateur voit autre chose que le
+verdict, comparer avec le fichier servi : `s3.interactive.download("<slug>/data.json")` (`from web import s3`).
+
 ## Quand le lancer
 
 Après `create_dashboard` ou `update_dashboard`, **une fois les fichiers du TDB écrits** — et, s'il a un
