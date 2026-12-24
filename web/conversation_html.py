@@ -303,12 +303,16 @@ def dashboard_mention(content: str) -> Markup:
 
 
 def dashboard_target(content: str) -> Markup:
-    """The dashboards the agent chose to change for a request, each with its link."""
-    chosen = json.loads(content)["dashboards"]
-    links = Markup(", ").join(
-        Markup('<a href="/interactive/{}/">{}</a>').format(each["slug"], each["title"]) for each in chosen
-    )
+    """The dashboards the agent chose to change for a request, or the one it has just created, each with its link."""
+    told = json.loads(content)
+    chosen, created = told["dashboards"], told.get("created")
     said = "Tableau de bord choisi" if len(chosen) == 1 else f"{len(chosen)} tableaux de bord choisis"
+    link = Markup('<a href="/interactive/{}/">{}</a>')
+    if created:
+        # Why: what was a target already stays one; the line leads only to the new one.
+        chosen = [each for each in chosen if each["slug"] == created]
+        said, link = "Tableau de bord créé", Markup('<a href="/interactive/{}/" data-created>{}</a>')
+    links = Markup(", ").join(link.format(each["slug"], each["title"]) for each in chosen)
     return Markup('<i class="ri-focus-3-line" aria-hidden="true"></i> {} : {}').format(said, links)
 
 

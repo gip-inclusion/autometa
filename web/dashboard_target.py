@@ -58,7 +58,9 @@ def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
 
 
 def add_created(conv_id: str, slug: str) -> None:
-    """Fait d'un tableau tout juste créé la cible, avec ceux créés ou choisis depuis la même question."""
-    since = store.get_messages_since(conv_id, store.last_user_message_id(conv_id))
-    chosen = targets(conv_id) if any(message.type == "dashboard_target" for message in since) else []
-    choose(conv_id, [*chosen, slug], replace=True)
+    """Ajoute un tableau tout juste créé à la cible de la demande, dont le message dit qu'il est le nouveau."""
+    slugs = [*targets(conv_id), slug]
+    named = store.name_dashboards(slugs)
+    chosen = [{"slug": each, "title": named[each].title} for each in slugs if each in named]
+    content = json.dumps({"dashboards": chosen, "created": slug}, ensure_ascii=False)
+    store.add_message(conv_id, "dashboard_target", content)

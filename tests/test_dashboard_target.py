@@ -76,13 +76,14 @@ def test_what_a_question_chose_does_not_hold_for_the_next_one(conversation):
     assert dashboard_target.targets(conversation) == []
 
 
-def test_dashboards_created_for_one_question_are_its_targets_together(conversation):
+def test_dashboards_created_for_one_question_join_the_one_already_its_target(conversation):
     ask(conversation, beside=True)
 
     dashboard_target.add_created(conversation, "embauches")
     dashboard_target.add_created(conversation, "visites")
 
-    assert dashboard_target.targets(conversation) == ["embauches", "visites"]
+    assert dashboard_target.targets(conversation) == ["candidatures", "embauches", "visites"]
+    dashboard_target.choose(conversation, ["candidatures"])
 
 
 def test_the_dashboards_sent_with_messages_that_waited_together_are_all_targets(conversation):
@@ -118,3 +119,14 @@ def test_the_thread_and_an_engine_that_catches_up_say_what_was_chosen(chosen, sa
     assert said in html and '<a href="/interactive/a/">&lt;a&gt;</a>' in html
     caught_up = build_catchup([Message(id=1, type="dashboard_target", content=content)])
     assert caught_up[0]["content"].endswith(", ".join(chosen))
+
+
+def test_the_thread_names_only_the_dashboard_created_and_an_engine_that_catches_up_every_target():
+    named = [{"slug": slug, "title": slug.upper()} for slug in ("a", "b")]
+    content = json.dumps({"dashboards": named, "created": "b"})
+
+    html = conversation_html.dashboard_target(content)
+
+    assert html.endswith('Tableau de bord créé : <a href="/interactive/b/" data-created>B</a>')
+    caught_up = build_catchup([Message(id=1, type="dashboard_target", content=content)])
+    assert caught_up[0]["content"].endswith("a, b")

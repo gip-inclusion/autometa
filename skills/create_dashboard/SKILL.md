@@ -9,7 +9,7 @@ description: Create a new dashboard (TDB) — scaffolds files and inserts a row 
 
 Crée un nouveau tableau de bord (TDB) : copie le template dans `data/interactive/{slug}/`, insère la ligne `dashboards` + tags. Chemin **unique** de création côté agent — ne jamais écrire les fichiers à la main.
 
-Le TDB créé devient la **cible** de la conversation : l'interface l'ouvre à côté du fil.
+Le TDB créé s'ajoute à la **cible** de la demande. L'interface l'ouvre à côté du fil s'il n'y en a pas déjà un ; sinon celui qui est ouvert reste, et une ligne du fil mène au nouveau.
 
 ## Avant de créer
 

@@ -29,6 +29,8 @@ Toute modification passe par la cible : le TDB ouvert à côté de la conversati
   ```
   Ce choix ne vaut que pour la demande en cours.
 
+Un TDB créé pendant la demande s'ajoute à la cible : l'original d'une copie reste modifiable.
+
 Ces règles ne remplacent pas l'avertissement pour le TDB d'un autre utilisateur, dû même quand ce TDB est la cible.
 
 ### Trouver le TDB

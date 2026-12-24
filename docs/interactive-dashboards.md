@@ -719,7 +719,7 @@ Chaque question part avec ce que la page affiche : adresse, champs visibles, bou
 
 Au-dessus du champ de saisie, « Sur : <titre> » dit quel tableau de bord accompagne la question. Sa croix envoie la question suivante, et elle seule, sans lui.
 
-Ce tableau de bord est aussi la **cible** : le seul qu'une demande peut modifier. Quand il n'y en a pas, l'agent la choisit lui-même par `update_dashboard` ou `create_dashboard` ; une ligne du fil le dit et le tableau de bord s'ouvre à côté. Passer à un autre demande l'accord de la personne. Une demande groupée, acceptée une fois, en a plusieurs, comptés au-dessus du champ de saisie jusqu'à la fin de la réponse. Les scripts refusent une autre cible ; une écriture directe dans les fichiers n'est pas encore contrôlée.
+Ce tableau de bord est aussi la **cible** : le seul qu'une demande peut modifier. Quand il n'y en a pas, l'agent la choisit lui-même par `update_dashboard` ou `create_dashboard` ; une ligne du fil le dit et le tableau de bord s'ouvre à côté. Un tableau de bord créé s'ajoute à la cible sans prendre la place de celui qui est ouvert. Passer à un autre demande l'accord de la personne. Une demande groupée, acceptée une fois, en a plusieurs, comptés au-dessus du champ de saisie jusqu'à la fin de la réponse. Les scripts refusent une autre cible ; une écriture directe dans les fichiers n'est pas encore contrôlée.
 
 À partir de 992 px de large (tablette en paysage comprise), la conversation et le tableau de bord sont côte à côte ; en dessous, un sélecteur passe de l'un à l'autre. Le menu de gauche se replie en une colonne d'icônes par un bouton, sur toutes les pages, et de lui-même côte à côte. Le choix est retenu dans le navigateur, à part pour le côte à côte.
 

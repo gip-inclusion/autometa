@@ -104,16 +104,18 @@ function setDashboardAside(aside) {
 
 /**
  * Follow the agent when it chooses what a request changes: one dashboard opens beside the conversation, several are
- * only counted above the message until the turn ends
+ * only counted above the message until the turn ends, and one it has just created leaves in place what is there
  */
 function followTargets(blocks) {
   for (const block of blocks) {
     if (block.matches('.event-user')) targetedTogether = 0;
     if (!block.matches('.event-dashboard_target')) continue;
     const links = block.querySelectorAll('a[href]');
-    targetedTogether = links.length > 1 ? links.length : 0;
+    const isNew = links[0].matches('[data-created]');
+    if (!isNew) targetedTogether = links.length > 1 ? links.length : 0;
     // Why: whoever only reads the conversation keeps the page they chose.
-    if (links.length === 1 && document.getElementById('chatInput')) openTarget(links[0]);
+    if (targetedTogether || !document.getElementById('chatInput')) continue;
+    if (!isNew || !openedDashboard) openTarget(links[0]);
   }
   showMessageTarget();
 }

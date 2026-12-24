@@ -1363,6 +1363,28 @@ def test_the_dashboard_the_agent_chooses_opens_beside_and_is_named_above_the_mes
     expect(page.locator(".event-dashboard_target")).to_contain_text("Tableau de bord choisi")
 
 
+def stays(page: Page, slug: str | None) -> None:
+    """Vérifie que rien ne prend la place du tableau ouvert, ou de l'absence de tableau, une fois la cible suivie."""
+    expect(page.locator(".event-dashboard_target").last).to_be_visible()
+    page.wait_for_timeout(3000)
+    assert page.evaluate("() => openedDashboard?.slug ?? null") == slug
+
+
+def test_a_dashboard_created_opens_only_when_none_is_open(turn: str, page: Page, dashboard: str, another: str):
+    dashboard_target.add_created(turn, dashboard)
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+    settled(page)
+
+    dashboard_target.add_created(turn, another)
+
+    line = page.locator(".event-dashboard_target").last
+    expect(line).to_have_text("Tableau de bord créé : Embauches")
+    stays(page, dashboard)
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
+    line.get_by_role("link", name="Embauches").click()
+    expect(page.locator("#dashboardTitle")).to_have_text("Embauches")
+
+
 def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its_end(
     turn: str, page: Page, dashboard: str, another: str
 ):
