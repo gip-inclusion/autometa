@@ -1351,6 +1351,16 @@ def test_the_dashboard_the_agent_chooses_opens_beside_and_is_named_above_the_mes
     expect(page.locator(".event-dashboard_target")).to_contain_text("Tableau de bord choisi")
 
 
+def test_a_dashboard_set_aside_is_named_again_when_the_agent_chooses_it(turn: str, page: Page, dashboard: str):
+    opened(page, dashboard)
+    page.locator("#chatTargetToggle").click()
+    expect(page.locator("#chatTargetText")).to_have_text("Sans ce tableau")
+
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
+
+
 def stays(page: Page, slug: str | None) -> None:
     """Vérifie que rien ne prend la place du tableau ouvert, ou de l'absence de tableau, une fois la cible suivie."""
     expect(page.locator(".event-dashboard_target").last).to_be_visible()

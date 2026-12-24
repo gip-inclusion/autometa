@@ -135,7 +135,8 @@ async function openTarget(link) {
   const slug = link.pathname.split('/')[2];
   const convId = currentConversationId;
   const thread = link.closest('#chatOutput');
-  if (openedDashboard?.slug === slug) return;
+  // Why: a dashboard being changed is no longer set aside.
+  if (openedDashboard?.slug === slug) return setDashboardAside(false);
   panelMoves++;
   const move = panelMoves;
   for (let tries = 0; tries < 10; tries++) {
