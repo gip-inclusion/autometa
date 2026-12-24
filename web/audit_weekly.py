@@ -176,7 +176,7 @@ def group(policy: Policy = Policy()) -> dict:
                 grouping = audit_run.ask(
                     prompts.text("audit_grouper"), policy.grouper_model, Grouping, work, policy.grouper_minutes
                 )
-            except (subprocess.TimeoutExpired, OSError, ValueError) as error:
+            except (audit_run.UsageLimit, subprocess.TimeoutExpired, OSError, ValueError) as error:
                 # Why: findings a failed call leaves alone are still alone next week; nothing is lost.
                 logger.warning("audit: grouping failed: %s", audit_run.reason(error))
                 counts["failed_groupings"] += 1
@@ -234,7 +234,7 @@ def propose_criteria(policy: Policy = Policy()) -> dict:
                 answered = {v.candidate for v in verdicts}
                 # Why: in doubt, refuted; a candidate a refuter said nothing about is in doubt.
                 refuted |= {v.candidate for v in verdicts if v.refuted} | (set(range(len(candidates))) - answered)
-    except (subprocess.TimeoutExpired, OSError, ValueError) as error:
+    except (audit_run.UsageLimit, subprocess.TimeoutExpired, OSError, ValueError) as error:
         logger.warning("audit: criteria proposal failed: %s", audit_run.reason(error))
         return {"observations": len(observations), "failed": True}
     kept = [c for n, c in enumerate(candidates) if n not in refuted]
@@ -360,7 +360,7 @@ def second_look(read, run: AuditRun, policy: Policy, rng: random.Random) -> dict
         try:
             output = audit_run.audited(batch, index, work, swapped)
             kept, _, _ = audit_run.verified(batch, output, work, swapped)
-        except (subprocess.TimeoutExpired, OSError, ValueError) as error:
+        except (audit_run.UsageLimit, subprocess.TimeoutExpired, OSError, ValueError) as error:
             logger.warning("audit: second look failed: %s", audit_run.reason(error))
             return {"failed": True}
     counts = audit_run.record(run, kept, authors, dates, origin="second_look")
