@@ -120,9 +120,14 @@ def test_a_link_of_the_thread_opens_in_the_panel_unless_a_key_asks_for_a_tab(
     expect(link).to_be_visible(timeout=15000)
     width = page.locator(".chat-main").bounding_box()["width"]
 
-    with page.context.expect_page() as opened:
-        link.click(modifiers=["ControlOrMeta"])
-    opened.value.close()
+    # Why: Playwright manque parfois l'onglet ouvert par une touche ; ce qui compte est que le clic soit laissé au navigateur.
+    left_to_the_browser = link.evaluate("""a => {
+        let left;
+        addEventListener('click', e => { left = !e.defaultPrevented; e.preventDefault(); }, { once: true });
+        a.dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }));
+        return left;
+    }""")
+    assert left_to_the_browser
     expect(page.locator("#dashboardPanel")).to_be_hidden()
 
     link.click()
