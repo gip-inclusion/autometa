@@ -150,18 +150,21 @@ def test_the_stream_of_a_finished_conversation_brings_what_the_page_lacks_then_d
 
 
 @pytest.mark.parametrize(
-    ("outcome", "reader", "retry"),
+    ("outcome", "reader", "from_slack", "retry"),
     [
-        ("failed", "test@example.com", True),
-        ("failed", "other@example.com", False),
-        ("stopped", "test@example.com", False),
+        ("failed", "test@example.com", False, True),
+        ("failed", "other@example.com", False, False),
+        ("failed", "test@example.com", True, False),
+        ("stopped", "test@example.com", False, False),
     ],
-    ids=["failed", "failed, for someone who only reads", "stopped"],
+    ids=["failed", "failed, for someone who only reads", "failed, from Slack", "stopped"],
 )
-def test_the_end_of_a_failed_turn_offers_to_ask_again_to_who_may_write(app, client, outcome, reader, retry):
+def test_the_end_of_a_failed_turn_offers_to_ask_again_to_who_may_write(app, client, outcome, reader, from_slack, retry):
     from web.database import store
 
-    conv = store.create_conversation(user_id="test@example.com")
+    conv = store.create_conversation(
+        user_id="test@example.com", slack_thread=("C0RETRY", "1.0") if from_slack else None
+    )
     store.start_turn(conv.id, "Hello agent")
     store.close_turn(conv.id, outcome)
 

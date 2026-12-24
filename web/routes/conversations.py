@@ -768,8 +768,11 @@ async def stream_conversation(
                             yield chunk
                     queue_due = False
                     if ended:
-                        # Why: seule la personne qui peut écrire se voit proposer de reposer la question.
-                        retry = writes and await asyncio.to_thread(store.ended_to_retry, conv_id)
+                        # Why: seule la personne qui peut écrire se voit proposer de reposer la question ; pas dans une
+                        # conversation venue de Slack, qui y perdrait le fil et se fermerait à Slack.
+                        retry = (
+                            writes and conv.origin != "slack" and await asyncio.to_thread(store.ended_to_retry, conv_id)
+                        )
                         yield _sse_event(
                             "done", {"conversation_id": conv_id, "question_id": question_id, "retry": retry}
                         )
