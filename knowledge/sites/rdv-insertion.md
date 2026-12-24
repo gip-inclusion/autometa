@@ -8,6 +8,7 @@ verifie_le: 2026-10-16
 - Matomo site ID: 214
 - GitHub: https://github.com/gip-inclusion/rdv-insertion
 - Données métier : [knowledge/rdvi](../rdvi/README.md) — `raw_rdvi` (autometa_tables_db) et Metabase rdvi : invitations, RDV, suivis, indicateurs officiels
+- `raw_rdvi.participations` a une ligne par usager et par RDV : `COUNT(DISTINCT rdv_id)` pour des rendez-vous, `COUNT(DISTINCT user_id)` pour des personnes, `COUNT(*)` pour des « participations », à nommer ainsi
 - Matomo ne suit que les agents connectés ayant accepté le traçage (`raw_rdvi.cookies_consents.tracking_accepted`) : environ deux agents actifs sur trois en octobre 2026. Matomo sous-estime donc l'usage d'environ un tiers ; pour mesurer l'activité, compter dans la base
 - Funnel bizdev : [glossaire AARRI](../bizdev/glossaire.md) — définitions opérationnelles couche 2 pour ce produit (acquisition, activation, rétention, pénétration).
 

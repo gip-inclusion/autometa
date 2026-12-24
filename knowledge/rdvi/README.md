@@ -173,7 +173,9 @@ avant de conclure (voir [Requêtes types](#requêtes-types)).
   - `parcours_enabled` active le module « Parcours » (orientations, diagnostics, contrats).
 - **Organisation** (`organisations`) : la structure qui suit les usagers. `organisation_type` ∈
   `conseil_departemental` (services territoriaux du CD), `delegataire_rsa` (associations,
-  missions locales… mandatées par le CD), `france_travail`, `siae`, `autre`. Active =
+  missions locales… mandatées par le CD), `france_travail`, `siae`, `autre`. C'est une valeur
+  saisie dans RDVI : elle dit comment l'organisation est déclarée, pas qu'une délégation existe.
+  Un autre type ou l'absence d'orientation ne prouve pas non plus l'absence de délégation. Active =
   `archived_at IS NULL`.
 - **Agent** (`agents`) : professionnel, rattaché à une ou plusieurs organisations par
   `agent_roles` (`access_level` `basic` ou `admin`). Les comptes `%beta.gouv.fr` et
