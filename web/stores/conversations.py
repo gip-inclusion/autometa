@@ -33,7 +33,7 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
-from web.stores.turns import CLEAN, LOST, REFUSED, Closed, Turn, open_turn
+from web.stores.turns import CLEAN, EMPTY, LOST, REFUSED, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
@@ -915,7 +915,7 @@ class ConversationsMixin:
                 session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
-            flush = outcome in (CLEAN, REFUSED)
+            flush = outcome in (CLEAN, EMPTY, REFUSED)
             # Why: le message de qui ne peut plus écrire, du site ou de Slack, lui est rendu : resté en attente, il
             # partirait plus tard, après des messages plus récents, si le droit d'écrire lui revenait.
             kept = sendable(c) if flush else []

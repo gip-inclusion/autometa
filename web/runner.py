@@ -26,7 +26,7 @@ from lib.failure_detection import extract_snippet, find_failure_marker, record_f
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
 from web.engine_limits import limit_key
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
 from . import complexity, config, memory_guard, session_sync, uploads
 from .agents import get_agent
@@ -80,12 +80,14 @@ class Running:
 
 @dataclass
 class StreamEnd:
-    """Comment le flux d'un moteur a fini : allé au bout, sans erreur, et la limite qu'il a pu atteindre."""
+    """Comment le flux d'un moteur a fini : allé au bout, sans erreur, avec une réponse, et la limite atteinte."""
 
     completed: bool
     status: str
     limit_reset: str | None = None
     limit_message: str | None = None
+    answered: bool = True
+    note: str | None = None
 
 
 def turn_outcome(end: StreamEnd) -> str:
@@ -95,7 +97,9 @@ def turn_outcome(end: StreamEnd) -> str:
     if end.status != "ok":
         return FAILED
     # Why: le budget d'outils sort du flux avant sa fin — un tour arrêté là n'est pas fini.
-    return CLEAN if end.completed else BUDGET
+    if not end.completed:
+        return BUDGET
+    return CLEAN if end.answered else EMPTY
 
 
 async def woken(event: asyncio.Event, timeout: float) -> bool:
@@ -443,7 +447,9 @@ class TaskRunner:
                 if running.revoked:
                     return
                 end = await self._stream_turn(running, engine, final=True)
-            outcome, note = turn_outcome(end), None
+            outcome, note = turn_outcome(end), end.note
+            if outcome == EMPTY:
+                note = "*L'agent a terminé sans écrire de réponse.*"
         except asyncio.CancelledError:
             outcome, note = SHUTDOWN, "*Interrompu (redémarrage serveur).*"
             raise
@@ -503,7 +509,9 @@ class TaskRunner:
         agent_status = "ok"
         limit_reset: str | None = None
         limit_message: str | None = None
+        note: str | None = None
         completed = False
+        summarised = False
         relaying = False
         run_usage = RunUsage()
 
@@ -617,6 +625,9 @@ class TaskRunner:
                                 conversation_id, "system", json.dumps({"subtype": "status", "status": status})
                             )
                             await self.notify(conversation_id)
+                        # Why: un /compact demandé par la personne ne rend aucun texte ; il a pourtant fait son travail.
+                        if (event.raw.get("compact_metadata") or {}).get("trigger") == "manual":
+                            summarised = True
                         _log_relay(conversation_id, event.raw, turn.backend)
                         if event.raw.get("type") == "result" and event.raw.get("usage"):
                             _record_thinking_tail(conversation_id, event.raw["usage"], run_usage, turn.backend)
@@ -637,12 +648,7 @@ class TaskRunner:
                             await self.notify(conversation_id)
 
                     elif event.type == "error":
-                        store.add_message(
-                            conversation_id,
-                            "assistant",
-                            f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*",
-                        )
-                        await self.notify(conversation_id)
+                        note = f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*"
                         agent_status = "error"
 
                     # Why: raw holds the full CLI JSON event — can be MBs for tool results
@@ -669,7 +675,7 @@ class TaskRunner:
                 logger.exception("Agent error for %s", conversation_id)
                 span.set_status(Status(StatusCode.ERROR))
                 sentry_sdk.capture_exception()
-                agent_status = "error"
+                agent_status, note = "error", "*Une erreur s'est produite, merci de réessayer.*"
             finally:
                 try:
                     _close_tool_log()
@@ -700,7 +706,8 @@ class TaskRunner:
                     # pour que le tour suivant de la conversation ne démarre jamais sous ce rangement.
                     await stream.aclose()
 
-        return StreamEnd(completed, agent_status, limit_reset, limit_message)
+        answered = summarised or bool("".join(all_assistant_texts).strip())
+        return StreamEnd(completed, agent_status, limit_reset, limit_message, answered, note)
 
 
 def _serialize_tool_event(event, conversation_id: str, user_email: str | None) -> str:

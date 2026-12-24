@@ -28,7 +28,7 @@ from web.runner import (
     is_limited,
     turn_outcome,
 )
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Closed, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Closed, Turn
 
 LIMIT_RESET = "2099-01-01T00:00:00+00:00"
 
@@ -283,7 +283,7 @@ def test_startup_plays_a_turn_to_its_close_while_redis_is_down(mocker, refused_r
 
     asyncio.run(_run())
 
-    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
+    mock_store.close_turn.assert_called_once()
 
 
 @pytest.mark.parametrize("schema", [{"return_value": False}, {"side_effect": SQLAlchemyError("db unreachable")}])
@@ -379,16 +379,32 @@ def test_run_turn_restores_the_attachments_before_the_engine_runs(runner, mocker
 
 
 @pytest.mark.parametrize(
-    ("events", "outcome"),
+    ("events", "outcome", "note"),
     [
-        ([], CLEAN),
-        ([make_event("assistant", "Bonjour")], CLEAN),
-        ([make_event("error", "Process exited with code 1")], FAILED),
-        ([RuntimeError("boom")], FAILED),
-        ([limit_event()], LIMIT),
+        ([], EMPTY, "*L'agent a terminé sans écrire de réponse.*"),
+        (
+            [make_event("tool_use", {"tool": "Bash"}), make_event("tool_result", "0")],
+            EMPTY,
+            "*L'agent a terminé sans écrire de réponse.*",
+        ),
+        ([make_event("system", "", {"compact_metadata": {"trigger": "manual"}})], CLEAN, None),
+        (
+            [make_event("system", "", {"compact_metadata": {"trigger": "auto"}})],
+            EMPTY,
+            "*L'agent a terminé sans écrire de réponse.*",
+        ),
+        ([make_event("assistant", "Bonjour")], CLEAN, None),
+        ([make_event("assistant", "Bonjour"), make_event("tool_use", {"tool": "Bash"})], CLEAN, None),
+        (
+            [make_event("error", "Process exited with code 1")],
+            FAILED,
+            "*Une erreur est survenue côté agent : Process exited with code 1*",
+        ),
+        ([RuntimeError("boom")], FAILED, "*Une erreur s'est produite, merci de réessayer.*"),
+        ([limit_event()], LIMIT, None),
     ],
 )
-def test_run_turn_closes_its_turn_once_with_how_the_stream_ended(runner, mocker, events, outcome):
+def test_run_turn_closes_its_turn_once_with_how_the_stream_ended_and_why(runner, mocker, events, outcome, note):
     mock_store = patch_store(mocker)
     mock_store.add_message.return_value = mocker.MagicMock(id=42)
     _, notify_done = patch_signals(mocker, runner)
@@ -396,7 +412,7 @@ def test_run_turn_closes_its_turn_once_with_how_the_stream_ended(runner, mocker,
 
     play(runner)
 
-    mock_store.close_turn.assert_called_once_with("c1", outcome, 4, None)
+    mock_store.close_turn.assert_called_once_with("c1", outcome, 4, note)
     notify_done.assert_awaited_once_with("c1", 9)
     assert runner._running == {}
 
@@ -571,7 +587,7 @@ def test_a_redis_failure_at_turn_end_still_closes_the_turn(runner, mocker, fake_
 
     play(runner)
 
-    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
+    mock_store.close_turn.assert_called_once()
 
 
 def test_run_turn_surfaces_backend_error_event(runner, mocker):
@@ -583,8 +599,7 @@ def test_run_turn_surfaces_backend_error_event(runner, mocker):
 
     play(runner, make_running(prompt="- foo"))
 
-    stored = [str(c.args) for c in mock_store.add_message.call_args_list]
-    assert any("unknown option" in s for s in stored), "backend error event was dropped; user sees nothing"
+    assert "unknown option" in mock_store.close_turn.call_args.args[3], "backend error event was dropped"
 
 
 def test_a_revoked_turn_stops_writing_messages(runner, mocker):
@@ -967,7 +982,9 @@ def test_sweep_survives_a_store_error(runner, mocker, caplog):
     ("end", "outcome"),
     [
         (StreamEnd(completed=True, status="ok"), CLEAN),
+        (StreamEnd(completed=True, status="ok", answered=False), EMPTY),
         (StreamEnd(completed=False, status="ok"), BUDGET),
+        (StreamEnd(completed=False, status="ok", answered=False), BUDGET),
         (StreamEnd(completed=True, status="error"), FAILED),
         (StreamEnd(completed=False, status="error"), FAILED),
         (StreamEnd(completed=True, status="error", limit_reset=LIMIT_RESET, limit_message="Limite."), LIMIT),

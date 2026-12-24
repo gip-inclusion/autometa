@@ -114,9 +114,10 @@ def test_a_verb_slack_rate_limits_tells_how_long_to_stay_quiet(mocker, world):
         [("assistant", "Du texte."), ("assistant", "*Une erreur est survenue côté agent : boom*")],
         [("assistant", "Du texte."), ("assistant", "*Une erreur s'est produite, merci de réessayer.*")],
         [("assistant", "Du texte."), ("assistant", "*Budget de 100 appels d'outils dépassé pour ce tour.*")],
+        [("assistant", "\n\n*L'agent a terminé sans écrire de réponse.*")],
         [("assistant", "Début."), ("limit", "Limite atteinte")],
     ],
-    ids=["no answer", "stopped", "stopped after text", "restart", "agent error", "error", "budget", "limit"],
+    ids=["no answer", "stopped", "stopped after text", "restart", "agent error", "error", "budget", "empty", "limit"],
 )
 def test_a_turn_that_failed_or_was_stopped_says_so_whatever_the_agent_had_written(mocker, world, spoken):
     web, conv_id, question = started(mocker, world)

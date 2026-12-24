@@ -12,8 +12,10 @@ from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
 
-# Comment un tour finit. Seule une fin propre (CLEAN) fait partir les messages en attente.
+# Comment un tour finit. Une fin propre (CLEAN) fait partir les messages en attente.
 CLEAN = "clean"
+# Why: le moteur a fini sans erreur mais n'a rien écrit ; la file continue comme après une fin propre.
+EMPTY = "empty"
 STOPPED = "stopped"
 FAILED = "failed"
 LIMIT = "limit"
