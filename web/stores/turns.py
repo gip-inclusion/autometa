@@ -20,6 +20,8 @@ STOPPED = "stopped"
 FAILED = "failed"
 LIMIT = "limit"
 BUDGET = "budget"
+# Why: le garde-fou mémoire a arrêté le moteur ; reposer la même question le remplirait de nouveau.
+MEMORY = "memory"
 SHUTDOWN = "shutdown"
 LOST = "lost"
 # Why: l'auteur du tour a perdu le droit d'écrire avant qu'il ne se joue ; la file continue comme après une fin propre.

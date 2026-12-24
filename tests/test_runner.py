@@ -28,7 +28,7 @@ from web.runner import (
     is_limited,
     turn_outcome,
 )
-from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Closed, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, MEMORY, SHUTDOWN, STOPPED, Closed, Turn
 
 LIMIT_RESET = "2099-01-01T00:00:00+00:00"
 
@@ -402,6 +402,11 @@ def test_run_turn_restores_the_attachments_before_the_engine_runs(runner, mocker
             "*Une erreur est survenue côté agent : Process exited with code 1*",
         ),
         ([RuntimeError("boom")], FAILED, "*Une erreur s'est produite, merci de réessayer.*"),
+        (
+            [make_event("error", "Trop de mémoire.", {"memory_kill": 0})],
+            MEMORY,
+            "*Une erreur est survenue côté agent : Trop de mémoire.*",
+        ),
         ([limit_event()], LIMIT, None),
     ],
 )
@@ -988,6 +993,7 @@ def test_sweep_survives_a_store_error(runner, mocker, caplog):
         (StreamEnd(completed=False, status="ok"), BUDGET),
         (StreamEnd(completed=False, status="ok", answered=False), BUDGET),
         (StreamEnd(completed=True, status="error"), FAILED),
+        (StreamEnd(completed=True, status="error", memory_killed=True), MEMORY),
         (StreamEnd(completed=False, status="error"), FAILED),
         (StreamEnd(completed=True, status="error", limit_reset=LIMIT_RESET, limit_message="Limite."), LIMIT),
         (StreamEnd(completed=True, status="ok", limit_reset=LIMIT_RESET), LIMIT),

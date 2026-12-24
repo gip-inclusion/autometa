@@ -15,7 +15,7 @@ from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
-from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, MEMORY, REFUSED, SHUTDOWN, STOPPED, Turn
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -281,6 +281,7 @@ def test_the_note_of_a_turn_stands_apart_from_the_code_the_answer_ended_on():
         (STOPPED, False),
         (LIMIT, False),
         (BUDGET, False),
+        (MEMORY, False),
         (REFUSED, False),
         (EMPTY, True),
         (FAILED, True),

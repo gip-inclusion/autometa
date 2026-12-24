@@ -33,6 +33,7 @@ from web.stores.turns import (
     FAILED,
     LIMIT,
     LOST,
+    MEMORY,
     REFUSED,
     SHUTDOWN,
     STOPPED,
@@ -100,12 +101,15 @@ class StreamEnd:
     limit_message: str | None = None
     answered: bool = True
     note: str | None = None
+    memory_killed: bool = False
 
 
 def turn_outcome(end: StreamEnd) -> str:
     """Comment un tour a fini, d'après la fin du flux de son moteur ; seule une fin propre fait partir la file."""
     if end.limit_reset is not None:
         return LIMIT
+    if end.memory_killed:
+        return MEMORY
     if end.status != "ok":
         return FAILED
     # Why: le budget d'outils sort du flux avant sa fin — un tour arrêté là n'est pas fini.
@@ -522,6 +526,7 @@ class TaskRunner:
         limit_reset: str | None = None
         limit_message: str | None = None
         note: str | None = None
+        memory_killed = False
         completed = False
         summarised = False
         relaying = False
@@ -661,6 +666,7 @@ class TaskRunner:
 
                     elif event.type == "error":
                         note = f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*"
+                        memory_killed = memory_killed or event.raw.get("memory_kill") is not None
                         agent_status = "error"
 
                     # Why: raw holds the full CLI JSON event — can be MBs for tool results
@@ -719,7 +725,7 @@ class TaskRunner:
                     await stream.aclose()
 
         answered = summarised or bool("".join(all_assistant_texts).strip())
-        return StreamEnd(completed, agent_status, limit_reset, limit_message, answered, note)
+        return StreamEnd(completed, agent_status, limit_reset, limit_message, answered, note, memory_killed)
 
 
 def _serialize_tool_event(event, conversation_id: str, user_email: str | None) -> str:
