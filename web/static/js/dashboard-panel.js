@@ -49,14 +49,17 @@ function displayedDashboard() {
 
 // Why: many dashboards that save do not say so; one seen saving is taken for one that does.
 function mayPersist(opened) {
-  return opened.persists !== false || dashboardRecords.get(opened.frame).saved.size > 0;
+  return opened.persists !== false || dashboardRecords.get(opened.frame).wrote;
 }
 
 /**
  * Whether taking a page away could lose, or save half of, what its reader is writing in it
  */
 function isHeldByReader(opened) {
-  return mayPersist(opened) && Boolean(fieldBeingUsed(opened.frame) || couldLose(opened.frame));
+  if (!mayPersist(opened)) return false;
+  const { set, pressed, wrote } = changedInDashboard(opened);
+  const { unnamed } = dashboardRecords.get(opened.frame);
+  return Boolean(fieldBeingUsed(opened.frame) || unnamed || (wrote && (set.length || pressed.length)));
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -239,6 +242,7 @@ async function openDashboard(
     frame.inert = false;
     frame.classList.add('is-shown');
     dashboardNote('');
+    followShownPage(frame);
     await still;
   } catch (error) {
     console.warn('Dashboard not opened:', error);
@@ -267,16 +271,6 @@ async function followShownPage(frame) {
   if (!(await openDashboard(slug, { search, hash, view }))) showError('Ce tableau de bord est introuvable.');
 }
 
-/**
- * Whether the page shown is already what an address asks for: the same variant, and the filters or the part it names
- */
-function isShownAt({ search, searchParams, hash }) {
-  const { frame, state, search: asked } = openedDashboard;
-  const now = frame?.contentWindow.location ?? { search: state?.search ?? asked, hash: state?.hash ?? '' };
-  const names = [...searchParams.keys()].some((name) => name !== 'q') || hash;
-  return names ? search === now.search && hash === now.hash : searchParams.get('q') === shownVariant();
-}
-
 function clearDashboardStage() {
   document.getElementById('dashboardStage')?.replaceChildren();
   openedDashboard = null;
@@ -299,7 +293,7 @@ function keepOpenedDashboard() {
   const opened = openedDashboard;
   if (!opened || !currentConversationId) return;
   try {
-    if (opened.frame) opened.state = changedInDashboard(opened);
+    if (opened.frame) opened.state = toPutBack(changedInDashboard(opened));
     const { slug, title, search, state } = opened;
     sessionStorage.setItem(
       dashboardStorageKey(currentConversationId),
@@ -373,7 +367,12 @@ document.addEventListener('click', async (e) => {
   const slug = address.pathname.match(DASHBOARD_PATH)?.[1];
   if (!slug || address.origin !== window.location.origin || !document.getElementById('dashboardPanel')) return;
   e.preventDefault();
-  if (openedDashboard?.slug === slug && isShownAt(address)) return showDashboardView('dashboard');
+  if (openedDashboard?.slug === slug) {
+    const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
+    if (!asks && address.searchParams.get('q') === shownVariant()) return showDashboardView('dashboard');
+    // Why: what they are writing there is not worth less than what the link shows.
+    if (openedDashboard.frame && isHeldByReader(openedDashboard)) return window.open(link.href, '_blank');
+  }
   const known = await servedDashboard(slug);
   if (!link.isConnected) return;
   if (!known?.missing) {
@@ -442,7 +441,7 @@ async function watchDashboard() {
       lookAtDashboard();
     } else if (openedDashboard === opened) {
       opened.offered = isDashboardKnown(opened) && isHeldByReader(opened);
-      opened.warned ||= opened.offered && couldLose(opened.frame);
+      opened.warned ||= opened.offered && !fieldBeingUsed(opened.frame) && wouldLose(opened.frame);
       const said = opened.warned ? 'Vos changements non enregistrés seront perdus' : 'Nouvelle version disponible';
       dashboardNote(opened.offered ? said : '', { offer: opened.offered, anyway: opened.warned });
       if (!opened.offered) lookAtDashboard();
@@ -539,7 +538,7 @@ async function swapFrames(opened) {
   // Why: asking for the new version leaves the field being typed in; the page saves it, then the new one reads it.
   if (opened.asked) await stillDashboard(old, 1000);
   // Why: what they were writing may be refused only now; they are told once, then their second click is their answer.
-  if (openedDashboard === opened && opened.asked && mayPersist(opened) && !opened.warned && couldLose(old)) {
+  if (openedDashboard === opened && opened.asked && mayPersist(opened) && !opened.warned && wouldLose(old)) {
     Object.assign(opened, { asked: false, warned: true });
     return false;
   }
@@ -553,7 +552,7 @@ async function swapFrames(opened) {
     // Why: the reader may go on using the page shown meanwhile; what they set last is what the new one takes.
     let applied = null;
     for (let round = 0; round < 3 && openedDashboard === opened; round++) {
-      const state = changedInDashboard(opened);
+      const state = toPutBack(changedInDashboard(opened));
       const set = JSON.stringify([state.set, state.pressed, state.turned]);
       if (set === applied) break;
       applied = set;

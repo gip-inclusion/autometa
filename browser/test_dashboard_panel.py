@@ -444,6 +444,7 @@ def test_a_field_the_page_saves_itself_is_never_played_again(
     assert len(saved) == 1
 
     change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2") + AUTOSAVED})
+    page.get_by_role("button", name="Afficher la nouvelle version").click(timeout=25000)
 
     expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
     assert panel(page).locator("body").evaluate("() => window.scrollY") == 400
@@ -462,6 +463,117 @@ def test_a_filter_of_a_dashboard_that_saves_other_things_is_put_back(conversatio
     expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
     expect(panel(page).get_by_label("Département")).to_have_value("48")
     expect(page.locator("#dashboardShowNew")).to_be_hidden()
+
+
+# Des tableaux qui enregistrent, chacun à sa façon ; `sent` reçoit ce que la page envoie.
+SAVES = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p><script>
+const save = (key, value) => fetch('/api/query', { method: 'POST', body: JSON.stringify({ sql: 'insert', params: [key, value] }) });
+</script>%s</html>"""
+ROWS = SAVES % "".join(
+    f'<input name="note" value="{value}" onchange="save(\'{value}\', this.value)">'
+    for value in ("Alpha", "Beta", "Gamma")
+)
+WHILE_TYPING = (
+    SAVES
+    % """<input id="a"><button>Rien</button><script>
+let wait;
+a.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(() => save('a', a.value), 300); });
+</script>"""
+)
+TWO_FIELDS = SAVES % "".join(f'<input id="{key}" onchange="save(\'{key}\', this.value)">' for key in "ab")
+
+
+@pytest.fixture
+def sent(page: Page) -> list[list[str]]:
+    """Ce que les pages enregistrent, dans l'ordre ; le serveur refuse ce qui commence par « refusé »."""
+    received = []
+
+    def answer(route: Route) -> None:
+        received.append(route.request.post_data_json["params"])
+        route.fulfill(status=502) if received[-1][1].startswith("refusé") else route.fulfill(json={})
+
+    page.route("**/api/query", answer)
+    return received
+
+
+def saving(page: Page, slug: str, html: str, *, declared: bool = True) -> FrameLocator:
+    serve(slug, {"index.html": html})
+    update_dashboard(slug=slug, updater_email="e2e@inclusion.gouv.fr", has_persistence=declared)
+    return opened(page, slug)
+
+
+def test_rows_of_fields_that_nothing_tells_apart_keep_their_values(
+    conversation: str, page: Page, dashboard: str, sent: list
+):
+    saving(page, dashboard, ROWS)
+    values = "() => [...document.querySelectorAll('input')].map((field) => field.value)"
+
+    change(page, dashboard, {"index.html": ROWS.replace("version 1", "version 2")})
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
+    assert panel(page).locator("body").evaluate(values) == ["Alpha", "Beta", "Gamma"]
+
+    page.reload(wait_until="domcontentloaded")
+    assert settled(page).locator("body").evaluate(values) == ["Alpha", "Beta", "Gamma"]
+    assert sent == []
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["déclaré", "non déclaré"])
+def test_a_field_saved_while_typing_is_not_played_again_once_left(
+    conversation: str, page: Page, dashboard: str, sent: list, declared: bool
+):
+    shown = saving(page, dashboard, WHILE_TYPING, declared=declared)
+    with page.expect_response("**/api/query"):
+        shown.locator("#a").press_sequentially("mien")
+    shown.locator("#version").click()
+
+    change(page, dashboard, {"index.html": WHILE_TYPING.replace("version 1", "version 2")})
+    page.get_by_role("button", name="Afficher la nouvelle version").click(timeout=25000)
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+    page.wait_for_timeout(1000)
+    assert sent == [["a", "mien"]]
+
+
+def test_a_write_accepted_after_another_was_refused_does_not_hide_the_loss(
+    conversation: str, page: Page, dashboard: str, sent: list
+):
+    shown = saving(page, dashboard, TWO_FIELDS)
+    shown.locator("#a").press_sequentially("refusé")
+    shown.locator("#b").press_sequentially("accepté")
+    shown.locator("#version").click()
+
+    change(page, dashboard, {"index.html": TWO_FIELDS.replace("version 1", "version 2")})
+
+    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus", timeout=25000)
+    expect(shown.locator("#a")).to_have_value("refusé")
+    assert sent == [["a", "refusé"], ["b", "accepté"]]
+
+
+def test_a_link_with_filters_leaves_what_is_being_written(conversation: str, ask, page: Page, dashboard: str):
+    ask(f"[la Lozère](/interactive/{dashboard}/?dept=48)")
+    link = page.locator(".event-final-answer").last.get_by_role("link", name="la Lozère")
+    expect(link).to_be_visible(timeout=15000)
+    shown = saving(page, dashboard, TWO_FIELDS)
+    shown.locator("#a").press_sequentially("brouillon")
+    shown.locator("#version").click()
+
+    with page.context.expect_page() as beside:
+        link.click()
+
+    assert beside.value.url.endswith("?dept=48")
+    beside.value.close()
+    expect(shown.locator("#a")).to_have_value("brouillon")
+
+
+def test_a_dashboard_that_only_leads_to_another_opens_that_one(
+    conversation: str, page: Page, dashboard: str, another: str
+):
+    serve(dashboard, {"index.html": f"<!DOCTYPE html><script>location.replace('/interactive/{another}/')</script>"})
+    page.evaluate(f"openDashboard('{dashboard}')")
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Embauches", timeout=15000)
+    settled(page)
+    assert page.evaluate("() => displayedDashboard().slug") == another
 
 
 def test_a_version_that_could_not_be_fetched_is_tried_again(conversation: str, page: Page, dashboard: str):

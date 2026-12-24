@@ -43,9 +43,17 @@ function isDisplayed(element) {
   return element.getClientRects().length > 0;
 }
 
+// Why: of two fields or buttons that nothing tells apart, the wrong one could be changed.
+function dropSharedKeys(found) {
+  const seen = new Set();
+  const twice = new Set(found.map(({ key }) => key).filter((key) => seen.has(key) || !seen.add(key)));
+  for (const item of found) if (twice.has(item.key)) item.key = null;
+  return found;
+}
+
 function dashboardControls(page) {
   const unread = ['hidden', 'password', 'file', 'button', 'submit', 'reset', 'image'];
-  return [...page.querySelectorAll('input, select, textarea')]
+  const controls = [...page.querySelectorAll('input, select, textarea')]
     .filter((control) => !unread.includes(control.type))
     .map((control) => {
       const choice = ['checkbox', 'radio'].includes(control.type) ? `=${control.value}` : '';
@@ -53,6 +61,7 @@ function dashboardControls(page) {
       // Why: a field that nothing names could only be found again by its rank, which a new version may shift.
       return { control, key: control.id || (named ? named + choice : null) };
     });
+  return dropSharedKeys(controls);
 }
 
 const DASHBOARD_TABS = '[role="tab"], .tab, .tab-btn, .nav-link, [data-tab]';
@@ -121,11 +130,7 @@ function dashboardChoices(page) {
         }),
       };
     });
-  const keys = choices.flatMap(({ buttons }) => buttons.map(({ key }) => key));
-  const seen = new Set();
-  const twice = new Set(keys.filter((key) => seen.has(key) || !seen.add(key)));
-  // Why: of two buttons that nothing tells apart, the wrong one could be clicked.
-  for (const { buttons } of choices) for (const found of buttons) if (twice.has(found.key)) found.key = null;
+  dropSharedKeys(choices.flatMap(({ buttons }) => buttons));
   return choices;
 }
 
@@ -247,13 +252,12 @@ function startOfDashboard(frame) {
 
 /**
  * What its reader changed in a page since it was loaded, and only that. Why: a value they never touched belongs to
- * the page, and one the page saved is read back by it; put back, either could write an old value over what someone
- * else saved since.
+ * the page; put back, it would hide a new default, or write an old value over what someone else saved since.
  */
 function changedInDashboard({ frame }) {
   const state = readDashboard(frame);
   const start = startOfDashboard(frame);
-  const { beyond, saved } = dashboardRecords.get(frame);
+  const { beyond, changed: played, wrote } = dashboardRecords.get(frame);
   const chosen = state.choices.filter(({ buttons }) => buttons.some(({ selected }) => selected));
   const changed = state.choices.filter(({ buttons }) =>
     buttons.some(({ key, selected }) => key && start.buttons.has(key) && start.buttons.get(key) !== selected),
@@ -266,11 +270,18 @@ function changedInDashboard({ frame }) {
     choices: chosen,
     set: state.controls.filter(
       ({ key, chosen }) =>
-        key && !saved.has(key) && start.controls.has(key) && start.controls.get(key) !== JSON.stringify(chosen),
+        played.has(key) && start.controls.has(key) && start.controls.get(key) !== JSON.stringify(chosen),
     ),
+    wrote,
     pressed: changed.filter(wholly).map(({ buttons }) => buttons.filter(({ key }) => key)),
     turned: state.tabs.filter((tab) => !start.tabs.includes(tab)),
   };
+}
+
+// Why: a page that saved what is set in it reads it back itself; playing it again could write it over what someone else
+// saved since.
+function toPutBack(state) {
+  return state.wrote ? { ...state, set: [], pressed: [] } : state;
 }
 
 /**
@@ -337,12 +348,11 @@ async function restoreDashboard(frame, state) {
 }
 
 /**
- * Whether taking a page away could lose something its reader set: a field nothing names cannot be found again, and a
- * write that was not accepted may not be saved
+ * Whether taking a page away would lose something its reader set: neither saved, as far as can be told, nor put back
  */
-function couldLose(frame) {
-  const { unnamed, pending } = dashboardRecords.get(frame);
-  return Boolean(unnamed || pending.size);
+function wouldLose(frame) {
+  const { unnamed, wrote } = dashboardRecords.get(frame);
+  return (unnamed || wrote) && hasUnsaved(frame);
 }
 
 function scrollDashboard(frame, [left, top]) {
@@ -387,21 +397,15 @@ function watchPage(frame, record) {
   };
   const pageFetch = view.fetch;
   view.fetch = (...args) => {
+    const writes = mayWrite(...args);
+    if (writes) noteWrite(record);
     const answer = pageFetch.apply(view, args);
-    if (mayWrite(...args)) {
-      noteWrite(
-        record,
-        answer.then(
-          ({ ok }) => ok,
-          () => false,
-        ),
-      );
-    }
     record.waiting++;
     answer.then(
       (response) => {
         record.waiting--;
         if (!response.ok) record.errors.push(`${response.status} ${response.url.split('?')[0]}`);
+        else if (writes) noteSaved(record, args[1]?.body);
       },
       () => {
         record.waiting--;
@@ -418,10 +422,8 @@ function watchPage(frame, record) {
   view.XMLHttpRequest.prototype.send = function (body) {
     const { address, method } = asked.get(this) ?? {};
     if (mayWrite(address, { method, body })) {
-      noteWrite(
-        record,
-        new Promise((resolve) => this.addEventListener('loadend', () => resolve(this.status > 0 && this.status < 400))),
-      );
+      noteWrite(record);
+      this.addEventListener('load', () => this.status < 400 && noteSaved(record, body));
     }
     return pageSend.call(this, body);
   };
@@ -445,7 +447,6 @@ function watchPage(frame, record) {
         // calendar or a searchable list fills its field by a script, right after its reader's click.
         if (record.left) e.stopImmediatePropagation();
         else if (['input', 'change'].includes(name)) {
-          if (e.isTrusted) Object.assign(record, { clicked: null, saves: false });
           noteTyping(frame, record, e.target, e.isTrusted || Date.now() - record.acted < 1000);
         }
       },
@@ -465,32 +466,50 @@ function watchPage(frame, record) {
 }
 
 /**
- * Take what its reader just set as saved by the page: playing it again would write it again, maybe over what someone
- * else saved since. Until the write is accepted, it could be lost.
+ * The words typed in a field; null for one that only offers choices
  */
-async function noteWrite(record, accepted) {
-  if (record.clicked) record.beyond.add(record.clicked);
-  // Why: a button that saves sends every field; a field that saves itself does it at once or after a short wait.
-  const since = record.saves ? 0 : Date.now() - 10000;
-  const sent = [...record.changed.keys()].filter((key) => record.changed.get(key) >= since);
-  for (const key of sent) {
-    record.saved.add(key);
-    record.pending.add(key);
+function typedText(field) {
+  if (field.matches('select, [type="checkbox"], [type="radio"]')) return null;
+  return (field.value ?? field.textContent).trim();
+}
+
+/**
+ * Take as saved what a page sent once it was accepted: the words it holds, and every choice, whose value may be sent
+ * under another form
+ */
+function noteSaved(record, body) {
+  for (const field of record.unsaved) {
+    const text = typedText(field);
+    const unread = text === null || typeof body !== 'string';
+    if (unread || body.includes(JSON.stringify(text).slice(1, -1))) record.unsaved.delete(field);
   }
-  const { unnamed } = record;
-  if (!(await accepted)) return;
-  for (const key of sent) record.pending.delete(key);
-  if (unnamed >= since && record.unnamed === unnamed) record.unnamed = 0;
+}
+
+/**
+ * Whether a page holds something its reader set that it has not saved. Why: a field emptied or taken away by its page
+ * once saved holds nothing any more.
+ */
+function hasUnsaved(frame) {
+  return [...dashboardRecords.get(frame).unsaved].some((field) => field.isConnected && typedText(field) !== '');
+}
+
+/**
+ * Note that a page writes. Why: which of its fields it saved cannot be told for sure, so none is played again after.
+ */
+function noteWrite(record) {
+  if (record.clicked) record.beyond.add(record.clicked);
+  if (record.acted || record.changed.size) record.wrote = true;
 }
 
 function noteTyping(frame, record, field, byReader) {
   const key = dashboardControls(frame.contentDocument).find(({ control }) => control === field)?.key;
-  if (key) {
-    record.changed.set(key, Date.now());
-    record.saved.delete(key);
-  }
+  if (key) record.changed.add(key);
   if (!byReader) return;
-  if (!key) record.unnamed = Date.now();
+  // Why: leaving a field says once more that it changed, after the page may have saved it.
+  const value = `${field.checked}${field.value ?? field.textContent}`;
+  if (record.values.get(field) !== value) record.unsaved.add(field);
+  record.values.set(field, value);
+  if (!key) record.unnamed = true;
   else if (!record.start) record.touched.add(key);
 }
 
@@ -500,10 +519,7 @@ function noteClick(frame, record, target) {
   const choice = dashboardChoices(frame.contentDocument).find(({ buttons }) =>
     buttons.some(({ button }) => button.contains(target)),
   );
-  const chosen = choice?.buttons.find(({ button }) => button.contains(target));
-  record.clicked = chosen?.key;
-  const button = target.closest('button, [role="button"], input[type="button"], input[type="submit"]');
-  record.saves = Boolean(button) && (!chosen || doesMore(button));
+  record.clicked = choice?.buttons.find(({ button }) => button.contains(target)).key;
   if (!record.start) for (const { key } of choice?.buttons ?? []) record.touched.add(key);
 }
 
@@ -533,10 +549,11 @@ function recordPage(frame, { late = false } = {}) {
     waiting: 0,
     touched: new Set(), // the keys its reader changed before its start was known
     beyond: new Set(), // the keys of the buttons seen doing more than choosing
-    changed: new Map(), // when each field was last changed
-    saved: new Set(), // the keys of the fields it saves itself
-    pending: new Set(), // among them, those whose write is not accepted yet, or was refused
-    unnamed: 0, // when a field that nothing names was last changed
+    changed: new Set(), // the keys of the fields changed since it was loaded
+    unsaved: new Set(), // the fields its reader changed and that it has not saved, as far as can be told
+    values: new WeakMap(), // what its reader last put in each field
+    unnamed: false, // whether its reader changed a field that nothing tells from the others
+    wrote: false, // whether it wrote something after a change or a click
   };
   dashboardRecords.set(frame, record);
   if (!page) return;
