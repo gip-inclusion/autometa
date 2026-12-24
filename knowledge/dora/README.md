@@ -12,7 +12,29 @@ verifie_le: 2026-10-12
 
 Une question Dora se traite d'abord dans `autometa_tables_db`, selon le skill `autometa_tables_db`, qui en désigne les tables de référence Dora (`fct_dora__imer`, `fct_dora__orientations`) et, pour le détail, les tables brutes du schéma `raw_dora`. Cette fiche documente le **Metabase Dora** (instance `dora`, base 2) : c'est le dernier repli, quand `autometa_tables_db` ne couvre pas le besoin, et il s'annonce à l'utilisateur. Le calcul de l'iMER à la main décrit plus bas vise les tables du Metabase Dora ; si `raw_dora` en porte des copies (noms de tables à confirmer dans le catalogue), les y interroger évite de quitter `autometa_tables_db`.
 
-Le périmètre de `fct_dora__imer` n'est documenté nulle part dans le dépôt (composantes de l'iMER retenues, connectés et anonymes) : à confirmer dans `documentation.doc_autometa_tables` avant de comparer ses chiffres à ceux de cette fiche.
+`fct_dora__imer` n'a pas le même périmètre que l'iMER en cinq composantes de cette fiche : ne pas comparer leurs totaux sans le dire. Elle contient les mobilisations et consultations de structures Dora, connectés et anonymes, tous `user_kind` compris (`autre` aussi), les mobilisations de services data·inclusion (`origin_source = 'dora-data-inclusion'`) et les iMER de La plateforme (`emplois`, depuis juillet 2026). Les orientations Dora n'y sont pas des lignes : `orientation_id` y rattache celles qui suivent une mobilisation.
+
+### Clés de jointure (`autometa_tables_db`)
+
+`origin_source` dit d'où vient la ligne, et change le sens des identifiants :
+
+| Colonne | `dora` et `dora-data-inclusion` | `emplois` (La plateforme) |
+|---|---|---|
+| `fct_dora__imer.user_id` | `dim_dora__users.id` | `utilisateurs.id` (une ligne par rattachement : dédupliquer) |
+| `fct_dora__orientations.prescriber_structure_id_dora` | `dim_dora__structures.id` | NULL |
+| `fct_dora__orientations.prescriber_organization_id_emplois` | NULL | `organisations.uid`, pas `id` |
+| `fct_dora__orientations.prescriber_structure_id_emplois` | NULL | `structures.uid`, pas `id` ; rempli si l'orientation vient d'un employeur |
+| `fct_dora__orientations.oriented_service_id_dora` | `dim_dora__services.id` ; NULL pour un service data·inclusion | toujours NULL |
+| `fct_dora__orientations.oriented_service_id_di` | `dim_data_inclusion__services.service_id`, préfixé par la source (`dora--<uuid>`) ; parfois NULL pour un service Dora | idem, toujours rempli |
+
+`dim_data_inclusion__services` ne contient que les services actuels : une orientation sans correspondance peut viser un service retiré depuis.
+
+### Pièges de `raw_dora`
+
+- `services_servicecategory` : filtrer `is_obsolete = FALSE`, comme le fait Dora à la saisie. Les sous-catégories ne sont pas copiées dans `autometa_tables_db`.
+- `services_service.short_desc` : obsolète, vide pour les services créés depuis la mi-octobre 2026. Lire `dim_dora__services.description`.
+- `structures_structureputativemember` : demandes et invitations de rattachement **en attente**. La ligne est supprimée à l'acceptation comme au refus : cette table ne donne ni flux ni délai de traitement.
+- `stats_deploymentstate.state` (par département) : 0 aucun contact, 1 en cours d'échanges, 2 premières saisies de services, 3 déploiement en cours, 4 finalisation du déploiement.
 
 ## Qu'est-ce que Dora ?
 Dora is a directory of social services for support professionals — it covers social barriers in general (housing, mobility, health, etc.), for any public in difficulty, not specifically the IAE public.
@@ -86,13 +108,13 @@ User (50,947)
 **Service:** A specific offering from a structure. Has categories/themes, location, criteria, and can accept orientations. Services are searchable by location + theme + subtheme.
 
 **Orientation:** A formal request from a prescriber to orient a beneficiary towards a service. Statuses, as defined by Dora (`OrientationStatus`, `back/dora/orientations/models.py`):
-- `VALIDÉE` (5,020) - Accepted
-- `EXPIRÉE` (4,907) - Expired without response
-- `REFUSÉE` (709) - Rejected
-- `OUVERTE` (367) - Open/pending
+- `VALIDÉE` - Accepted
+- `EXPIRÉE` - Expired without response
+- `REFUSÉE` - Rejected
+- `OUVERTE` - Open/pending
 - `MODÉRATION_EN_COURS`, `MODÉRATION_REJETÉE` - In moderation
 
-Counts from January 2026. An earlier version of this file wrote the statuses without accents; the Dora model uses accents. À confirmer dans la base analytique (`SELECT DISTINCT status FROM orientations_orientation`) avant de filtrer sur un statut.
+**Orientations are no longer created in Dora.** « Orienter » now sends the user to La plateforme: the last orientation created in Dora dates from 2026-11-16. From then on, orientations are only in `fct_dora__orientations` with `origin_source = 'emplois'` (`autometa_tables_db`); component 2 of the iMER below stays at zero.
 
 > **IMPORTANT:** Orientations are only ONE component of the broader **iMER** indicator.
 > When a user asks about Dora's impact or activity, always present iMER (not just
@@ -361,22 +383,26 @@ Pre-computed tables for dashboards:
 
 ## Service Categories
 
-| ID | Slug | Label |
-|----|------|-------|
-| 15 | acces-aux-droits-et-citoyennete | Acces aux droits & citoyennete |
-| 7 | accompagnement-social-et-professionnel-personnalise | Accompagnement social et professionnel personnalise |
-| 5 | apprendre-francais | Apprendre le Francais |
-| 34 | choisir-un-metier | Choisir un metier |
-| 1 | creation-activite | Creation d'activite |
-| 6 | gestion-financiere | Gestion financiere |
-| 8 | handicap | Handicap |
-| 11 | illettrisme | Illettrisme |
-| 10 | logement-hebergement | Logement et hebergement |
-| 13 | mobilite | Mobilite |
-| 2 | numerique | Numerique |
-| 35 | preparer-sa-candidature | Preparer sa candidature |
-| 14 | remobilisation | Remobilisation |
-| 9 | sante | Sante |
+| Slug | Label |
+|------|-------|
+| choisir-un-metier | Choisir un métier |
+| creer-une-entreprise | Créer une entreprise |
+| difficultes-administratives-ou-juridiques | Difficultés administratives ou juridiques |
+| difficultes-financieres | Difficultés financières |
+| equipement-et-alimentation | Équipement et alimentation |
+| famille | Famille |
+| lecture-ecriture-calcul | Lecture, écriture et calcul |
+| logement-hebergement | Logement et hébergement |
+| mobilite | Mobilité |
+| numerique | Numérique |
+| preparer-sa-candidature | Préparer sa candidature |
+| remobilisation | Remobilisation |
+| sante | Santé |
+| se-former | Se former |
+| souvrir-a-linternational | S’ouvrir à l’international |
+| trouver-un-emploi | Trouver un emploi |
+
+Obsolete (`is_obsolete`, attached to no service): `acces-aux-droits-et-citoyennete`, `accompagnement-social-et-professionnel-personnalise`, `apprendre-francais`, `creation-activite`, `gestion-financiere`, `handicap`, `illettrisme`.
 
 ## Structure Typologies
 
