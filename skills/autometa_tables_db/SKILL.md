@@ -66,14 +66,7 @@ result = execute_autometa_tables_query(
 
 Lire cette table en début de session pour comprendre quelles données sont disponibles et ce que chaque colonne signifie. Elle fait office de dictionnaire de données — s'y référer avant d'écrire des requêtes SQL sur les autres tables.
 
-Le catalogue décrit le sens des colonnes ; il annonce aussi des colonnes qui n'existent plus et mélange les schémas. Avant la première requête sur une table, lister ses colonnes réelles — seule cette liste fait foi sur ce qui existe :
-
-```sql
-SELECT column_name, data_type
-FROM information_schema.columns
-WHERE table_schema = '<schema>' AND table_name = '<table>'
-ORDER BY ordinal_position
-```
+Avant la première requête sur une table, lancer `python -m skills.autometa_tables_db.scripts.describe <table>` (ou `<schéma>.<table>`, plusieurs tables possibles) : schémas où elle existe, colonnes réelles et types, volume, part de NULL, unicité des identifiants. N'écrire que des colonnes de cette liste. Un nom seul décrit les tables des schémas lisibles sans demander et cite les autres ; pour un autre schéma `raw*`, lancer `<schéma>.<table>` une fois l'accord obtenu. Ce qui est noté `≈` ou « probablement » vient des statistiques de la dernière analyse : le vérifier par un `COUNT` avant de l'affirmer.
 
 ## Requêter les données
 
@@ -129,8 +122,8 @@ GROUP BY GROUPING SETS ((s.région), ())
 
 ## Schémas disponibles
 
-Cette liste est indicative — la source de vérité est la base elle-même (`information_schema`
-pour les colonnes, `documentation.doc_autometa_tables` pour leur sens), à interroger à l'exécution.
+Cette liste est indicative — la source de vérité est la base elle-même (la commande `describe`
+ci-dessus pour les colonnes, `documentation.doc_autometa_tables` pour leur sens), à interroger à l'exécution.
 
 | Schéma | Contenu |
 |---|---|
