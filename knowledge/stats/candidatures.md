@@ -1,19 +1,18 @@
 ---
-source: metabase:stats
-verifie_le: 2026-04-07
+source: autometa_tables_db
+verifie_le: 2026-12-24
 ---
 # Candidatures — La plateforme de l'inclusion (ex-Emplois)
 
 Table de référence pour toutes les analyses sur les candidatures de La plateforme.
 
-**Base Metabase :** Stats · `database_id = 2`
-**Table :** `public.candidatures_echelle_locale`
-**Volumétrie :** ~2,6 millions de lignes
+**Table :** `public.candidatures_echelle_locale` (`autometa_tables_db`)
+**Volumétrie :** ~2,9 millions de lignes, une par candidature
 **Mise à jour :** quotidienne
 
 ## Champ clé : `état`
 
-Le champ `état` indique l'avancement du traitement par l'employeur.
+Le champ `état` indique l'avancement du traitement par l'employeur destinataire, au jour de l'export : une candidature peut encore changer d'état.
 
 ⚠️ **Seuls certains états envoient un retour au candidat :**
 
@@ -27,7 +26,14 @@ Le champ `état` indique l'avancement du traitement par l'employeur.
 | `Embauché ailleurs` | ✅ Oui |
 | `Embauche annulée` | ✅ Oui |
 | `Vivier de candidatures` | ✅ Oui |
-| `Action préalable à l'embauche` | ✅ Oui |
+| `Action préalable à l’embauche` | ✅ Oui |
+
+L'apostrophe de `Action préalable à l’embauche` est typographique, celle de `Candidature à l'étude` est droite.
+
+- **Acceptée** : `état = 'Candidature acceptée'`. Une embauche annulée ensuite passe à `Embauche annulée` et n'y est plus.
+- **Refus automatique** : `candidature_refusée_automatiquement = 1` (motif `Refus automatique`), posé par La plateforme après 60 jours sans mise à jour d'une candidature nouvelle ou à l'étude. Le motif reste si l'état change ensuite : au 24/12/2026, 10 448 de ces candidatures sont `Candidature acceptée`. Pour compter des refus, ajouter `état = 'Candidature refusée'`.
+- Un refus automatique n'est pas une réponse de l'employeur : dire s'il est compté dans un taux de réponse.
+- Garder les mêmes listes d'états dans toute une analyse, et les écrire dans la réponse.
 
 Pour les taux de réponse, voir [knowledge/README.md](../README.md) : utiliser une fenêtre
 fixe (ex : réponse dans les 30 jours) et exclure les candidatures trop récentes.
@@ -60,7 +66,7 @@ fixe (ex : réponse dans les 30 jours) et exclure les candidatures trop récente
 
 | Colonne | Description |
 |---------|-------------|
-| `id_structure` | FK vers `public.structures_v0` |
+| `id_structure` | FK vers `public.structures` |
 | `nom_structure` | Nom de la structure |
 | `type_structure` | Type de SIAE (ACI, EI, AI, ETTI, GEIQ...) |
 | `département_structure` | Département de la structure |
@@ -72,7 +78,7 @@ fixe (ex : réponse dans les 30 jours) et exclure les candidatures trop récente
 
 | Colonne | Description |
 |---------|-------------|
-| `id_org_prescripteur` | FK vers `public.organisations_v0` |
+| `id_org_prescripteur` | FK vers `public.organisations` |
 | `nom_org_prescripteur` | Nom de l'organisation prescriptrice |
 | `type_org_prescripteur` | Type d'organisation prescriptrice |
 
@@ -92,7 +98,7 @@ fixe (ex : réponse dans les 30 jours) et exclure les candidatures trop récente
 |---------|-------------|
 | `origine` | Origine de la candidature |
 | `origine_détaillée` | Origine détaillée |
-| `motif_de_refus` | Motif si refus |
+| `motif_de_refus` | Motif de refus ; peut rester rempli après un changement d'état |
 | `mode_attribution_pass_iae` | Mode d'attribution du PASS IAE |
 
 ## Jointures
