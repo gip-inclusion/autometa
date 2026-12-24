@@ -66,14 +66,7 @@ result = execute_autometa_tables_query(
 
 Lire cette table en début de session pour comprendre quelles données sont disponibles et ce que chaque colonne signifie. Elle fait office de dictionnaire de données — s'y référer avant d'écrire des requêtes SQL sur les autres tables.
 
-Le catalogue décrit le sens des colonnes ; il annonce aussi des colonnes qui n'existent plus et mélange les schémas. Avant la première requête sur une table, lister ses colonnes réelles — seule cette liste fait foi sur ce qui existe :
-
-```sql
-SELECT column_name, data_type
-FROM information_schema.columns
-WHERE table_schema = '<schema>' AND table_name = '<table>'
-ORDER BY ordinal_position
-```
+Avant la première requête sur une table, lancer `python -m skills.autometa_tables_db.scripts.describe <table>` (ou `<schéma>.<table>`, plusieurs tables possibles) : schémas où elle existe, colonnes réelles et types, volume, part de NULL, ce qu'une ligne représente. N'écrire que des colonnes de cette liste.
 
 ## Requêter les données
 
