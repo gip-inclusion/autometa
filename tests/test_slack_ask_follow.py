@@ -10,7 +10,7 @@ from sqlalchemy.exc import ProgrammingError
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, Signals, instance, refused, reply, slack
 from tests.test_slack_ask_mention import EVENT, THREAD
 from web import complexity, slack_ask, slack_excerpts
-from web.stores.turns import CLEAN, FAILED
+from web.stores.turns import CLEAN, EMPTY, FAILED, LIMIT, MEMORY, STOPPED
 
 LIVE = "1700000901.0"
 
@@ -27,11 +27,11 @@ def started(mocker, world, event=EVENT, replies=()):
     return web, conv_id, world.store.last_user_message_id(conv_id)
 
 
-def answered(world, conv_id, *messages, flush=False):
+def answered(world, conv_id, *messages, outcome=CLEAN):
     """L'agent écrit ces messages, puis le tour se clôt ; rend le tour que sa fin a ouvert, s'il y en a un."""
     for kind, content in messages:
         world.store.add_message(conv_id, kind, content)
-    closed = world.store.close_turn(conv_id, CLEAN if flush else FAILED)
+    closed = world.store.close_turn(conv_id, outcome)
     return closed and closed.next
 
 
@@ -105,23 +105,20 @@ def test_a_verb_slack_rate_limits_tells_how_long_to_stay_quiet(mocker, world):
 
 
 @pytest.mark.parametrize(
-    "spoken",
+    ("outcome", "spoken"),
     [
-        [],
-        [("assistant", "*Interrompu.*")],
-        [("assistant", "Du texte déjà écrit."), ("assistant", "*Interrompu.*")],
-        [("assistant", "Du texte."), ("assistant", "*Interrompu (redémarrage serveur).*")],
-        [("assistant", "Du texte."), ("assistant", "*Une erreur est survenue côté agent : boom*")],
-        [("assistant", "Du texte."), ("assistant", "*Une erreur s'est produite, merci de réessayer.*")],
-        [("assistant", "Du texte."), ("assistant", "*Budget de 100 appels d'outils dépassé pour ce tour.*")],
-        [("assistant", "\n\n*L'agent a terminé sans écrire de réponse.*")],
-        [("assistant", "Début."), ("limit", "Limite atteinte")],
+        (CLEAN, []),
+        (EMPTY, [("assistant", "\n\n*Rien n'a été écrit.*")]),
+        (STOPPED, [("assistant", "Du texte déjà écrit."), ("assistant", "\n\n*Interrompu.*")]),
+        (FAILED, [("assistant", "Du texte."), ("assistant", "\n\n*Une erreur : 2 * 3\n*")]),
+        (FAILED, [("assistant", "Du texte sans aucune note.")]),
+        (MEMORY, [("assistant", "Du texte."), ("assistant", "\n\n*Trop de mémoire.*")]),
+        (LIMIT, [("assistant", "Début."), ("limit", "Limite atteinte")]),
     ],
-    ids=["no answer", "stopped", "stopped after text", "restart", "agent error", "error", "budget", "empty", "limit"],
 )
-def test_a_turn_that_failed_or_was_stopped_says_so_whatever_the_agent_had_written(mocker, world, spoken):
+def test_a_turn_that_did_not_end_well_says_so_whatever_the_agent_had_written(mocker, world, outcome, spoken):
     web, conv_id, question = started(mocker, world)
-    answered(world, conv_id, *spoken)
+    answered(world, conv_id, *spoken, outcome=outcome)
 
     asyncio.run(slack_ask.finish(web, conv_id, question, LIVE))
 
@@ -148,9 +145,9 @@ def test_the_line_of_someone_who_joins_as_the_answer_is_written_does_not_part_it
     assert written(web.chat_update.call_args.kwargs["blocks"][0]) == "Début, et fin."
 
 
-def test_an_answer_that_merely_starts_with_italics_is_an_answer(mocker, world):
+def test_an_answer_worded_like_a_note_of_the_server_is_an_answer(mocker, world):
     web, conv_id, question = started(mocker, world)
-    answered(world, conv_id, ("assistant", "*Interrompu* n'est pas le mot : voici la réponse."))
+    answered(world, conv_id, ("assistant", "*Interrompu n'est pas le mot : voici la réponse.*"))
 
     asyncio.run(slack_ask.finish(web, conv_id, question, LIVE))
 
@@ -233,7 +230,7 @@ def test_slack_unreachable_at_the_end_is_tried_again_then_given_up_with_a_log_li
 def test_a_message_typed_on_the_page_during_a_slack_turn_is_answered_on_the_page_only(mocker, world):
     web, conv_id, _ = started(mocker, world)
     world.store.queue_message(conv_id, "écrit sur la page")
-    left = lambda: answered(world, conv_id, ("assistant", "Réponse à Slack."), flush=True) and "queue"  # noqa: E731
+    left = lambda: answered(world, conv_id, ("assistant", "Réponse à Slack.")) and "queue"  # noqa: E731
     end = lambda: answered(world, conv_id, ("assistant", "Réponse à la page.")) or "done:9"  # noqa: E731
 
     followed(world, web, conv_id, left, end)
@@ -246,7 +243,7 @@ def test_a_message_typed_on_the_page_during_a_slack_turn_is_answered_on_the_page
 def test_when_queued_mentions_leave_the_finished_turn_gets_its_answer_and_the_next_its_own_message(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?", "channel_type": "im"})
-    left = lambda: answered(world, conv_id, ("assistant", "Première réponse."), flush=True) and "queue"  # noqa: E731
+    left = lambda: answered(world, conv_id, ("assistant", "Première réponse.")) and "queue"  # noqa: E731
     end = lambda: answered(world, conv_id, ("assistant", "Seconde réponse.")) or "done:9"  # noqa: E731
 
     followed(world, web, conv_id, left, end)
@@ -262,7 +259,7 @@ def test_when_queued_mentions_leave_the_finished_turn_gets_its_answer_and_the_ne
 def test_a_missed_signal_changes_nothing_the_state_of_the_conversation_decides(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"ts": "1700000401.000100", "text": f"<@{BOT}> suite"})
-    silent = lambda: answered(world, conv_id, ("assistant", "Première."), flush=True) and None  # noqa: E731
+    silent = lambda: answered(world, conv_id, ("assistant", "Première.")) and None  # noqa: E731
     end = lambda: answered(world, conv_id, ("assistant", "Seconde.")) and None  # noqa: E731
 
     followed(world, web, conv_id, silent, end)
@@ -279,7 +276,7 @@ def test_a_mention_arriving_while_the_answer_leaves_keeps_its_own_living_message
         if given["text"] == "Première réponse.":
             slack_ask.begin(web, late)
             world.store.add_message(conv_id, "assistant", "Seconde réponse.")
-            world.store.close_turn(conv_id, FAILED)
+            world.store.close_turn(conv_id, CLEAN)
 
     web.chat_update.side_effect = update
 
@@ -379,7 +376,7 @@ def test_mentions_left_waiting_by_a_turn_that_failed_are_said_not_to_have_left_a
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"ts": "1700000401.000100"})
     world.store.queue_message(conv_id, "depuis la page")
-    answered(world, conv_id, ("assistant", "*Interrompu.*"))
+    answered(world, conv_id, ("assistant", "*Interrompu.*"), outcome=STOPPED)
 
     slack_ask.give_back(web, conv_id)
 
@@ -423,7 +420,7 @@ def test_a_follower_started_after_the_queue_opened_someone_else_s_turn_answers_e
 ):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
-    answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True)
+    answered(world, conv_id, ("assistant", "Réponse à Camille."))
     end = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
 
     followed(world, web, conv_id, end)
@@ -437,7 +434,7 @@ def test_a_follower_started_after_the_queue_opened_someone_else_s_turn_answers_e
 def test_a_follower_started_after_a_page_message_left_the_queue_keeps_its_answer_out_of_the_thread(mocker, world):
     web, conv_id, _ = started(mocker, world)
     world.store.queue_message(conv_id, "de la page")
-    answered(world, conv_id, ("assistant", "Réponse à Slack."), flush=True)
+    answered(world, conv_id, ("assistant", "Réponse à Slack."))
     end = lambda: answered(world, conv_id, ("assistant", "Réponse à la page.")) or "done:9"  # noqa: E731
 
     followed(world, web, conv_id, end)
@@ -448,7 +445,7 @@ def test_a_follower_started_after_a_page_message_left_the_queue_keeps_its_answer
 def test_a_mention_queued_by_someone_else_gets_its_own_turn_under_their_identity_and_its_own_message(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
-    first = lambda: answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True) or "done:1"  # noqa: E731
+    first = lambda: answered(world, conv_id, ("assistant", "Réponse à Camille.")) or "done:1"  # noqa: E731
     second = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
 
     followed(world, web, conv_id, first, second)
@@ -471,6 +468,7 @@ def test_a_mention_left_waiting_while_nothing_runs_gets_its_turn_and_its_own_mes
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": f"<@{BOT}> et par région ?"})
     world.store.add_message(conv_id, "assistant", "Réponse à Camille.")
     world.store.update_conversation(conv_id, needs_response=False)
+    world.store.outcomes[conv_id, world.store.last_user_message_id(conv_id)] = CLEAN
     end = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) or "done:9"  # noqa: E731
 
     followed(world, web, conv_id, end)
@@ -493,7 +491,7 @@ def test_queued_requests_leave_in_the_order_they_came_one_turn_per_person(mocker
         ("U2", "404", "Louis 3"),
     ):
         slack_ask.begin(web, EVENT | {"user": user, "ts": f"1700000{ts}.000100", "text": text})
-    ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(4)]  # noqa: E731
+    ends = [lambda: answered(world, conv_id, ("assistant", "ok")) and None for _ in range(4)]  # noqa: E731
 
     followed(world, web, conv_id, *ends)
 
@@ -513,7 +511,7 @@ def test_once_the_owner_writes_from_the_site_the_mentions_others_had_waiting_are
     world.store.update_conversation(conv_id, slack_locked=True, access="shared")
     world.store.queue_message(conv_id, "de Camille, sur le site")
     web.chat_postEphemeral.reset_mock()
-    ends = [lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None for _ in range(2)]  # noqa: E731
+    ends = [lambda: answered(world, conv_id, ("assistant", "ok")) and None for _ in range(2)]  # noqa: E731
 
     followed(world, web, conv_id, *ends)
 
@@ -539,7 +537,7 @@ def test_a_failure_while_taking_up_the_next_turn_does_not_stop_the_follower(mock
         return real(conv)
 
     mocker.patch.object(world.store, "last_user_message_id", side_effect=flaky)
-    first = lambda: answered(world, conv_id, ("assistant", "ok"), flush=True) and None  # noqa: E731
+    first = lambda: answered(world, conv_id, ("assistant", "ok")) and None  # noqa: E731
     second = lambda: answered(world, conv_id, ("assistant", "Réponse à Louis.")) and None  # noqa: E731
 
     followed(world, web, conv_id, first, second)
@@ -586,7 +584,7 @@ def swept(web, rounds: int) -> list[str]:
 def test_conversations_waiting_without_a_follower_get_one_from_the_first_round(mocker, world):
     web, conv_id, _ = started(mocker, world)
     slack_ask.begin(web, EVENT | {"user": "U2", "ts": "1700000401.000100", "text": "de Louis"})
-    answered(world, conv_id, ("assistant", "Réponse à Camille."), flush=True)
+    answered(world, conv_id, ("assistant", "Réponse à Camille."))
 
     assert swept(web, 1) == [conv_id]
 

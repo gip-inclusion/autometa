@@ -298,6 +298,18 @@ def test_a_question_is_offered_again_only_when_its_turn_failed_without_being_sto
     assert store.ended_to_retry(conv_id) is to_retry
 
 
+def test_the_outcome_of_a_question_is_that_of_the_last_turn_played_for_it():
+    conv_id, question_id = ready()
+    assert store.outcome_of(conv_id, question_id) is None
+    store.close_turn(conv_id, FAILED, store.take_turn("w").id)
+    store.restart_turn(conv_id, question_id, store.get_conversation(conv_id).user_id)
+    store.close_turn(conv_id, CLEAN)
+    store.start_turn(conv_id, "q1")
+    store.close_turn(conv_id, STOPPED)
+
+    assert store.outcome_of(conv_id, question_id) == CLEAN
+
+
 def test_a_question_asked_after_a_failed_turn_withdraws_the_offer():
     conv_id, _ = ready()
     store.close_turn(conv_id, FAILED, store.take_turn("w").id)

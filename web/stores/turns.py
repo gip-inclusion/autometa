@@ -157,6 +157,14 @@ class TurnsMixin:
             )
             return {turn_id for turn_id, status in beaten if status == "running"}
 
+    def outcome_of(self, conv_id: str, question_id: int) -> str | None:
+        """Comment a fini le dernier tour joué pour cette question ; None s'il n'est pas clos."""
+        with get_db() as session:
+            played = select(TurnModel.outcome).where(
+                TurnModel.conversation_id == conv_id, TurnModel.question_id == question_id
+            )
+            return session.scalar(played.order_by(TurnModel.id.desc()).limit(1))
+
     def ended_to_retry(self, conv_id: str) -> bool:
         """Vrai si le dernier tour de la conversation a fini sans réponse, sans qu'on l'ait arrêté : à redemander."""
         with get_db() as session:

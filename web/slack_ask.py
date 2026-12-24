@@ -36,7 +36,7 @@ from web.redis_conn import get_redis
 from web.routes.conversations import generate_conversation_tags, generate_conversation_title
 from web.runner import runner
 from web.stores.records import Conversation
-from web.stores.turns import FAILED
+from web.stores.turns import CLEAN, FAILED
 
 logger = logging.getLogger(__name__)
 
@@ -271,10 +271,6 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     later = [message_id for message_id, kind, _ in turn if kind == "user" and message_id > question_id]
     # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent.
     said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2].strip() != complexity.ALERT_MESSAGE]
-    last = next((m for m in reversed(said) if m[1] in ("assistant", "limit") and m[2].strip()), None)
-    # Why: le serveur clôt un tour arrêté, en erreur, sans réponse ou hors budget par une note en italique, message à part ; une
-    # limite d'usage par un avis. Le dernier message du tour dit donc s'il a abouti, quoi que l'agent ait écrit avant.
-    note = last and re.fullmatch(r"\*(Interrompu|Une erreur|Budget de|L'agent a terminé sans)[^*]*\*", last[2].strip())
     grouped = conversation_html.grouping(said)[0]
     answers = [
         slack_excerpts.unfronted("".join(content for _, content in parts)).strip()
@@ -284,7 +280,7 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     final = next((text for text in reversed(answers) if text), "")
     *asked, kept = turn_note(conv_id, question_id).split("\n")
     asked, kept = aside("".join(asked)), aside(kept)
-    if not last or last[1] == "limit" or note:
+    if not final or store.outcome_of(conv_id, question_id) != CLEAN:
         failed = "La demande n'a pas abouti."
         text = {"type": "plain_text", "text": failed, "emoji": False}
         return failed, [*asked, {"type": "section", "text": text}, *kept, link(conv_id)]
