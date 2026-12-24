@@ -85,6 +85,18 @@ def test_dashboards_created_for_one_question_are_its_targets_together(conversati
     assert dashboard_target.targets(conversation) == ["embauches", "visites"]
 
 
+def test_the_dashboards_sent_with_messages_that_waited_together_are_all_targets(conversation):
+    ask(conversation, beside=True)
+    store.add_message(conversation, "assistant", "Fait.")
+    embauches = DASHBOARD._replace(slug="embauches", title="Embauches")
+    for named in (embauches, DASHBOARD._replace(slug="visites", title="Visites"), None):
+        store.add_message(conversation, "user", "Change le titre")
+        if named:
+            store.add_message(conversation, "dashboard_context", dashboard_context.attached(named, PAGE, ALICE))
+
+    assert dashboard_target.targets(conversation) == ["embauches", "visites"]
+
+
 def test_an_unknown_dashboard_is_never_a_target(conversation):
     ask(conversation)
 

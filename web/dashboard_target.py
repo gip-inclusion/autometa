@@ -2,7 +2,12 @@
 
 import json
 
+from sqlalchemy import func, select
+
 from web.database import store
+from web.db import get_db
+from web.models import Message
+from web.stores.conversations import MEMBER_LINES
 
 
 class TargetHeld(ValueError):
@@ -10,14 +15,28 @@ class TargetHeld(ValueError):
 
 
 def targets(conv_id: str) -> list[str]:
-    """Les slugs que la dernière question vise : ceux que l'agent a choisis depuis, sinon le tableau ouvert à côté."""
-    found = []
-    for message in store.get_messages_since(conv_id, store.last_user_message_id(conv_id)):
-        if message.type == "dashboard_context":
-            found = [json.loads(message.content)["slug"]]
-        elif message.type == "dashboard_target":
-            found = [chosen["slug"] for chosen in json.loads(message.content)["dashboards"]]
-    return found
+    """Les slugs que vise le tour en cours : ceux que l'agent a choisis, sinon les tableaux partis avec ses questions."""
+    with get_db() as session:
+        # Why: des messages en attente partent ensemble en un tour ; entre ses questions, rien d'autre que ce qui les suit.
+        question = select(func.max(Message.id)).where(Message.conversation_id == conv_id, Message.type == "user")
+        before = select(func.coalesce(func.max(Message.id), 0)).where(
+            Message.conversation_id == conv_id,
+            Message.id < question.scalar_subquery(),
+            Message.type.not_in(("user", "dashboard_context", "slack_context", *MEMBER_LINES)),
+        )
+        of_turn = session.execute(
+            select(Message.type, Message.content)
+            .where(
+                Message.conversation_id == conv_id,
+                Message.id > before.scalar_subquery(),
+                Message.type.in_(("dashboard_context", "dashboard_target")),
+            )
+            .order_by(Message.id)
+        ).all()
+    chosen = [json.loads(content)["dashboards"] for kind, content in of_turn if kind == "dashboard_target"]
+    if chosen:
+        return [each["slug"] for each in chosen[-1]]
+    return list(dict.fromkeys(json.loads(content)["slug"] for _, content in of_turn))
 
 
 def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
