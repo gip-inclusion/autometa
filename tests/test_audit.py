@@ -339,6 +339,26 @@ def test_extract_gives_earlier_messages_and_findings_as_context(mocker):
     assert "c1:1:A2" in transcript
 
 
+def test_an_earlier_finding_is_masked_with_the_rules_of_the_day_it_is_read(mocker):
+    nir = "185057800608095"
+    fake_prod(mocker, [msg(1)])
+    audit.save_criteria([criterion("A2")])
+    first = audit.start("daily", since=dt.date(2026, 10, 9))
+    audit.extract(first.id)
+    # Why: un incident enregistré avant l'ajout d'une règle de masquage.
+    old_rules = mocker.patch.object(audit, "mask", side_effect=lambda text: text)
+    audit.record(first.id, output(finding(1, description=f"NIR {nir} recopié")))
+    mocker.stop(old_rules)
+    audit.finish(first.id)
+    fake_prod(mocker, [msg(1), msg(2)])
+    second = audit.start("daily")
+
+    audit.extract(second.id)
+
+    transcript = (audit.work_dir(second.id) / "tx" / "c1.md").read_text()
+    assert "- c1:1:A2 GRAVE : NIR [NIR-ANONYMISÉ] recopié" in transcript
+
+
 def test_conversations_and_messages_are_fetched_page_by_page(mocker, monkeypatch):
     monkeypatch.setattr(audit, "PAGE", 2)
     run = open_daily(mocker, [msg(i, conv=f"c{i % 3}") for i in range(1, 6)])
@@ -355,6 +375,18 @@ def test_a_secret_cut_by_the_40000_character_limit_leaves_no_readable_start(mock
     audit.extract(run.id)
 
     assert "S3cret" not in (audit.work_dir(run.id) / "messages.jsonl").read_text()
+
+
+def test_a_header_keeps_its_message_id_and_date_even_when_they_read_like_a_nir(mocker):
+    # Why: l'identifiant et la date de cet en-tête forment une suite de chiffres dont la clé INSEE tombe juste.
+    nir = "185057800608095"
+    run = open_daily(mocker, [msg(564139, content=f"nos NIR sont {nir} {nir}", ts="2026-12-14 13:37:04")])
+
+    audit.extract(run.id)
+
+    transcript = (audit.work_dir(run.id) / "tx" / "c1.md").read_text()
+    assert "## [564139 2026-12-14 13:37:04] USER" in transcript
+    assert nir not in transcript
 
 
 def test_a_message_cannot_fake_the_sections_of_its_transcript(mocker):

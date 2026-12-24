@@ -63,6 +63,26 @@ def test_redact_nir_blanks_several_occurrences():
     assert out.count(NIR_PLACEHOLDER) == 2
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("185057800608095 185057800608095", f"{NIR_PLACEHOLDER} {NIR_PLACEHOLDER}"),
+        ("1 85 05 78 006 080 95 1 85 05 78 006 080 95", f"{NIR_PLACEHOLDER} {NIR_PLACEHOLDER}"),
+        ("2026-12-14 185057800608095", f"2026-12-14 {NIR_PLACEHOLDER}"),
+        ("né le 12.05.1985 185057800608095", f"né le 12.05.1985 {NIR_PLACEHOLDER}"),
+        ("dossier 4521 1 85 05 78 006 080 95", f"dossier 4521 {NIR_PLACEHOLDER}"),
+    ],
+)
+def test_redact_nir_blanks_a_nir_next_to_another_number(text, expected):
+    assert redact_nir(text) == expected
+
+
+def test_redact_nir_leaves_no_digit_of_a_nir_overlapped_by_a_chance_match():
+    before = next(n for n in range(10, 90) if is_valid_nir(f"{n}{_nir()[:13]}"))
+
+    assert redact_nir(f"{before} {_nir()}") == NIR_PLACEHOLDER
+
+
 def test_redact_nir_preserves_surrounding_text():
     out = redact_nir(f"avant {_nir()} après")
     assert out == f"avant {NIR_PLACEHOLDER} après"
