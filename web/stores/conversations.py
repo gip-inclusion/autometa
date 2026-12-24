@@ -922,7 +922,9 @@ class ConversationsMixin:
             handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
             c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
             if note:
-                insert_message(session, c, "assistant", note)
+                # Why: la page lit d'un trait les messages de l'agent qui se suivent ; collée à un bloc de code ou à un
+                # tableau, la note en ferait partie.
+                insert_message(session, c, "assistant", f"\n\n{note}")
             group = head_run(c) if flush else []
             # Why: un seul endroit ouvre le tour suivant, du site comme de Slack ; le suivi Slack n'a plus qu'à
             # poser dans le fil le message du tour qu'il voit s'ouvrir.

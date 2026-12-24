@@ -9,6 +9,7 @@ from sqlalchemy import select, text, update
 
 from tests.conftest import truncate_all_tables
 from web import access
+from web.conversation_html import thread
 from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
@@ -258,8 +259,19 @@ def test_any_other_end_hands_the_waiting_messages_back_and_leaves_its_note(outco
     conv = store.get_conversation(conv_id)
     assert closed.next is None and not conv.needs_response
     assert returned(conv_id) == ["q1"]
-    assert [(m.type, m.content) for m in conv.messages] == [("user", "q0"), ("assistant", "*Interrompu.*")]
+    assert [(m.type, m.content) for m in conv.messages] == [("user", "q0"), ("assistant", "\n\n*Interrompu.*")]
     assert turns(conv_id)[0].outcome == outcome
+
+
+def test_the_note_of_a_turn_stands_apart_from_the_code_the_answer_ended_on():
+    conv_id, _ = ready()
+    running = store.take_turn("w")
+    store.add_message(conv_id, "assistant", "```sql\nselect 1\n```")
+
+    store.close_turn(conv_id, STOPPED, running.id, note="*Interrompu.*")
+
+    answer = thread(conv_id, store.get_thread_messages(conv_id))["blocks"][-1]
+    assert "<p><em>Interrompu.</em></p>" in answer["html"]
 
 
 def test_a_turn_closed_by_stop_cannot_close_or_send_the_queue_of_the_turn_started_since():

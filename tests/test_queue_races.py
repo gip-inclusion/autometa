@@ -111,7 +111,7 @@ def test_a_refused_turn_closes_with_its_note_and_the_queue_goes_on_past_it():
 
     assert (closed.next.user, closed.next.prompt) == (ALICE, "d'Alice")
     said = [m.content for m in store.get_conversation(conv_id).messages if m.type in ("user", "assistant")]
-    assert said[-3:] == ["de Bob", "*Non envoyé.*", "d'Alice"]
+    assert said[-3:] == ["de Bob", "\n\n*Non envoyé.*", "d'Alice"]
     assert [(t.user_email, t.outcome) for t in turns(conv_id)] == [(ALICE, "clean"), (BOB, "refused"), (ALICE, None)]
 
 
