@@ -570,14 +570,14 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
     can_write = access.can_write(current_conv, user_email)
     can_upload = can_write and current_conv.conv_type in ("exploration", None)
 
-    # Why: le bouton prend la place de la barre de saisie, donc jamais chez qui peut écrire ; et la route de relance
-    # refuse une conversation venue de Slack.
+    # Why: le bouton prend la place de la barre de saisie ; après un tour échoué, qui peut écrire a déjà « Réessayer ».
+    # La route de relance refuse une conversation venue de Slack.
     can_relaunch = (
-        not can_write
+        is_shared
         and access.is_admin(user_email)
         and current_conv.origin != "slack"
         and not current_conv.needs_response
-        and (store.get_last_message_role(conv_id) == "user" or store.ended_to_retry(conv_id))
+        and (store.get_last_message_role(conv_id) == "user" or (not can_write and store.ended_to_retry(conv_id)))
     )
 
     data = get_sidebar_data(user_email, request)
