@@ -34,11 +34,13 @@ def attached(dashboard: NamedDashboard, page: dict, author: str) -> str:
     )
     token = next((q for q in given if isinstance(q, str) and KEY_RE.fullmatch(q)), "")
     tabs = page.get("tabs")
+    owner, email = dashboard.owner, dashboard.owner_email
+    named = owner if owner == email else f"{owner} ({email})"
     return json.dumps(
         {
             "slug": dashboard.slug,
             "title": line(dashboard.title, 200),
-            "owner": line(dashboard.owner, 120),
+            "owner": line(named, 160),
             "own": dashboard.is_owned_by(author),
             "address": f"/interactive/{dashboard.slug}/{f'?q={token}' if token else ''}",
             "params": pairs(params),
@@ -66,7 +68,8 @@ def belonging(shown: dict) -> str:
 def recalled(context: str) -> str:
     """Le tableau ouvert lors d'une question que l'agent n'a pas vue : son adresse et à qui il est, sans ce qu'il affichait."""
     shown = json.loads(context)
-    return f"[tableau de bord ouvert] {shown['address']}\n{belonging(shown)}"
+    # Why: la question peut être d'un autre que la personne qui écrit maintenant ; seul le nom du propriétaire reste vrai.
+    return f"[tableau de bord ouvert] {shown['address']}\n{prompts.prompt('dashboard_owner', owner=shown['owner'])}"
 
 
 def prompt(context: str | None, request: str) -> str:

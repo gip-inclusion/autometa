@@ -1,1 +1,1 @@
-Ce tableau de bord appartient à la personne qui écrit ce message.
+Ce tableau de bord appartient à « {owner} », la personne qui écrit ce message.

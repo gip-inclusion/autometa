@@ -52,8 +52,12 @@ def test_the_agent_reads_the_open_dashboard_as_quoted_data_then_the_request():
 @pytest.mark.parametrize(
     ("author", "said", "unsaid"),
     [
-        ("Alice@Example.com", "appartient à la personne qui écrit", "oui explicite"),
-        (BOB, "appartient à « Alice Martin », pas à la personne qui écrit", "appartient à la personne"),
+        (
+            "Alice@Example.com",
+            "appartient à « Alice Martin (alice@example.com) », la personne qui écrit",
+            "oui explicite",
+        ),
+        (BOB, "appartient à « Alice Martin (alice@example.com) », pas à la personne qui écrit", ", la personne qui"),
     ],
     ids=["le sien", "celui d'une autre"],
 )
@@ -75,7 +79,7 @@ def test_the_page_cannot_say_whose_dashboard_it_is():
 
     kept = json.loads(dashboard_context.attached(DASHBOARD, page, BOB))
 
-    assert (kept["own"], kept["owner"]) == (False, "Alice Martin")
+    assert (kept["own"], kept["owner"]) == (False, "Alice Martin (alice@example.com)")
 
 
 def test_without_a_dashboard_the_request_goes_as_written():
@@ -157,20 +161,16 @@ def test_a_question_from_slack_keeps_its_mark_when_a_dashboard_s_question_leaves
     assert shown["blocks"][0]["slack"] is True
 
 
-@pytest.mark.parametrize(
-    ("author", "belongs"),
-    [
-        (ALICE, prompts.prompt("dashboard_own")),
-        (BOB, prompts.prompt("dashboard_of_another", owner=DASHBOARD.owner)),
-    ],
-)
-def test_an_engine_that_catches_up_learns_which_dashboard_was_open_and_whose_it_is(author, belongs):
+@pytest.mark.parametrize("author", [ALICE, BOB])
+def test_an_engine_that_catches_up_learns_which_dashboard_was_open_and_who_owns_it(author):
     context = dashboard_context.attached(DASHBOARD, PAGE, author)
     messages = [Message(id=1, type="user", content="Q"), Message(id=2, type="dashboard_context", content=context)]
 
+    owned = prompts.prompt("dashboard_owner", owner="Alice Martin (alice@example.com)")
+    assert "qui écrit" not in owned
     assert build_catchup(messages)[1] == {
         "role": "user",
-        "content": f"[tableau de bord ouvert] /interactive/candidatures/?q=48\n{belongs}",
+        "content": f"[tableau de bord ouvert] /interactive/candidatures/?q=48\n{owned}",
     }
 
 
@@ -251,12 +251,12 @@ def test_each_message_says_whether_its_own_author_has_the_dashboard(client, dash
     conv = store.create_conversation(user_id=ALICE)
     store.update_conversation(conv.id, access="open")
     send(client, conv.id, PAGE)
-    assert "appartient à la personne qui écrit" in submit.call_args.args[2]
+    assert "« Alice Martin (alice@example.com) », la personne qui écrit" in submit.call_args.args[2]
     assert send(client, conv.id, PAGE, BOB).json()["status"] == "queued"
 
     following = store.close_turn(conv.id, CLEAN).next
 
-    assert "appartient à « Alice Martin », pas à la personne qui écrit" in following.prompt
+    assert "« Alice Martin (alice@example.com) », pas à la personne qui écrit" in following.prompt
 
 
 @pytest.mark.integration

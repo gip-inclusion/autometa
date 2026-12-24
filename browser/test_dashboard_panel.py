@@ -341,7 +341,9 @@ def test_the_owner_is_named_to_the_reader_and_to_the_agent(conversation: str, as
     settled(owner)
     owner.locator("#chatInput").fill("Change le titre")
     owner.locator("#chatSendBtn").click()
-    expect(owner.locator(".event-final-answer")).to_contain_text("appartient à la personne qui écrit", timeout=15000)
+    expect(owner.locator(".event-final-answer")).to_contain_text(
+        "appartient à « e2e@inclusion.gouv.fr », la personne qui écrit", timeout=15000
+    )
 
 
 def test_a_default_the_new_version_changes_shows_unless_its_reader_had_chosen(
