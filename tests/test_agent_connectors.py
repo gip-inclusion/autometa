@@ -3,6 +3,8 @@ import io
 import json
 import socket
 import tarfile
+from datetime import datetime, timezone
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -392,6 +394,96 @@ def test_dod_15_a_public_url_is_read_as_text(mocker, content_type, body, expecte
     mocker.patch("lib.agent_connectors.url.socket.getaddrinfo", side_effect=addresses(PUBLIC))
     Site(mocker, httpx.Response(200, text=body, headers={"content-type": content_type}))
     assert read_url() == {"source": "https://example.org/x", "content": expected}
+
+
+def run_at(mocker, *utc):
+    """The run's instant, given in UTC as on the server, read through the real conversion to Paris."""
+    instant = datetime(*utc, tzinfo=timezone.utc)
+    mocker.patch("web.helpers.datetime", mocker.Mock(now=instant.astimezone))
+
+
+@pytest.mark.parametrize(
+    ("template", "sent"),
+    [
+        ("{date:%d-%m-%Y}?format=JSON", "17-12-2026?format=JSON"),
+        ("{date}", "2026-12-17"),
+        ("{date:%Y%m%d}", "20261217"),
+        ("{date:%Y}/{date:%m}/{date:%d}", "2026/12/17"),
+        ("?from={date-7}&to={date-1:%d.%m.%Y}", "?from=2026-12-10&to=16.12.2026"),
+        ("{date-17:%d_%m_%Y}", "30_11_2026"),
+    ],
+)
+def test_a_date_template_is_filled_with_the_day_of_the_run(mocker, template, sent):
+    run_at(mocker, 2026, 12, 17, 6)
+    mocker.patch("lib.agent_connectors.url.socket.getaddrinfo", side_effect=addresses(PUBLIC))
+    site = Site(mocker, httpx.Response(200, text="[]", headers={"content-type": "application/json"}))
+    url = f"https://example.org/{template}"
+    assert errors({"type": "url", "url": url}) == []
+    assert read_url(url) == {"source": f"https://example.org/{sent}", "content": "[]"}
+    assert str(site.requests[0].url) == f"https://{PUBLIC}/{sent}"
+
+
+@pytest.mark.parametrize(
+    ("utc", "day"),
+    [
+        ((2026, 12, 17, 6), "2026-12-17"),
+        ((2026, 12, 17, 22, 59), "2026-12-17"),
+        ((2026, 12, 17, 23), "2026-12-18"),
+        ((2026, 7, 1, 22), "2026-07-02"),
+        ((2026, 12, 31, 23), "2027-01-01"),
+    ],
+)
+def test_the_day_of_the_run_is_the_one_in_paris(mocker, utc, day):
+    run_at(mocker, *utc)
+    assert url_connector.dated("https://example.org/{date}") == f"https://example.org/{day}"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.org/notes.md?day=17-12-2026",
+        "https://example.org/{id}?q={jour}&w={dates}&x={}&y={date_from}",
+        "https://example.org/%7Bdate%7D?d=%d-%m-%Y&{0.__class__}",
+    ],
+)
+def test_an_address_without_a_date_template_is_left_as_it_is(url):
+    assert errors({"type": "url", "url": url}) == []
+    assert url_connector.dated(url) == url
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{date:JJ-MM-AAAA}",
+        "{date:%d-%m-%Y",
+        "{date:}",
+        "{date:%H}",
+        "{date:%B}",
+        "{date:%d/%m/%Y}",
+        "{date:%Y&admin=1}",
+        "{date:%Y/../x}",
+        "{date+1}",
+        "{date-1000}",
+        "{ date }",
+        "{Date}",
+        "{date.year}",
+    ],
+)
+def test_an_invalid_date_template_is_refused_when_the_agent_is_validated(template):
+    [error] = errors({"type": "url", "url": f"https://example.org/{template}"})
+    assert error.startswith(f"preparations[0].url : gabarit de date {template!r} invalide, attendu {{date}}")
+
+
+@pytest.mark.parametrize("host", ["{date}.example.org", "example.org:{date:%Y}"])
+def test_a_date_template_never_chooses_the_site(host):
+    [error] = errors({"type": "url", "url": f"https://{host}/x"})
+    assert "jamais dedans" in error
+
+
+def test_a_filled_date_needs_no_url_encoding(mocker):
+    run_at(mocker, 2026, 12, 17, 6)
+    filled = url_connector.dated("{date:%d-%m_%Y.%d%m}")
+    assert filled == quote(filled, safe="") == "17-12_2026.1712"
 
 
 def chunks(size, count):

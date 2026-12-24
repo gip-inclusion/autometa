@@ -19,7 +19,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.exc import SQLAlchemyError
 
-from web import config, memory_introspect, session_sync
+from web import config, memory_introspect, process_tree, session_sync
 from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
 
@@ -153,6 +153,7 @@ class CLIBackend(AgentBackend):
     def __init__(self):
         self._processes: dict[str, asyncio.subprocess.Process] = {}
         self._cancelled: set[str] = set()
+        self._memory_kills: dict[str, int] = {}
         self._pruned_at = 0.0
         self._prune: asyncio.Task | None = None
 
@@ -233,6 +234,7 @@ class CLIBackend(AgentBackend):
                 "last_events": [],
                 "prompt": "",
                 "killed": None,
+                "memory_kill": None,
             }
             # Why: fermer ce flux doit fermer la tentative, dont le `finally` arrête le processus et dépose la
             # session ; un `async for` nu la laisserait à une tâche du ramasse-miettes, après la fin du tour.
@@ -362,6 +364,7 @@ class CLIBackend(AgentBackend):
                     cwd=str(config.BASE_DIR),
                     env=env,
                     limit=10 * 1024 * 1024,
+                    start_new_session=True,
                 )
             except BaseException:
                 spawn_span.end()
@@ -452,15 +455,9 @@ class CLIBackend(AgentBackend):
                     if child_span is not None:
                         child_span.end()
                 self._processes.pop(conversation_id, None)
+                outcome["memory_kill"] = self._memory_kills.pop(conversation_id, None)
                 if process.returncode is None:
-                    try:
-                        process.send_signal(signal.SIGTERM)
-                        await asyncio.wait_for(process.wait(), timeout=STOP_GRACE_SECONDS)
-                    except asyncio.TimeoutError, ProcessLookupError:
-                        try:
-                            process.kill()
-                        except ProcessLookupError:
-                            logger.debug("Process already exited before kill")
+                    await self._stop(process)
                 try:
                     stderr_bytes = await asyncio.wait_for(stderr_task, timeout=STOP_GRACE_SECONDS)
                 except TimeoutError:
@@ -494,8 +491,8 @@ class CLIBackend(AgentBackend):
                 outcome["usage_limit_reset"] = None
                 yield held_limit
 
-            # Why: a negative code is a signal; ours only on cancel, otherwise the system (memory) killed it.
-            if process.returncode < 0 and conversation_id not in self._cancelled:
+            # Why: a negative code is a signal; ours on cancel or memory guard, otherwise the system (memory) killed it.
+            if process.returncode < 0 and conversation_id not in self._cancelled and outcome["memory_kill"] is None:
                 outcome["killed"] = {"signal": -process.returncode, "memory": memory_introspect.container_memory()}
                 logger.error(
                     "CLI tué par le système : conversation=%s signal=%s memoire_conteneur=%s",
@@ -541,6 +538,16 @@ class CLIBackend(AgentBackend):
                 raw={"code": outcome["exit_code"], "transient": True, "api_error": outcome["transient_error"]},
             )
         stderr = outcome["stderr"]
+        if (memory := outcome["memory_kill"]) is not None:
+            return AgentMessage(
+                type="error",
+                content=(
+                    f"L'agent a été arrêté : il occupait {memory // (1024 * 1024)} Mio de mémoire et menaçait de "
+                    "bloquer le serveur pour tout le monde. Relancez votre demande en la découpant, par exemple un "
+                    "fichier ou quelques pages à la fois."
+                ),
+                raw={"stderr": stderr, "code": outcome["exit_code"], "memory_kill": memory},
+            )
         if killed := outcome["killed"]:
             return AgentMessage(
                 type="error",
@@ -708,16 +715,34 @@ class CLIBackend(AgentBackend):
             return False
 
         self._cancelled.add(conversation_id)
-        try:
-            process.send_signal(signal.SIGTERM)
-            await asyncio.wait_for(process.wait(), timeout=STOP_GRACE_SECONDS)
-        except asyncio.TimeoutError:
-            process.kill()
+        await self._stop(process)
 
         # Why: pendant l'attente, le tour suivant de la conversation a pu lancer son propre processus.
         if self._processes.get(conversation_id) is process:
             del self._processes[conversation_id]
         return True
+
+    @staticmethod
+    async def _stop(process: asyncio.subprocess.Process) -> None:
+        """Arrête le CLI et ses descendants : SIGTERM, puis SIGKILL passé le délai de grâce."""
+        process_tree.kill_tree(process.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(process.wait(), timeout=STOP_GRACE_SECONDS)
+        except TimeoutError:
+            process_tree.kill_tree(process.pid, signal.SIGKILL)
+
+    def agent_pids(self) -> dict[str, int]:
+        """Le pid de chaque CLI en cours, hors ceux déjà tués pour la mémoire."""
+        return {
+            conv_id: process.pid
+            for conv_id, process in self._processes.items()
+            if process.returncode is None and conv_id not in self._memory_kills
+        }
+
+    def kill_for_memory(self, conversation_id: str, memory: int) -> None:
+        """Tue sur-le-champ le CLI d'une conversation et ses descendants, qui occupaient `memory` octets."""
+        self._memory_kills[conversation_id] = memory
+        process_tree.kill_tree(self._processes[conversation_id].pid, signal.SIGKILL)
 
     @property
     def _running(self) -> set[str]:

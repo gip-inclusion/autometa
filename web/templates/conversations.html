@@ -57,7 +57,7 @@
           {% endfor %}
           {% if is_admin %}
           <button class="filter-toggle {% if everything %}active{% endif %}" onclick="setParam('toutes', '1', {{ 'false' if everything else 'true' }})">
-            <i class="ri-lock-line"></i> Toutes les conversations
+            <i class="ri-lock-line"></i> Conversations privées <span class="badge badge-xs bg-secondary">ADMIN</span>
           </button>
           {% endif %}
         </div>
@@ -108,7 +108,7 @@
         {# Why: un admin lit tout, mais ne trouve ici les conversations privées des autres que s'il le demande. #}
         <label class="filter-checkbox-item filter-every" id="everyConversation" title="Y compris les conversations privées des autres">
           <input type="checkbox" {% if everything %}checked{% endif %} onchange="setParam('toutes', '1', this.checked)">
-          <span class="filter-label">Toutes les conversations</span>
+          <span class="filter-label">Conversations privées <span class="badge badge-xs bg-secondary">ADMIN</span></span>
         </label>
         {% endif %}
       </div>
@@ -150,6 +150,12 @@
     </aside>
 
     <div class="conversation-list-wrapper">
+    {% if search_interrupted %}
+    <p class="search-interrupted text-muted" role="status">
+      <i class="ri-time-line" aria-hidden="true"></i>
+      La recherche dans les conversations a pris trop de temps et a été interrompue. Essayez des mots plus rares.
+    </p>
+    {% endif %}
     <div class="conversation-list" id="searchResultsList">
       {% if grouped_items %}
         {% for group_name, group_items in grouped_items.items() %}

@@ -304,6 +304,23 @@ def test_startup_takes_no_turn_until_the_schema_is_migrated(runner, mocker, sche
     mock_store.lost_turns.assert_not_called()
 
 
+def test_the_memory_guard_runs_from_startup_to_shutdown(runner, mocker):
+    mocker.patch("web.runner.schema_ready", return_value=False)
+    mocker.patch("web.config.MEMORY_GUARD_INTERVAL", 0.01)
+    check = mocker.patch("web.memory_guard.check")
+
+    async def _run():
+        await runner.startup()
+        await until(lambda: check.called)
+        await runner.shutdown()
+        await asyncio.sleep(0.05)
+        calls = check.call_count
+        await asyncio.sleep(0.05)
+        return check.call_count - calls
+
+    assert asyncio.run(_run()) == 0
+
+
 def test_run_turn_gives_the_engine_the_prompt_and_identity_of_its_turn(runner, mocker):
     captured = {}
 

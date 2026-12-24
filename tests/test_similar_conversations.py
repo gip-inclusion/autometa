@@ -3,6 +3,7 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 from web import config
 from web.routes import conversations
@@ -87,3 +88,19 @@ def test_similar_missing_conversation(similar_client, mocker):
 
     assert response.status_code == 404
     assert response.json() == {"error": "Conversation not found"}
+
+
+@pytest.mark.parametrize(
+    "failure", [FileNotFoundError("pieces-16.sqlite"), OperationalError("select", {}, Exception())]
+)
+def test_similar_gives_no_suggestion_when_the_model_files_cannot_be_read(similar_client, mocker, failure):
+    conv = Conversation(id="current", messages=[Message(type="user", content="Les visites du portail")])
+    mocker.patch.object(conversations.store, "get_conversation", return_value=conv)
+    mocker.patch.object(conversations, "embed_query", side_effect=failure)
+    search = mocker.patch.object(conversations.store, "search_conversation_ids_by_embedding")
+
+    response = similar_client.get("/api/conversations/current/similar")
+
+    assert response.status_code == 200
+    assert response.json() == {"conversations": []}
+    search.assert_not_called()

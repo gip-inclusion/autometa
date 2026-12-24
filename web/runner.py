@@ -28,7 +28,7 @@ from web.catchup import build_catchup
 from web.engine_limits import limit_key
 from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
-from . import complexity, config, session_sync, uploads
+from . import complexity, config, memory_guard, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -115,6 +115,7 @@ class TaskRunner:
         self._wake = asyncio.Event()
         self._serving: asyncio.Task | None = None
         self._taking: asyncio.Future | None = None
+        self._memory_guard_task: asyncio.Task | None = None
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -124,6 +125,7 @@ class TaskRunner:
         for name in engines():
             get_agent(name)
         self._serving = asyncio.create_task(self._serve())
+        self._memory_guard_task = asyncio.create_task(memory_guard.watch([get_agent(name) for name in engines()]))
         logger.info(
             "Task runner started (worker=%s, max_concurrent=%s)",
             self._worker_id,
@@ -146,8 +148,9 @@ class TaskRunner:
         return ready
 
     async def shutdown(self):
-        if self._serving:
-            self._serving.cancel()
+        for background in (self._serving, self._memory_guard_task):
+            if background:
+                background.cancel()
         tasks = [running.task for running in self._running.values() if running.task]
         for task in tasks:
             task.cancel()

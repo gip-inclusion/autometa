@@ -139,6 +139,11 @@ SESSION_SECRET = SESSION_SECRET or secrets.token_urlsafe(32)
 
 # Database: PostgreSQL via DATABASE_URL (required)
 DATABASE_URL = (os.getenv("DATABASE_URL") or "").replace("postgres://", "postgresql://")
+# Connections each process that opens the database keeps open (web, crons, the agent's scripts), and how many more it
+# may open under load; in the web process, pages, the turns being played and the dashboards share them. Their sum,
+# times the processes, stays under the database plan's connection limit (30 on Starter 512M, 120 on Starter 2G).
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE") or 2)
+DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW") or 3)
 
 SSE_MESSAGE_WAIT_TIMEOUT = float(os.getenv("AUTOMETA_SSE_MESSAGE_WAIT_TIMEOUT", "3"))
 SSE_MAX_SECONDS = float(os.getenv("AUTOMETA_SSE_MAX_SECONDS", "300"))
@@ -313,6 +318,10 @@ WEB_WORKERS = int(os.getenv("WEB_WORKERS", os.cpu_count() or 1))
 MEMORY_PROFILE_INTERVAL = int(os.getenv("MEMORY_PROFILE_INTERVAL", "300"))
 MEMORY_PROFILE_DEEP = os.getenv("MEMORY_PROFILE_DEEP", "false").lower() == "true"
 
+# Garde-fou mémoire : au-delà de cette part de la limite du conteneur (swap compris), l'agent le plus gourmand est tué.
+MEMORY_GUARD_THRESHOLD = float(os.getenv("MEMORY_GUARD_THRESHOLD", "0.85"))
+MEMORY_GUARD_INTERVAL = float(os.getenv("MEMORY_GUARD_INTERVAL", "5"))
+
 # Additional directories the agent can access (beyond working directory)
 KNOWLEDGE_DIR = BASE_DIR / "knowledge"
 ADDITIONAL_DIRS = ["/tmp", str(DATA_DIR / "cache"), str(INTERACTIVE_DIR), str(KNOWLEDGE_DIR)]
@@ -352,6 +361,9 @@ MATOMO_TAG_MANAGER_CONTAINER_ID = os.getenv("MATOMO_TAG_MANAGER_CONTAINER_ID", "
 
 
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "minishlab/potion-multilingual-128M")
+# Why: pinned so the web process and the nightly job read the same files, and a new upload on the Hub changes nothing
+# until a pull request moves this revision.
+EMBEDDING_MODEL_REVISION = os.environ.get("EMBEDDING_MODEL_REVISION", "73908c3438cf03b6a01bcb9611d62b23d0726f08")
 EMBEDDING_BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", "32"))
 EMBEDDING_CRON_LIMIT = int(os.environ.get("EMBEDDING_CRON_LIMIT", "1000"))
 SIMILAR_CONVERSATIONS_MAX_DISTANCE = float(os.environ.get("SIMILAR_CONVERSATIONS_MAX_DISTANCE", "0.75"))
