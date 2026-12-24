@@ -36,7 +36,7 @@ from web.redis_conn import get_redis
 from web.routes.conversations import generate_conversation_tags, generate_conversation_title
 from web.runner import runner
 from web.stores.records import Conversation
-from web.stores.turns import CLEAN, FAILED
+from web.stores.turns import CLEAN, FAILED, UNEXPECTED_ERROR
 
 logger = logging.getLogger(__name__)
 
@@ -769,7 +769,7 @@ def begin(web: WebClient, event: dict) -> tuple[str, str | None, str] | None:
     except SlackApiError, SlackClientError, OSError:
         # Why: sans son message dans Slack, la demande n'a pas commencé : le tour est rendu, et une conversation
         # neuve ne reste pas ; une conversation déjà là garde son fil.
-        store.close_turn(conv_id, FAILED, question_id=question.id)
+        store.close_turn(conv_id, FAILED, note=UNEXPECTED_ERROR, question_id=question.id)
         if created:
             store.delete_conversation(conv_id)
         else:
