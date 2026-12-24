@@ -1,14 +1,12 @@
 """Le menu de gauche, replié en une colonne d'icônes tant qu'un tableau de bord est ouvert à côté de la conversation."""
 
 import re
-import uuid
 from collections.abc import Iterator
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
-from lib.dashboards import create_dashboard
-from tests.dashboard_files import INDEX, SCRIPT, STYLE, drop_dashboard, serve
+from tests.dashboard_files import declared
 
 pytestmark = pytest.mark.browser
 
@@ -30,21 +28,17 @@ RECORD_FRAMES = """
 
 @pytest.fixture
 def dashboard() -> Iterator[str]:
-    slug = f"e2e-menu-{uuid.uuid4().hex[:8]}"
-    create_dashboard(
-        slug=slug,
-        title="Candidatures par département",
-        description="e2e",
-        website=None,
-        category=None,
-        tags=[],
-        has_cron=False,
-        first_author_email="e2e@inclusion.gouv.fr",
-        created_in_conversation_id=None,
+    yield from declared("Candidatures par département")
+
+
+@pytest.fixture
+def unanchored(page: Page) -> None:
+    """Safari ne tient pas en place ce qui est lu quand la page change au-dessus ; Chromium le fait, et cacherait un oubli."""
+    page.add_init_script(
+        "addEventListener('DOMContentLoaded', () => document.head.insertAdjacentHTML('beforeend',"
+        " '<style>* { overflow-anchor: none !important }</style>'))"
     )
-    serve(slug, {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
-    yield slug
-    drop_dashboard(slug)
+    page.reload(wait_until="domcontentloaded")
 
 
 @pytest.fixture(autouse=True)
@@ -161,6 +155,43 @@ def test_the_first_paint_is_the_one_that_stays(conversation: str, page: Page, da
     assert page.evaluate("[...new Set(window.painted.map(String))]") == [f"{RAIL},{RAIL}"]
 
 
+def test_the_menu_is_folded_before_the_rest_of_the_page_has_come(conversation: str, page: Page, dashboard: str):
+    def cut(route: Route) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, body=answer.text().partition("</aside>")[0])
+
+    address = page.url.split("?")[0]
+    page.route(f"{address}?tdb={dashboard}", cut)
+
+    page.goto(f"{address}?tdb={dashboard}", wait_until="domcontentloaded")
+
+    expect(page.locator("#section-explorations")).to_have_count(0)
+    assert page.locator("#sidebar").bounding_box()["width"] == RAIL
+
+
+def test_leaving_for_another_page_gives_the_menu_back(conversation: str, page: Page, dashboard: str):
+    page.locator("#nav-primary").get_by_role("link", name="Tableaux de bord").click()
+    expect(page).to_have_url(re.compile("/dashboards"))
+    page.go_back()
+    expect(page.locator("#section-explorations")).to_be_visible()
+    page.evaluate(f"openDashboard('{dashboard}')")
+    expect_folded(page)
+
+    page.go_back()
+
+    expect(page).not_to_have_url(re.compile("tdb="))
+    expect_as_usual(page)
+
+
+def test_closing_the_dashboard_the_address_opened_gives_the_menu_back(visit, page: Page, dashboard: str):
+    visit(f"/c/new?tdb={dashboard}")
+    expect_folded(page)
+
+    page.locator("#dashboardClose").click()
+
+    expect_as_usual(page)
+
+
 def test_coming_back_paints_the_conversation_once(conversation: str, page: Page, dashboard: str):
     page.evaluate(f"openDashboard('{dashboard}')")
     expect_folded(page)
@@ -175,7 +206,7 @@ def test_coming_back_paints_the_conversation_once(conversation: str, page: Page,
     assert page.evaluate("[...new Set(window.painted.map(([, left]) => left))]") == [RAIL]
 
 
-def test_what_is_being_read_stays_in_place(conversation: str, ask, page: Page, dashboard: str):
+def test_what_is_being_read_stays_in_place(conversation: str, unanchored, ask, page: Page, dashboard: str):
     ask(LONG_ANSWER)
     paragraph = page.locator(".event-final-answer").last.locator("p", has_text="Paragraphe 20.")
     expect(paragraph).to_be_attached(timeout=15000)
@@ -193,7 +224,7 @@ def test_what_is_being_read_stays_in_place(conversation: str, ask, page: Page, d
 
 
 def test_what_is_being_read_stays_in_place_when_a_dashboard_opens_and_closes(
-    conversation: str, ask, page: Page, dashboard: str
+    conversation: str, unanchored, ask, page: Page, dashboard: str
 ):
     ask(LONG_ANSWER)
     paragraph = page.locator(".event-final-answer").last.locator("p", has_text="Paragraphe 20.")

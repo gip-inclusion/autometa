@@ -1,9 +1,12 @@
 """Un petit tableau de bord servi depuis S3, pour les parcours qui en changent les fichiers."""
 
 import shutil
+import uuid
+from collections.abc import Iterator
 
 from sqlalchemy import delete
 
+from lib.dashboards import create_dashboard
 from web import config, s3
 from web.db import get_db
 from web.models import Dashboard
@@ -59,3 +62,22 @@ def drop_dashboard(slug: str) -> None:
     # Why: le watcher a déjà poussé le dossier sur S3, d'où l'application le restaurerait au boot.
     for entry in s3.interactive.list_files(f"{slug}/"):
         s3.interactive.delete(entry["path"])
+
+
+def declared(title: str) -> Iterator[str]:
+    """Un TDB servi depuis S3, avec un filtre, deux onglets et une page plus haute que le panneau."""
+    slug = f"e2e-tdb-{uuid.uuid4().hex[:8]}"
+    create_dashboard(
+        slug=slug,
+        title=title,
+        description="e2e",
+        website=None,
+        category=None,
+        tags=[],
+        has_cron=False,
+        first_author_email="e2e@inclusion.gouv.fr",
+        created_in_conversation_id=None,
+    )
+    serve(slug, {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
+    yield slug
+    drop_dashboard(slug)
