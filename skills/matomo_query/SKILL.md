@@ -134,6 +134,10 @@ Before running multiple queries:
 
 If a query times out, immediately switch to smaller date ranges.
 
+Run segmented queries one after the other, never in threads or parallel processes.
+
+`NoDataForAction` (transitions) means the page has no data for that period: record it as empty, never retry it.
+
 ## Available Methods
 
 **Visit metrics:**
