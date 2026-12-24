@@ -19,7 +19,7 @@ def main() -> None:
 
     try:
         result = verify(args.target, args.expect_charts)
-    except PlaywrightError as error:
+    except (PlaywrightError, TimeoutError) as error:
         print(f"audit impossible, aucun verdict : {error}", file=sys.stderr)
         sys.exit(2)
     print(json.dumps(result, ensure_ascii=False))

@@ -66,7 +66,8 @@ vérifiées ».
 - **Échoué** (code `1`) : corriger chaque problème de sévérité `error`, puis relancer — **trois
   tentatives au plus**. Si des problèmes restent, donner le lien **en les listant** à l'utilisateur ;
   ne jamais présenter le TDB comme vérifié.
-- **Audit impossible** (code `2`, aucun JSON, raison sur stderr) : le navigateur n'a pas pu tourner.
+- **Audit impossible** (code `2`, aucun JSON, raison sur stderr) : le navigateur n'a pas pu tourner, ou
+  une autre vérification l'occupe (une seule à la fois par conteneur) : dans ce cas, relancer une fois.
   Ne pas toucher au TDB ni consommer de tentative ; donner le lien en disant qu'il n'a **pas** été
   vérifié. Sur Scalingo, le navigateur est installé au build par `bin/post_compile` : son absence
   signale un build à reprendre.
