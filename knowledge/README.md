@@ -133,6 +133,14 @@ WHERE date_candidature < CURRENT_DATE - INTERVAL '30 days'
 GROUP BY 1
 ```
 
+### Lire un modèle statistique
+
+- Un odds ratio (OR) multiplie une **cote** (p / (1 − p)), pas une probabilité : OR = 2 fait passer une probabilité de 50 % à 67 %, pas à 100 %. Donner l'effet en probabilité à partir d'une base citée, sinon écrire « la cote est multipliée par ».
+- Variable en logarithme népérien : l'effet d'un doublement est OR^ln(2) (OR^0,693), pas OR.
+- Un coefficient décrit une association, toutes choses égales dans le modèle, pas une cause.
+
+Exemple : « À autres variables égales, quand la taille de la structure double, la cote d'acceptation est multipliée par 1,3 (OR = 1,46 sur le logarithme ; 1,46^0,693 = 1,30). »
+
 ### Jointures et filtres multiples
 
 #### Risque de confusion linguistique
