@@ -1,0 +1,230 @@
+"""Le menu de gauche, replié en une colonne d'icônes tant qu'un tableau de bord est ouvert à côté de la conversation."""
+
+import re
+import uuid
+from collections.abc import Iterator
+
+import pytest
+from playwright.sync_api import Locator, Page, expect
+
+from lib.dashboards import create_dashboard
+from tests.dashboard_files import INDEX, SCRIPT, STYLE, drop_dashboard, serve
+
+pytestmark = pytest.mark.browser
+
+RAIL = 64
+LONG_ANSWER = "\n\n".join(f"Paragraphe {n}. " + "Du texte qui passe à la ligne. " * 20 for n in range(40))
+
+# Why: chaque image peinte dit la largeur du menu et le bord de la page ; un saut au chargement s'y voit.
+RECORD_FRAMES = """
+  window.painted = [];
+  const look = () => {
+    const menu = document.getElementById('sidebar');
+    const page = document.getElementById('section-explorations');
+    if (menu && page) window.painted.push([menu.offsetWidth, page.getBoundingClientRect().left]);
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+"""
+
+
+@pytest.fixture
+def dashboard() -> Iterator[str]:
+    slug = f"e2e-menu-{uuid.uuid4().hex[:8]}"
+    create_dashboard(
+        slug=slug,
+        title="Candidatures par département",
+        description="e2e",
+        website=None,
+        category=None,
+        tags=[],
+        has_cron=False,
+        first_author_email="e2e@inclusion.gouv.fr",
+        created_in_conversation_id=None,
+    )
+    serve(slug, {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
+    yield slug
+    drop_dashboard(slug)
+
+
+@pytest.fixture(autouse=True)
+def wide_screen(page: Page) -> None:
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def fold_button(page: Page) -> Locator:
+    return page.get_by_role("button", name="Menu principal")
+
+
+def expect_folded(page: Page) -> None:
+    expect(page.locator("#sidebar")).to_have_css("width", f"{RAIL}px")
+    expect(fold_button(page)).to_have_attribute("aria-expanded", "false")
+    assert page.locator("#main").bounding_box()["x"] == RAIL
+
+
+def expect_as_usual(page: Page) -> None:
+    expect(page.locator("#sidebar")).to_have_css("width", "320px")
+    expect(fold_button(page)).to_have_count(0)
+    expect(page.locator(".sidebar-tools")).to_be_visible()
+    assert page.locator("#main").bounding_box()["x"] == 320
+
+
+def focused_after_tabs(page: Page, count: int) -> list[str]:
+    """Ce que la touche Tab atteint depuis le logo, nommé par son adresse ou son identifiant."""
+    page.locator(".sidebar-brand").focus()
+    reached = []
+    for _ in range(count):
+        page.keyboard.press("Tab")
+        reached.append(page.evaluate("document.activeElement.getAttribute('href') || document.activeElement.id"))
+    return reached
+
+
+def test_the_menu_folds_when_a_dashboard_opens_and_comes_back_when_it_closes(
+    conversation: str, page: Page, dashboard: str
+):
+    expect_as_usual(page)
+    width = page.locator("#main").bounding_box()["width"]
+
+    page.evaluate(f"openDashboard('{dashboard}')")
+
+    expect_folded(page)
+    assert page.locator("#main").bounding_box()["width"] == width + 320 - RAIL
+    expect(page.locator("#sidebar-recents")).to_be_hidden()
+    expect(page.locator(".sidebar-tools")).to_be_hidden()
+
+    page.locator("#dashboardClose").click()
+    expect_as_usual(page)
+
+
+def test_the_choice_is_kept_for_the_next_dashboard(visit, page: Page, dashboard: str):
+    visit(f"/c/new?tdb={dashboard}")
+    expect_folded(page)
+
+    fold_button(page).click()
+    expect(fold_button(page)).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("#sidebar")).to_have_css("width", "320px")
+    expect(page.locator(".sidebar-tools")).to_be_visible()
+
+    visit("/dashboards")
+    expect_as_usual(page)
+    page.locator(f'a[href="/c/new?tdb={dashboard}"]').click()
+    expect(fold_button(page)).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("#sidebar")).to_have_css("width", "320px")
+
+    fold_button(page).click()
+    page.reload(wait_until="domcontentloaded")
+    expect_folded(page)
+
+
+def test_another_page_has_the_menu_as_usual(conversation: str, page: Page, dashboard: str):
+    page.evaluate(f"openDashboard('{dashboard}')")
+    expect_folded(page)
+
+    page.locator("#nav-primary").get_by_role("link", name="Tableaux de bord").click()
+    expect(page).to_have_url(re.compile("/dashboards$"))
+    expect_as_usual(page)
+
+    page.go_back()
+    expect(page).to_have_url(re.compile(rf"/c/{conversation}\?tdb={dashboard}$"))
+    expect_folded(page)
+
+
+def test_the_keyboard_goes_through_the_rail_and_unfolds_it(visit, page: Page, dashboard: str):
+    visit(f"/c/new?tdb={dashboard}")
+    expect_folded(page)
+
+    links = ["/c/new", "/conversations?show=convos", "/conversations?show=reports", "/dashboards"]
+    reached = focused_after_tabs(page, 6)
+    assert reached[:5] == ["menuFold", *links]
+    assert page.evaluate("!document.getElementById('sidebar').contains(document.activeElement)")
+
+    link = page.get_by_role("link", name="Rapports", exact=True).first
+    link.focus()
+    expect(link.locator("span")).to_have_css("opacity", "1")
+    assert link.locator("span").bounding_box()["x"] > RAIL
+
+    fold_button(page).focus()
+    page.keyboard.press("Enter")
+    expect(fold_button(page)).to_have_attribute("aria-expanded", "true")
+    expect(fold_button(page)).to_be_focused()
+    assert "/sources" in focused_after_tabs(page, 30)
+
+
+def test_the_first_paint_is_the_one_that_stays(conversation: str, page: Page, dashboard: str):
+    page.evaluate(f"openDashboard('{dashboard}')")
+    expect_folded(page)
+    page.add_init_script(RECORD_FRAMES)
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(page.locator(".dashboard-frame.is-shown")).to_have_count(1, timeout=15000)
+    assert page.evaluate("[...new Set(window.painted.map(String))]") == [f"{RAIL},{RAIL}"]
+
+
+def test_coming_back_paints_the_conversation_once(conversation: str, page: Page, dashboard: str):
+    page.evaluate(f"openDashboard('{dashboard}')")
+    expect_folded(page)
+    page.locator("#nav-primary").get_by_role("link", name="Nouvelle conversation").click()
+    expect(page).to_have_url(re.compile("/c/new$"))
+    expect_as_usual(page)
+    page.evaluate(RECORD_FRAMES.replace("if (menu && page)", "if (page?.querySelector('.event-user'))"))
+
+    page.go_back()
+
+    expect_folded(page)
+    assert page.evaluate("[...new Set(window.painted.map(([, left]) => left))]") == [RAIL]
+
+
+def test_what_is_being_read_stays_in_place(conversation: str, ask, page: Page, dashboard: str):
+    ask(LONG_ANSWER)
+    paragraph = page.locator(".event-final-answer").last.locator("p", has_text="Paragraphe 20.")
+    expect(paragraph).to_be_attached(timeout=15000)
+    page.evaluate(f"openDashboard('{dashboard}')")
+    expect_folded(page)
+    expect(page.locator("#chatCancelBtn")).to_be_hidden()
+    paragraph.evaluate("p => p.scrollIntoView({block: 'start'})")
+    top = paragraph.bounding_box()["y"]
+
+    for expanded in ("true", "false"):
+        fold_button(page).click()
+        expect(fold_button(page)).to_have_attribute("aria-expanded", expanded)
+        page.wait_for_timeout(300)
+        assert paragraph.bounding_box()["y"] == pytest.approx(top, abs=2)
+
+
+def test_what_is_being_read_stays_in_place_when_a_dashboard_opens_and_closes(
+    conversation: str, ask, page: Page, dashboard: str
+):
+    ask(LONG_ANSWER)
+    paragraph = page.locator(".event-final-answer").last.locator("p", has_text="Paragraphe 20.")
+    expect(paragraph).to_be_attached(timeout=15000)
+    expect(page.locator("#chatCancelBtn")).to_be_hidden()
+    page.locator("#chatInput").click()
+    paragraph.evaluate("p => p.scrollIntoView({block: 'start'})")
+    top = paragraph.bounding_box()["y"]
+
+    page.evaluate(f"void openDashboard('{dashboard}')")
+    expect_folded(page)
+    assert paragraph.bounding_box()["y"] == pytest.approx(top, abs=2)
+
+    page.locator("#dashboardClose").click()
+    expect_as_usual(page)
+    assert paragraph.bounding_box()["y"] == pytest.approx(top, abs=2)
+
+
+def test_without_motion_the_menu_folds_at_once(visit, page: Page, dashboard: str):
+    page.emulate_media(reduced_motion="reduce")
+    visit(f"/c/new?tdb={dashboard}")
+
+    fold_button(page).click()
+
+    assert page.locator("#sidebar").bounding_box()["width"] == 320
+
+
+def test_a_narrow_screen_keeps_its_own_menu(visit, page: Page, dashboard: str):
+    page.set_viewport_size({"width": 800, "height": 900})
+    visit(f"/c/new?tdb={dashboard}")
+
+    expect(page.locator("#dashboardSwitch")).to_be_visible()
+    expect(page.locator("#menuFold")).to_be_hidden()
+    assert page.locator("#main").bounding_box()["x"] == 0
