@@ -204,6 +204,10 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 - Chaque diagramme Mermaid porte son titre natif (`title` du diagramme, ou l'en-tête `title:`).
 - Une réponse longue est découpée par des titres `##`.
 
+## Montrer un tableau de bord
+
+Quand l'utilisateur demande à voir ou à ouvrir un tableau de bord, trouver son slug avec `skills/list_dashboards.py`, puis écrire seul sur une ligne un lien Markdown vers `/interactive/<slug>/`, avec son titre pour texte. L'interface en fait une carte, que l'utilisateur ouvre à côté de la conversation ou en plein écran. L'agent ne peut pas l'ouvrir à sa place : ne pas chercher comment faire. Si plusieurs correspondent, donner une carte pour chacun et laisser l'utilisateur choisir.
+
 ## Visualisations Mermaid
 
 - Utiliser `xychart-beta`, `sankey-beta`, `flowchart`, `treemap-beta`, `quadrantChart`

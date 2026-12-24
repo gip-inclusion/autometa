@@ -376,6 +376,40 @@ def test_the_address_follows_the_variant_shown(conversation: str, page: Page, da
     expect(settled(page).locator("#q")).to_have_text("nord")
 
 
+def test_a_dashboard_alone_on_its_line_has_a_card(conversation: str, ask, page: Page, dashboard: str):
+    link = f"[le tableau](/interactive/{dashboard}/)"
+    bare = f"/interactive/{dashboard}/"
+    ask(f"Voici :\n\n{link}\n\nou {link} dans une phrase, ou {bare}, ou [ailleurs](/interactive/dossier-inconnu/)")
+    answer = page.locator(".event-final-answer").last
+    card = answer.locator(".dashboard-card")
+    expect(card).to_have_count(1, timeout=15000)
+    expect(card).to_contain_text("Candidatures par département")
+    expect(card).to_contain_text("Par e2e@inclusion.gouv.fr")
+    expect(answer.get_by_role("link", name=bare, exact=True)).to_be_visible()
+    live = card.evaluate("card => card.outerHTML")
+    copied = answer.evaluate("a => { getSelection().selectAllChildren(a); return getSelection().toString(); }")
+    assert (
+        "le tableau" in copied.split("ou le tableau")[0] and "Ouvrir à côté" not in copied and "Par e2e" not in copied
+    )
+
+    with page.context.expect_page() as full:
+        card.get_by_role("link", name="Plein écran").click()
+    expect(full.value).to_have_url(re.compile(rf"/interactive/{dashboard}/$"))
+    full.value.close()
+    expect(page.locator("#dashboardPanel")).to_be_hidden()
+
+    card.get_by_role("link", name="Ouvrir à côté").click()
+    expect(panel(page).locator("#version")).to_have_text("version 1")
+
+    update_dashboard(slug=dashboard, updater_email="e2e@inclusion.gouv.fr", is_archived=True)
+    page.reload(wait_until="domcontentloaded")
+    expect(card).to_contain_text("Archivé")
+    assert (
+        live.split("dashboard-card-owner")[0]
+        == card.evaluate("card => card.outerHTML").split("dashboard-card-owner")[0]
+    )
+
+
 def test_the_owner_is_named_to_the_reader_and_to_the_agent(conversation: str, ask, page_as, page: Page, dashboard: str):
     opened(page, dashboard)
     expect(page.locator("#dashboardOwner")).to_have_text("Par e2e@inclusion.gouv.fr")
@@ -1110,6 +1144,19 @@ def test_a_page_is_shown_once_loaded_and_what_its_reader_sets_at_once_is_kept(
 
     expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
     expect(panel(page).get_by_label("Commentaire")).to_have_value("lu trop vite")
+
+
+def test_a_card_opens_a_tab_where_the_page_has_no_panel(conversation: str, ask, page: Page, dashboard: str):
+    ask(f"Voici :\n\n/interactive/{dashboard}/")
+    beside = page.locator(".dashboard-card").get_by_role("link", name="Ouvrir à côté")
+    expect(beside).to_be_visible(timeout=15000)
+    page.locator("#dashboardPanel").evaluate("panel => panel.remove()")
+
+    with page.context.expect_page() as tab:
+        beside.click()
+
+    expect(tab.value).to_have_url(re.compile(rf"/interactive/{dashboard}/$"))
+    expect(page).to_have_url(re.compile(rf"/c/{conversation}$"))
 
 
 # Une horloge, qui ne laisse jamais la page immobile, et un calendrier qui remplit son champ par un script.

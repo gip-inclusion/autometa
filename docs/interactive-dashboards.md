@@ -711,7 +711,7 @@ Un dashboard peut être modifié depuis n'importe quelle conversation, du moment
 
 ### À côté de la conversation
 
-« Discuter » (liste et fiche des tableaux de bord) ouvre une conversation avec le tableau de bord à côté ; un lien `/interactive/<slug>/` cliqué dans une conversation l'y ouvre aussi.
+« Discuter » (liste et fiche des tableaux de bord) ouvre une conversation avec le tableau de bord à côté ; un lien `/interactive/<slug>/` cliqué dans une conversation l'y ouvre aussi. Seul sur sa ligne ou dans son élément de liste, le lien d'un tableau de bord déclaré, ou son adresse nue, s'affiche comme une carte (titre, propriétaire, « Ouvrir à côté », « Plein écran ») ; dans une phrase, c'est un lien. La carte d'une déclinaison ajoute au titre le texte du lien.
 
 L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q=<jeton>` pour une déclinaison) : l'enregistrer ou l'envoyer rouvre le tableau de bord à côté ; sans elle, rien ne s'ouvre. Les filtres et le défilement ne sont gardés que dans l'onglet.
 
