@@ -361,6 +361,9 @@ MATOMO_TAG_MANAGER_CONTAINER_ID = os.getenv("MATOMO_TAG_MANAGER_CONTAINER_ID", "
 
 
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "minishlab/potion-multilingual-128M")
+# Why: pinned so the web process and the nightly job read the same files, and a new upload on the Hub changes nothing
+# until a pull request moves this revision.
+EMBEDDING_MODEL_REVISION = os.environ.get("EMBEDDING_MODEL_REVISION", "73908c3438cf03b6a01bcb9611d62b23d0726f08")
 EMBEDDING_BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", "32"))
 EMBEDDING_CRON_LIMIT = int(os.environ.get("EMBEDDING_CRON_LIMIT", "1000"))
 SIMILAR_CONVERSATIONS_MAX_DISTANCE = float(os.environ.get("SIMILAR_CONVERSATIONS_MAX_DISTANCE", "0.75"))

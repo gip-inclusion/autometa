@@ -10,6 +10,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
 from markupsafe import Markup
+from sqlalchemy.exc import OperationalError
 from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
@@ -324,12 +325,22 @@ def conversations(
     active_authors = [a for a in author if a in existing_authors]
 
     items = []
+    search_interrupted = False
 
     # Conversations
     if show_convos:
         if q:
+            try:
+                found = store.search_conversation_ids_by_keyword(
+                    q, readable, user_id=filter_user, limit=100, member=member
+                )
+            except OperationalError as error:
+                # 57014 : requête annulée par le délai que le store fixe à la recherche.
+                if error.orig.pgcode != "57014":
+                    raise
+                found, search_interrupted = [], True
             conversations_with_tags = store.list_ranked_conversations_with_tags(
-                store.search_conversation_ids_by_keyword(q, readable, user_id=filter_user, limit=100, member=member),
+                found,
                 readable,
                 user_id=filter_user,
                 member=member,
@@ -473,6 +484,7 @@ def conversations(
             "show": show,
             "everything": everything and access.is_admin(user_email),
             "q": q,
+            "search_interrupted": search_interrupted,
             **data,
         },
     )
