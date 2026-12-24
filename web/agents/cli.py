@@ -456,6 +456,10 @@ class CLIBackend(AgentBackend):
                         child_span.end()
                 self._processes.pop(conversation_id, None)
                 outcome["memory_kill"] = self._memory_kills.pop(conversation_id, None)
+                # Why: lu et effacé ici, même quand le flux est fermé avant sa fin ; resté, il ferait passer pour une
+                # annulation le prochain arrêt de cette conversation par le système.
+                cancelled = conversation_id in self._cancelled
+                self._cancelled.discard(conversation_id)
                 if process.returncode is None:
                     await self._stop(process)
                 try:
@@ -495,7 +499,7 @@ class CLIBackend(AgentBackend):
                 yield held_limit
 
             # Why: a signal is ours on cancel or memory guard, otherwise the system (memory, restart) sent it.
-            if received and conversation_id not in self._cancelled and outcome["memory_kill"] is None:
+            if received and not cancelled and outcome["memory_kill"] is None:
                 outcome["killed"] = {"signal": received, "memory": memory_introspect.container_memory()}
                 logger.error(
                     "CLI tué par le système : conversation=%s signal=%s memoire_conteneur=%s",
@@ -503,7 +507,6 @@ class CLIBackend(AgentBackend):
                     received,
                     outcome["killed"]["memory"],
                 )
-            self._cancelled.discard(conversation_id)
 
             if process.returncode != 0:
                 stderr_tail = stderr_str[-2000:] if len(stderr_str) > 2000 else stderr_str

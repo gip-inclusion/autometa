@@ -799,6 +799,23 @@ def test_a_cli_we_cancelled_is_not_reported_as_killed_by_the_system(stub_config,
     assert backend._cancelled == set()
 
 
+def test_a_system_kill_after_a_cancel_whose_stream_was_closed_early_is_still_reported(stub_config, mocker):
+    mocker.patch("web.agents.cli.memory_introspect.container_memory", return_value=MEMOIRE)
+    backend = make_backend()
+    stub_config(f"{ASSISTANT_LINE}\nsleep 30")
+
+    async def cancelled_then_closed():
+        stream = backend.send_message(conversation_id="c1", message="salut", history=[])
+        await anext(stream)
+        await backend.cancel("c1")
+        await stream.aclose()
+
+    asyncio.run(cancelled_then_closed())
+    stub_config("kill -KILL $$")
+
+    assert "tué par le système (signal 9" in collect_messages(backend)[-1].content
+
+
 def test_cancel_marks_the_conversation_as_cancelled_by_us(mocker):
     mocker.patch("web.agents.cli.process_tree.kill_tree")
     backend = make_backend()
