@@ -109,7 +109,7 @@ def start_conversation(page: Page, visit: Callable[[str], None], ask: Callable[[
 
 def leave_for_conversations(page: Page) -> None:
     """Ouvre la liste des conversations, jusqu'à ce que la page y soit installée."""
-    page.locator("#nav-primary a[href='/conversations?show=convos']").click()
+    page.locator("#nav-primary a[href='/conversations']").click()
     expect(page.locator("#rechercherSearchInput")).to_be_visible()
     # Why: htmx installe la page un instant après l'avoir échangée ; elle n'a plus alors de conversation en cours.
     page.wait_for_function("currentConversationId === null")
