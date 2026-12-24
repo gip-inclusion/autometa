@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from botocore.exceptions import EndpointConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from web import s3
 from web.sync_to_s3 import watch_loop
@@ -77,13 +78,14 @@ def test_sync_file_skips_atomic_write_temporaries_and_bytecode(tmp_path, mocker,
     assert upload.called is uploaded
 
 
-def run_watcher_with_restore(mocker, interactive, after_restore=lambda: None):
+def run_watcher_with_restore(mocker, interactive, after_restore=lambda: None, redis_client=None):
     """Run three watcher scans with a restore landing after the first, and return the uploaded paths."""
     mocker.patch("web.config.INTERACTIVE_DIR", interactive)
     mocker.patch.dict("web.sync_to_s3.restored_mtimes", clear=True)
     mocker.patch("web.s3.interactive.list_files", return_value=[{"path": "app1/cron.py", "size": 3}])
     mocker.patch("web.s3.interactive.download", return_value=b"old")
     upload = mocker.patch("web.s3.interactive.upload", return_value=True)
+    mocker.patch("web.sync_to_s3.redis.Redis.from_url", redis_client or mocker.MagicMock())
 
     def restore():
         restore_interactive_from_s3()
@@ -156,3 +158,34 @@ def test_a_file_vanishing_mid_scan_neither_stops_the_watcher_nor_sends_back_a_re
     uploaded = run_watcher_with_restore(mocker, interactive)
 
     assert uploaded == set()
+
+
+def test_each_dashboard_whose_files_reached_s3_is_announced_once(tmp_path, mocker):
+    interactive = tmp_path / "interactive"
+    interactive.mkdir()
+
+    def write_files():
+        for name in ("app1/index.html", "app1/app.js", "app2/index.html", "export.csv"):
+            (interactive / name).parent.mkdir(exist_ok=True)
+            (interactive / name).write_text("x")
+        s3.interactive.upload.side_effect = lambda path, *_: not path.startswith("app2/")
+
+    redis_client = mocker.MagicMock()
+    run_watcher_with_restore(mocker, interactive, write_files, redis_client)
+
+    publish = redis_client.return_value.__enter__.return_value.publish
+    assert publish.call_args_list == [mocker.call("autometa:dashboards", "app1")]
+
+
+def test_a_redis_out_of_reach_does_not_stop_the_watcher(tmp_path, mocker):
+    interactive = tmp_path / "interactive"
+    interactive.mkdir()
+
+    uploaded = run_watcher_with_restore(
+        mocker,
+        interactive,
+        lambda: (interactive / "app1" / "app.js").write_text("x"),
+        mocker.MagicMock(side_effect=RedisConnectionError("redis")),
+    )
+
+    assert uploaded == {"app1/app.js"}

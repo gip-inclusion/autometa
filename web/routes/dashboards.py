@@ -1,8 +1,10 @@
 """Dashboard management screen routes."""
 
 import logging
+from datetime import timedelta
 from typing import Annotated
 
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -18,7 +20,7 @@ from web.cron import DASHBOARD_BATCH, cadence, get_last_runs, next_cron_run
 from web.database import store
 from web.db import get_db
 from web.deps import get_current_user, templates
-from web.helpers import format_future_date, format_relative_date
+from web.helpers import format_future_date, format_relative_date, utcnow
 from web.models import DashboardPublication, Tag
 from web.publications import (
     BLOCKED_CODES,
@@ -215,6 +217,31 @@ def dashboard_variants(slug: Slug, user_email: str = Depends(get_current_user)):
     if store.get_dashboard(slug) is None:
         return JSONResponse({"error": "Dashboard not found"}, status_code=404)
     return {"slug": slug, "variants": variants_with_links(slug, list_publications(slug))}
+
+
+@router.get("/api/dashboards/{slug}/version", dependencies=[can("read", "dashboard")])
+def dashboard_version(slug: Slug, user_email: str = Depends(get_current_user)):
+    """Ce qui est servi d'un TDB, lu sur S3 : l'ETag de chaque fichier, et ceux qu'un navigateur peut encore garder périmés."""
+    dashboard = store.name_dashboards([slug]).get(slug)
+    if dashboard is None:
+        return JSONResponse({"error": "Tableau de bord introuvable."}, status_code=404)
+    try:
+        stored = s3.interactive.list_files(f"{slug}/", raise_errors=True)
+    except (ClientError, BotoCoreError) as error:
+        logger.warning("Files of a dashboard could not be listed: %s", error)
+        return JSONResponse({"error": "Stockage injoignable."}, status_code=503)
+    # Why: un script n'est jamais servi, le changer ne change rien à la page.
+    served = {f["path"].removeprefix(f"{slug}/"): f for f in stored if not f["path"].endswith(".py")}
+    # Why: /interactive/ laisse un navigateur garder un fichier une heure (web/app.py, serve_interactive).
+    kept_since = utcnow() - timedelta(hours=1)
+    return {
+        "slug": slug,
+        "title": dashboard.title,
+        "owner": "vous" if dashboard.is_owned_by(user_email) else dashboard.owner,
+        "persists": dashboard.persists,
+        "files": {path: f["etag"] for path, f in served.items()},
+        "recent": [path for path, f in served.items() if f["last_modified"] > kept_since],
+    }
 
 
 @router.get("/dashboards/{slug}/edit", dependencies=[can("read", "dashboard")])
