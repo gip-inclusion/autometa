@@ -565,10 +565,10 @@ def test_a_text_never_sent_outlives_a_reload_and_a_new_version(
     conversation: str, page: Page, dashboard: str, sent: list, declared: bool
 ):
     shown = saving(page, dashboard, WITH_BUTTONS, declared=declared)
-    shown.locator("#b").press_sequentially("12")
     shown.locator("#a").press_sequentially("120")
     with page.expect_response("**/api/query"):
         shown.get_by_role("button", name="Garder a").click()
+    shown.locator("#b").press_sequentially("12")
 
     page.reload(wait_until="domcontentloaded")
     expect(settled(page).locator("#b")).to_have_value("12")
@@ -582,6 +582,70 @@ def test_a_text_never_sent_outlives_a_reload_and_a_new_version(
     assert sent == [["a", "120"]]
 
 
+LOST = "Vos changements non enregistrés seront perdus"
+# Tout l'état de la page part d'un bloc, en JSON dans un paramètre.
+AS_ONE_BLOCK = SAVES % "".join(
+    f"""<input id="{key}" onchange="save('note', JSON.stringify({{a: a.value, b: b.value}}))">""" for key in "ab"
+)
+# Le texte est transformé avant de partir : rien ne dit s'il est enregistré.
+IN_CAPITALS = SAVES % """<input id="a" onchange="save('a', this.value.toUpperCase())">"""
+
+
+@pytest.mark.parametrize("html", [AS_ONE_BLOCK, IN_CAPITALS], ids=["en un bloc", "transformé"])
+def test_a_text_that_may_be_saved_is_not_laid_back(
+    conversation: str, page: Page, dashboard: str, sent: list, html: str
+):
+    shown = saving(page, dashboard, html)
+    shown.locator("#a").press_sequentially("mien")
+    with page.expect_response("**/api/query"):
+        shown.locator("#version").click()
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(settled(page).locator("#a")).to_have_value("")
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["déclaré", "non déclaré"])
+def test_a_comment_in_a_field_added_since_the_page_was_loaded_is_told_lost(
+    conversation: str, page: Page, dashboard: str, declared: bool
+):
+    html = (
+        SAVES
+        % """<div id="place"></div><button onclick="place.innerHTML = '<textarea id=note></textarea>'">Commenter</button>"""
+    )
+    shown = saving(page, dashboard, html, declared=declared)
+    shown.get_by_role("button", name="Commenter").click()
+    shown.locator("#note").press_sequentially("brouillon")
+    shown.locator("#version").click()
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.locator("#dashboardNote")).to_have_text(LOST, timeout=25000)
+    expect(shown.locator("#note")).to_have_value("brouillon")
+
+
+def test_a_choice_refused_after_an_earlier_one_was_accepted_is_told_lost(conversation: str, page: Page, dashboard: str):
+    held = []
+
+    def answer(route: Route) -> None:
+        if not held:
+            return held.append(route)
+        route.fulfill(status=502)
+        held[0].fulfill(json={})
+
+    page.route("**/api/query", answer)
+    html = SAVES % """<select id="etat" onchange="save('etat', this.value)"><option>0<option>1<option>2</select>"""
+    shown = saving(page, dashboard, html)
+    shown.locator("#version").click()
+    shown.locator("#etat").select_option("1")
+    shown.locator("#etat").select_option("2")
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.locator("#dashboardNote")).to_have_text(LOST, timeout=25000)
+
+
 def test_a_choice_the_server_refused_is_told_lost(conversation: str, page: Page, dashboard: str, sent: list):
     shown = saving(page, dashboard, WITH_BUTTONS)
     shown.locator("#version").click()
@@ -591,7 +655,7 @@ def test_a_choice_the_server_refused_is_told_lost(conversation: str, page: Page,
 
     change(page, dashboard, {"index.html": WITH_BUTTONS.replace("version 1", "version 2")})
 
-    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus", timeout=25000)
+    expect(page.locator("#dashboardNote")).to_have_text(LOST, timeout=25000)
 
     page.get_by_role("button", name="Afficher quand même la nouvelle version").click()
 
@@ -610,7 +674,7 @@ def test_a_draft_whose_field_becomes_one_of_several_is_told_lost(conversation: s
 
     change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
 
-    expect(page.locator("#dashboardNote")).to_have_text("Vos changements non enregistrés seront perdus", timeout=25000)
+    expect(page.locator("#dashboardNote")).to_have_text(LOST, timeout=25000)
 
 
 @pytest.mark.parametrize("html", [TWO_FIELDS, WITH_BUTTONS], ids=["enregistré en quittant", "jamais envoyé"])

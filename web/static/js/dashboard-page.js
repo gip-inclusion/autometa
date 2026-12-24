@@ -257,7 +257,9 @@ function startOfDashboard(frame) {
 function changedInDashboard({ frame }) {
   const state = readDashboard(frame);
   const start = startOfDashboard(frame);
-  const drafts = new Set(draftsOf(frame));
+  const { unsaved } = dashboardRecords.get(frame);
+  // Why: a text that may have been saved, laid back, could be saved again over what someone else wrote since.
+  const drafts = new Set(draftsOf(frame).filter((field) => !unsaved.get(field).doubtful));
   const written = new Set(
     dashboardControls(frame.contentDocument)
       .filter(({ control }) => drafts.has(control))
@@ -354,7 +356,7 @@ async function restoreDashboard(frame, state) {
     }
     if (draft) {
       record.changed.add(key);
-      record.unsaved.add(control);
+      record.unsaved.set(control, {});
     }
     if (state.wrote) continue;
     control.dispatchEvent(new Event('input', { bubbles: true }));
@@ -405,18 +407,18 @@ function watchPage(frame, record) {
   const pageFetch = view.fetch;
   view.fetch = (...args) => {
     const writes = mayWrite(...args);
-    if (writes) noteWrite(record);
+    const carried = writes && noteWrite(record);
     const answer = pageFetch.apply(view, args);
     record.waiting++;
     answer.then(
       (response) => {
         record.waiting--;
         if (!response.ok) record.errors.push(`${response.status} ${response.url.split('?')[0]}`);
-        if (writes) noteAnswer(record, response.ok, args[1]?.body);
+        if (writes) noteAnswer(record, carried, response.ok, args[1]?.body);
       },
       () => {
         record.waiting--;
-        if (writes) noteAnswer(record, false);
+        if (writes) noteAnswer(record, carried, false, args[1]?.body);
       },
     );
     return answer;
@@ -430,8 +432,8 @@ function watchPage(frame, record) {
   view.XMLHttpRequest.prototype.send = function (body) {
     const { address, method } = asked.get(this) ?? {};
     if (mayWrite(address, { method, body })) {
-      noteWrite(record);
-      this.addEventListener('loadend', () => noteAnswer(record, this.status > 0 && this.status < 400, body));
+      const carried = noteWrite(record);
+      this.addEventListener('loadend', () => noteAnswer(record, carried, this.status > 0 && this.status < 400, body));
     }
     return pageSend.call(this, body);
   };
@@ -482,57 +484,67 @@ function typedText(field) {
 }
 
 /**
- * Take as saved what a page sent once it was accepted: the texts it holds, and every choice, whose value may be sent
- * under another form, unless a write was refused, which may be any choice's
+ * Take the answer to a write: what its reader had set before it left is saved if it was accepted. Why: a choice may be
+ * sent under another form, so any accepted write is taken for its own; a text is looked for, and one not found may
+ * have been sent all the same, unless a refused write showed that its page sends it as it is.
  */
-function noteSaved(record, body) {
-  for (const field of record.unsaved) {
+function noteAnswer(record, carried, accepted, body) {
+  for (const [field, entry] of carried) {
+    if (record.unsaved.get(field) !== entry) continue;
     const text = typedText(field);
-    if (text === null ? record.refused : typeof body === 'string' && !holdsValue(body, text)) continue;
-    record.unsaved.delete(field);
+    const found = text === null || holdsValue(String(body ?? ''), text);
+    if (!accepted) entry.refused ||= found;
+    else if (text === null ? !entry.refused : found) record.unsaved.delete(field);
+    else entry.doubtful = !entry.refused;
   }
 }
 
 // Why: a text found inside a longer one was not sent.
 function holdsValue(body, text) {
   const bare = /^\d+$/.test(text) && new RegExp(`(?<=[:,[]\\s*)${text}(?=\\s*[,\\]}])`).test(body);
-  return bare || body.includes(JSON.stringify(text));
+  const quoted = JSON.stringify(text);
+  const forms = [quoted, JSON.stringify(quoted).slice(1, -1), `'${text.replaceAll("'", "''")}'`];
+  return bare || forms.some((form) => body.includes(form));
 }
 
 /**
- * The texts its reader wrote in a page that it has not sent. Why: a field emptied or taken away by its page once saved
- * holds nothing any more.
+ * The texts its reader wrote in a page that it has not sent, as far as can be told. Why: a field emptied or taken away
+ * by its page once saved holds nothing any more.
  */
 function draftsOf(frame) {
   const { unsaved } = dashboardRecords.get(frame);
-  return [...unsaved].filter((field) => field.isConnected && typedText(field));
+  return [...unsaved.keys()].filter((field) => field.isConnected && typedText(field));
+}
+
+// Why: what is written there is no filter, whether or not the page has a way to save it.
+function isComment(field) {
+  return field.isContentEditable || field.tagName === 'TEXTAREA';
 }
 
 /**
  * Whether taking a page away would lose something its reader set: not saved, as far as can be told, nor put back
  */
-function wouldLose(frame) {
+function wouldLose({ frame }) {
   const { unsaved, wrote } = dashboardRecords.get(frame);
-  const named = new Set(
-    dashboardControls(frame.contentDocument)
-      .filter(({ key }) => key)
-      .map(({ control }) => control),
+  const { controls } = startOfDashboard(frame);
+  const kept = new Set(toPutBack(changedInDashboard({ frame })).set.map(({ key }) => key));
+  // Why: a text brought back to what it was is no loss.
+  const safe = dashboardControls(frame.contentDocument).filter(
+    ({ control, key }) => key && (kept.has(key) || controls.get(key) === JSON.stringify(control.value)),
   );
-  const chosen = [...unsaved].some((field) => field.isConnected && typedText(field) === null);
-  return (wrote && chosen) || draftsOf(frame).some((field) => !named.has(field));
-}
-
-function noteAnswer(record, accepted, body) {
-  if (accepted) noteSaved(record, body);
-  else record.refused = true;
+  const found = new Set(safe.map(({ control }) => control));
+  const chosen = [...unsaved.keys()].some((field) => field.isConnected && typedText(field) === null);
+  return (wrote && chosen) || draftsOf(frame).some((field) => !found.has(field));
 }
 
 /**
- * Note that a page writes. Why: which of its fields it saved cannot be told for sure, so none is played again after.
+ * Note that a page writes, and what its reader had set by then. Why: which of its fields it saved cannot be told for
+ * sure, so none is played again after.
  */
 function noteWrite(record) {
   if (record.clicked) record.beyond.add(record.clicked);
   if (record.acted || record.changed.size) record.wrote = true;
+  return [...record.unsaved];
 }
 
 function noteTyping(frame, record, field, byReader) {
@@ -541,7 +553,7 @@ function noteTyping(frame, record, field, byReader) {
   if (!byReader) return;
   // Why: leaving a field says once more that it changed, after the page may have saved it.
   const value = `${field.checked}${field.value ?? field.textContent}`;
-  if (record.values.get(field) !== value) record.unsaved.add(field);
+  if (record.values.get(field) !== value) record.unsaved.set(field, {});
   record.values.set(field, value);
   if (key && !record.start) record.touched.add(key);
 }
@@ -583,10 +595,10 @@ function recordPage(frame, { late = false } = {}) {
     touched: new Set(), // the keys its reader changed before its start was known
     beyond: new Set(), // the keys of the buttons seen doing more than choosing
     changed: new Set(), // the keys of the fields changed since it was loaded
-    unsaved: new Set(), // the fields its reader changed and that it has not saved, as far as can be told
+    unsaved: new Map(), // the fields its reader changed and that it has not saved, as far as can be told, each with
+    // whether a write of it was refused, and whether one may have saved it
     values: new WeakMap(), // what its reader last put in each field
     wrote: false, // whether it wrote something after a change or a click
-    refused: false, // whether one of its writes was refused
   };
   dashboardRecords.set(frame, record);
   if (!page) return;

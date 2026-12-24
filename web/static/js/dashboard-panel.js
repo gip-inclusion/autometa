@@ -53,12 +53,13 @@ function mayPersist(opened) {
 }
 
 /**
- * Whether taking a page away could lose, or save half of, what its reader is writing in it
+ * Whether taking a page away could lose, or save half of, what its reader is writing in it. In a page that saves
+ * nothing, only a comment is worth waiting for.
  */
 function isHeldByReader(opened) {
-  if (!mayPersist(opened)) return false;
+  if (!mayPersist(opened)) return draftsOf(opened.frame).some(isComment) && wouldLose(opened);
   const { set, pressed, wrote } = changedInDashboard(opened);
-  return Boolean(fieldBeingUsed(opened.frame) || wouldLose(opened.frame) || (wrote && (set.length || pressed.length)));
+  return Boolean(fieldBeingUsed(opened.frame) || wouldLose(opened) || (wrote && (set.length || pressed.length)));
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -441,8 +442,10 @@ async function watchDashboard() {
       lookAtDashboard();
     } else if (openedDashboard === opened) {
       opened.offered = isDashboardKnown(opened) && isHeldByReader(opened);
-      opened.warned ||= opened.offered && !fieldBeingUsed(opened.frame) && wouldLose(opened.frame);
-      const said = opened.warned ? 'Vos changements non enregistrés seront perdus' : 'Nouvelle version disponible';
+      opened.warned ||= opened.offered && !fieldBeingUsed(opened.frame) && wouldLose(opened);
+      const resets = isDashboardKnown(opened) && dashboardRecords.get(opened.frame).wrote;
+      const news = resets ? 'Nouvelle version, filtres remis à zéro' : 'Nouvelle version disponible';
+      const said = opened.warned ? 'Vos changements non enregistrés seront perdus' : news;
       dashboardNote(opened.offered ? said : '', { offer: opened.offered, anyway: opened.warned });
       if (!opened.offered) lookAtDashboard();
     }
@@ -538,7 +541,7 @@ async function swapFrames(opened) {
   // Why: asking for the new version leaves the field being typed in; the page saves it, then the new one reads it.
   if (opened.asked) await stillDashboard(old, 1000);
   // Why: what they were writing may be refused only now; they are told once, then their second click is their answer.
-  if (openedDashboard === opened && opened.asked && mayPersist(opened) && !opened.warned && wouldLose(old)) {
+  if (openedDashboard === opened && opened.asked && isHeldByReader(opened) && !opened.warned && wouldLose(opened)) {
     Object.assign(opened, { asked: false, warned: true });
     return false;
   }
