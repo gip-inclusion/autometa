@@ -270,7 +270,7 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
     turn = store.get_thread_messages(conv_id, question_id)
     later = [message_id for message_id, kind, _ in turn if kind == "user" and message_id > question_id]
     # Why: l'alerte de complexité est un message du serveur glissé dans le tour, pas la réponse de l'agent.
-    said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2] != complexity.ALERT_MESSAGE]
+    said = [m for m in turn if m[0] < min(later, default=float("inf")) and m[2].strip() != complexity.ALERT_MESSAGE]
     last = next((m for m in reversed(said) if m[1] in ("assistant", "limit") and m[2].strip()), None)
     # Why: le serveur clôt un tour arrêté, en erreur, sans réponse ou hors budget par une note en italique, message à part ; une
     # limite d'usage par un avis. Le dernier message du tour dit donc s'il a abouti, quoi que l'agent ait écrit avant.

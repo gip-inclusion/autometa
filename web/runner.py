@@ -412,20 +412,21 @@ class TaskRunner:
             # Why: alerte best-effort — une panne Redis/Slack ne doit pas casser la boucle consumer.
             logger.exception("usage-limit Slack alert failed")
 
-    async def _maybe_alert_complexity(self, conv_id: str):
+    def _complexity_note(self, conv_id: str) -> str | None:
+        """L'alerte à écrire sous une réponse si la conversation vient de se révéler complexe, une seule fois."""
         # Why: best-effort suggestion — a failure here must never turn a successful turn into an error.
         try:
             conv = store.get_conversation(conv_id, include_messages=True)
             if not conv or complexity.already_alerted(conv.messages):
-                return
+                return None
             reasons = complexity.evaluate(conv.messages)
             if not reasons:
-                return
+                return None
             logger.info("Conversation %s jugée complexe (%s)", conv_id, ", ".join(reasons))
-            store.add_message(conv_id, "assistant", complexity.ALERT_MESSAGE)
-            await self.notify(conv_id)
+            return complexity.ALERT_MESSAGE
         except Exception:
             logger.exception("complexity alert failed (conv=%s)", conv_id)
+            return None
 
     async def _run_turn(self, running: Running):
         turn = running.turn
@@ -466,6 +467,8 @@ class TaskRunner:
             outcome, note = turn_outcome(end), end.note
             if outcome == EMPTY:
                 note = "*L'agent a terminé sans écrire de réponse.*"
+            elif outcome in (CLEAN, BUDGET):
+                note = "\n\n".join(filter(None, (note, self._complexity_note(conversation_id)))) or None
         except asyncio.CancelledError:
             outcome, note = SHUTDOWN, "*Interrompu (redémarrage serveur).*"
             raise
@@ -599,13 +602,10 @@ class TaskRunner:
                                     level="warning",
                                 )
                                 await backend.cancel(conversation_id)
-                                store.add_message(
-                                    conversation_id,
-                                    "assistant",
+                                notes.append(
                                     f"*Budget de {config.MAX_TOOL_CALLS} appels d'outils dépassé "
-                                    "— arrêt automatique. Relancez avec une question plus ciblée.*",
+                                    "— arrêt automatique. Relancez avec une question plus ciblée.*"
                                 )
-                                await self.notify(conversation_id)
                                 break
                             _close_tool_log()
                             tool_spans.pop()
@@ -683,10 +683,6 @@ class TaskRunner:
                 full_response = " ".join(all_assistant_texts)
                 if full_response:
                     _check_failure(conversation_id, full_response)
-
-                # Why: un tour repris (Arrêter) a déjà son « Interrompu » ; rien ne s'écrit plus sous lui.
-                if not running.revoked:
-                    await self._maybe_alert_complexity(conversation_id)
 
                 span.set_status(Status(StatusCode.OK))
 

@@ -132,7 +132,7 @@ def test_a_turn_that_failed_or_was_stopped_says_so_whatever_the_agent_had_writte
 
 def test_the_complexity_alert_is_neither_the_answer_nor_glued_to_it(mocker, world):
     web, conv_id, question = started(mocker, world)
-    answered(world, conv_id, ("assistant", "La vraie réponse."), ("assistant", complexity.ALERT_MESSAGE))
+    answered(world, conv_id, ("assistant", "La vraie réponse."), ("assistant", f"\n\n{complexity.ALERT_MESSAGE}"))
 
     asyncio.run(slack_ask.finish(web, conv_id, question, LIVE))
 

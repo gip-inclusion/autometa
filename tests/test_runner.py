@@ -557,8 +557,8 @@ def test_an_engine_is_put_away_before_its_turn_closes_even_when_the_session_mark
 
 
 def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runner, mocker):
-    patch_store(mocker)
-    alert = mocker.patch.object(runner, "_maybe_alert_complexity", new=mocker.AsyncMock())
+    mock_store = patch_store(mocker)
+    mock_store.get_conversation.return_value = mocker.MagicMock(messages=_complex_messages())
     running = make_running()
 
     async def stream(**kwargs):
@@ -569,7 +569,7 @@ def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runne
 
     play(runner, running)
 
-    alert.assert_not_awaited()
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, 4, "*Interrompu.*")
 
 
 def test_a_finished_turn_leaves_the_slot_before_it_is_closed(runner, mocker):
@@ -1323,16 +1323,12 @@ def test_run_turn_tool_call_budget_exceeded(mocker, fake_redis):
 
     async def _run():
         await runner._run_turn(make_running())
-        # The budget message should have been stored
-        budget_calls = [
-            call
-            for call in mock_store.add_message.call_args_list
-            if len(call.args) >= 3 and call.args[1] == "assistant" and "Budget" in str(call.args[2])
-        ]
-        assert len(budget_calls) == 1
-        assert "200" not in budget_calls[0].args[2]  # should use the mocked value 3
-        assert "3" in budget_calls[0].args[2]
-        mock_store.close_turn.assert_called_once_with("c1", BUDGET, 4, None)
+        mock_store.close_turn.assert_called_once_with(
+            "c1",
+            BUDGET,
+            4,
+            "*Budget de 3 appels d'outils dépassé — arrêt automatique. Relancez avec une question plus ciblée.*",
+        )
 
     asyncio.run(_run())
 
@@ -1360,12 +1356,7 @@ def test_run_turn_no_budget_when_disabled(mocker, fake_redis):
 
     async def _run():
         await runner._run_turn(make_running())
-        budget_calls = [
-            call
-            for call in mock_store.add_message.call_args_list
-            if len(call.args) >= 3 and "Budget" in str(call.args[2])
-        ]
-        assert len(budget_calls) == 0
+        mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
 
     asyncio.run(_run())
 
@@ -1469,47 +1460,60 @@ def _complex_messages(n=41):
     return [Message(type="user", content="q") for _ in range(n)]
 
 
-def test_maybe_alert_complexity_injects_once_when_complex(runner, mocker):
+@pytest.mark.parametrize(
+    ("events", "outcome", "alerted"),
+    [
+        ([make_event("assistant", "Bonjour")], CLEAN, True),
+        ([], EMPTY, False),
+        ([make_event("assistant", "Bonjour"), make_event("error", "boom")], FAILED, False),
+        ([limit_event()], LIMIT, False),
+    ],
+)
+def test_only_an_answered_turn_closes_on_the_complexity_alert(runner, mocker, events, outcome, alerted):
     mock_store = patch_store(mocker)
-    conv = mocker.MagicMock()
-    conv.messages = _complex_messages()
-    mock_store.get_conversation.return_value = conv
+    mock_store.get_conversation.return_value = mocker.MagicMock(messages=_complex_messages())
+    runner.backend.send_message = stream_of(*events)
 
-    asyncio.run(runner._maybe_alert_complexity("c1"))
+    play(runner)
 
-    mock_store.add_message.assert_called_once_with("c1", "assistant", complexity.ALERT_MESSAGE)
+    _, closed_as, _, note = mock_store.close_turn.call_args.args
+    assert closed_as == outcome
+    assert (note == complexity.ALERT_MESSAGE) is alerted
+    assert complexity.ALERT_MESSAGE not in [c.args[2] for c in mock_store.add_message.call_args_list]
 
 
-def test_maybe_alert_complexity_skips_when_already_alerted(runner, mocker):
+def test_a_turn_over_its_tool_budget_closes_on_both_its_notes_apart(runner, mocker):
+    mocker.patch("web.runner.config.MAX_TOOL_CALLS", 1)
     mock_store = patch_store(mocker)
-    conv = mocker.MagicMock()
-    conv.messages = _complex_messages() + [Message(type="assistant", content=complexity.ALERT_MESSAGE)]
-    mock_store.get_conversation.return_value = conv
+    mock_store.get_conversation.return_value = mocker.MagicMock(messages=_complex_messages())
+    runner.backend.send_message = stream_of(make_event("tool_use", {"tool": "Bash"}))
 
-    asyncio.run(runner._maybe_alert_complexity("c1"))
+    play(runner)
 
-    mock_store.add_message.assert_not_called()
+    budget, alert = mock_store.close_turn.call_args.args[3].split("\n\n")
+    assert budget.startswith("*Budget de 1 appels") and alert == complexity.ALERT_MESSAGE
 
 
-def test_maybe_alert_complexity_skips_when_simple(runner, mocker):
+@pytest.mark.parametrize(
+    "conversation",
+    [
+        {"messages": _complex_messages() + [Message(type="assistant", content=complexity.ALERT_MESSAGE)]},
+        {"messages": [Message(type="user", content="q")]},
+        None,
+    ],
+    ids=["already alerted", "simple", "database down"],
+)
+def test_an_answered_turn_closes_without_an_alert_that_is_not_due(runner, mocker, conversation):
     mock_store = patch_store(mocker)
-    conv = mocker.MagicMock()
-    conv.messages = [Message(type="user", content="q")]
-    mock_store.get_conversation.return_value = conv
+    if conversation:
+        mock_store.get_conversation.return_value = mocker.MagicMock(**conversation)
+    else:
+        mock_store.get_conversation.side_effect = RuntimeError("db blip")
+    runner.backend.send_message = stream_of(make_event("assistant", "Bonjour"))
 
-    asyncio.run(runner._maybe_alert_complexity("c1"))
+    play(runner)
 
-    mock_store.add_message.assert_not_called()
-
-
-def test_maybe_alert_complexity_swallows_errors(runner, mocker):
-    """A failure in the best-effort alert must not propagate and taint a successful turn."""
-    mock_store = patch_store(mocker)
-    mock_store.get_conversation.side_effect = RuntimeError("db blip")
-
-    asyncio.run(runner._maybe_alert_complexity("c1"))
-
-    mock_store.add_message.assert_not_called()
+    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
 
 
 def test_alert_usage_limit_once_fires_a_single_slack_message(runner, mocker):
