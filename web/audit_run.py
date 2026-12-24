@@ -540,15 +540,14 @@ def workspace(name: str):
 
 
 def nightly(policy: Policy = Policy(), after: int | None = None, last: int | None = None) -> AuditRun | None:
-    """Finishes the run a previous night left, then audits the messages since the watermark."""
+    """Finishes the run a previous night left, or audits the messages since the watermark: one run audited a night."""
     read = reader(policy)
     resumed = unfinished_run(policy)
     if resumed is not None:
         resumed = resume(resumed, policy)
         if resumed.status != "closed":
-            resumed = audit_window(read, resumed, policy)
-        if resumed.status != "closed":
-            return resumed
+            # Why: the time limit of the task covers one night's batches and the weekly pass, not a second run.
+            return audit_window(read, resumed, policy)
     run = open_run(read, policy, after, last)
     if run is None:
         logger.info("audit: nothing new since the last run")

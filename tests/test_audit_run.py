@@ -403,7 +403,7 @@ def test_a_batch_whose_conversations_were_deleted_since_is_done_with_no_model_ca
     assert models.calls == []
 
 
-def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
+def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens_the_night_after(mocker):
     start_after()
     make_conversation("fine")
     _, hard = make_conversation("hard")
@@ -414,11 +414,13 @@ def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_w
 
     second = audit_run.nightly(policy)
 
-    with get_db() as session:
-        given_up = session.get(AuditRun, first.id)
-        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
-    assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
-    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", ["hard"])
+    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args.args[0]
+    assert runs() == [("closed", 0, 0), ("closed", 0, hard)]
+
+    audit_run.nightly(policy)
+
+    assert runs()[-1] == ("closed", hard, later)
 
 
 def resumed_lines(posted) -> list[str]:
