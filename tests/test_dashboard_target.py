@@ -1,8 +1,10 @@
 """La cible d'une demande : le tableau de bord ouvert par la personne, ou choisi par l'agent."""
 
 import json
+import runpy
 import threading
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +17,8 @@ from web.helpers import utcnow
 from web.models import Dashboard
 
 pytestmark = pytest.mark.integration
+
+SCRIPTS = Path(__file__).parent.parent / "skills/update_dashboard/scripts"
 
 
 @pytest.fixture
@@ -143,6 +147,32 @@ def test_two_dashboards_created_at_once_are_both_targets(conversation):
         )
 
         assert sorted(dashboard_target.targets(conversation)) == ["embauches", "visites"]
+
+
+def run_script(name: str, *argv: str) -> None:
+    """Joue un script du skill update_dashboard comme l'agent, contre la vraie base."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr("sys.argv", [name, *argv])
+        runpy.run_path(str(SCRIPTS / f"{name}.py"), run_name="__main__")
+
+
+def test_the_scripts_choose_a_group_then_another_target_only_with_the_option(conversation, monkeypatch, capsys):
+    monkeypatch.setenv("AUTOMETA_CONVERSATION_ID", conversation)
+    monkeypatch.setenv("AUTOMETA_USER_EMAIL", ALICE)
+    ask(conversation, beside=True)
+
+    run_script("target_dashboards", "--slugs", "embauches,visites")
+    assert dashboard_target.targets(conversation) == ["embauches", "visites"]
+
+    renamed = ("--slug", "candidatures", "--title", "Toutes les candidatures")
+    with pytest.raises(SystemExit, match="1"):
+        run_script("update_dashboard", *renamed)
+    assert "la cible de cette conversation est" in capsys.readouterr().err
+    assert store.get_dashboard("candidatures")["title"] == "Candidatures"
+
+    run_script("update_dashboard", *renamed, "--replace-target")
+    assert store.get_dashboard("candidatures")["title"] == "Toutes les candidatures"
+    assert dashboard_target.targets(conversation) == ["candidatures"]
 
 
 def test_an_unknown_dashboard_is_never_a_target(conversation):

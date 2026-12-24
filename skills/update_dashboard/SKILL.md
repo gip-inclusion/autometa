@@ -23,7 +23,7 @@ Toute modification passe par la cible : le TDB ouvert à côté de la conversati
 - **La demande vise la cible en place** : lancer ce skill, sans confirmation.
 - **Pas de cible, et la demande désigne clairement un seul TDB** : lancer ce skill, sans confirmation. Il en fait la cible, et l'interface l'ouvre à côté de la conversation. Écrire son titre dans la réponse.
 - **La demande semble viser un autre TDB que la cible** : le skill refuse. Demander à l'utilisateur s'il veut passer à l'autre, puis relancer avec `--replace-target` après son oui, dans un message ultérieur. Jamais de `--replace-target` sans ce oui.
-- **Plusieurs TDB d'un coup** : lister leurs titres, obtenir un seul oui pour la liste, puis les choisir ensemble avant de modifier le premier :
+- **Plusieurs TDB d'un coup** : lister leurs titres et, pour chacun de ceux qui appartiennent à quelqu'un d'autre, son propriétaire (`--show` le donne). Demander un seul oui pour la liste. Après ce oui, dans un message ultérieur, les choisir ensemble avant de modifier le premier :
   ```bash
   python skills/update_dashboard/scripts/target_dashboards.py --slugs tdb-a,tdb-b,tdb-c
   ```
@@ -31,7 +31,7 @@ Toute modification passe par la cible : le TDB ouvert à côté de la conversati
 
 Un TDB créé pendant la demande s'ajoute à la cible : l'original d'une copie reste modifiable.
 
-Ces règles ne remplacent pas l'avertissement pour le TDB d'un autre utilisateur, dû même quand ce TDB est la cible.
+Ces règles ne remplacent pas l'avertissement pour le TDB d'un autre utilisateur, dû même quand ce TDB est la cible. Pour une liste qui nomme les propriétaires, le oui à la liste vaut aussi pour cet avertissement.
 
 ### Trouver le TDB
 
