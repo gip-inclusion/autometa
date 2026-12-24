@@ -591,6 +591,7 @@ def test_send_message_restores_the_text_when_the_turn_actually_succeeded(stub_co
     "after_quote",
     [
         f"{_emit_assistant('Je continue mon analyse.')}\nexit 1",
+        "exit 143",
         "kill -TERM $$",
     ],
 )
@@ -767,6 +768,24 @@ def test_a_cli_killed_by_the_system_says_so_and_logs_the_container_memory(stub_c
     assert messages[-1].raw["memory"] == MEMOIRE
     assert "CLI tué par le système : conversation=c1 signal=9" in caplog.text
     assert "'oom_kill': '1'" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("ending", "said"),
+    [
+        ("kill -TERM $$", "(signal 15, SIGTERM), probablement parce que le serveur redémarrait"),
+        ("exit 143", "(signal 15, SIGTERM), probablement parce que le serveur redémarrait"),
+        ("exit 137", "(signal 9, SIGKILL), probablement faute de mémoire"),
+    ],
+)
+def test_a_cli_stopped_from_outside_names_the_likely_cause_whatever_way_it_reports_the_signal(
+    stub_config, mocker, ending, said
+):
+    mocker.patch("web.agents.cli.memory_introspect.container_memory", return_value=MEMOIRE)
+    stub_config(ending)
+    messages = collect_messages(make_backend())
+    assert messages[-1].type == "error"
+    assert said in messages[-1].content
 
 
 def test_a_cli_we_cancelled_is_not_reported_as_killed_by_the_system(stub_config, mocker):
