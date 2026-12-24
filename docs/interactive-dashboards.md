@@ -715,7 +715,7 @@ Un dashboard peut être modifié depuis n'importe quelle conversation, du moment
 
 L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q=<jeton>` pour une déclinaison) : l'enregistrer ou l'envoyer rouvre le tableau de bord à côté ; sans elle, rien ne s'ouvre. Les filtres et le défilement ne sont gardés que dans l'onglet.
 
-Chaque question part avec ce que la page affiche : adresse, champs nommés et visibles, boutons choisis, onglet actif. Donner un `<label>` aux filtres, `aria-selected` aux onglets et `aria-pressed` (ou la classe `active`) aux boutons d'un même groupe suffit pour que l'agent les lise. L'agent apprend aussi à qui est le tableau de bord, et si c'est la personne qui écrit.
+Chaque question part avec ce que la page affiche : adresse, champs visibles, boutons choisis, onglet actif ; vingt réglages au plus, ceux que la personne a changés d'abord. Un champ sans `<label>` est dit par son nom dans le code : une étiquette se lit mieux. Pour les boutons, `aria-pressed` (ou la classe `active`) dit lequel est choisi, et `aria-selected` pour les onglets. Le texte d'un commentaire (`textarea`) n'est pas transmis. L'agent apprend aussi à qui est le tableau de bord, et si c'est la personne qui écrit.
 
 À partir de 992 px de large (tablette en paysage comprise), la conversation et le tableau de bord sont côte à côte ; en dessous, un sélecteur passe de l'un à l'autre.
 

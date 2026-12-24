@@ -34,6 +34,11 @@ function controlName(control) {
   return control.closest('fieldset')?.querySelector('legend')?.textContent.trim() || control.name;
 }
 
+// Why: most dashboards do not label their filters; their name in the code still says what they are.
+function controlSaid(control) {
+  return controlName(control) || control.placeholder || control.title || control.name || control.id;
+}
+
 function isDisplayed(element) {
   return element.getClientRects().length > 0;
 }
@@ -173,8 +178,10 @@ function readDashboard(frame) {
         : control.multiple && control.options
           ? [...control.selectedOptions].map((option) => option.value)
           : control.value,
-      label: isDisplayed(control) ? controlName(control).slice(0, 200) : '',
+      label: isDisplayed(control) ? controlSaid(control).slice(0, 200) : '',
       text: controlText(control).slice(0, 300),
+      box: control.type === 'checkbox' ? shortText(control.closest('fieldset')?.querySelector('legend')) : null,
+      written: control.tagName === 'TEXTAREA',
     })),
     choices: dashboardChoices(frame.contentDocument).map(({ label, buttons }) => ({
       label,
@@ -185,6 +192,38 @@ function readDashboard(frame) {
       .map((tab) => tab.name),
     scroll: [view.scrollX, view.scrollY],
   };
+}
+
+/**
+ * What a page displays, for whoever cannot see it: [name, value] pairs, what its reader changed first. A list of boxes
+ * makes one pair, and what is written in a comment is left out: it is not a filter, and may be about someone.
+ */
+function describeDashboard({ controls, choices, set = [] }) {
+  const boxes = new Map();
+  for (const control of controls) {
+    if (control.label && control.box !== null) boxes.set(control.box, [...(boxes.get(control.box) ?? []), control]);
+  }
+  const lists = [...boxes].filter(([, listed]) => listed.length > 3);
+  const listed = new Set(lists.flatMap(([, found]) => found));
+  const changed = new Set(set.map(({ key }) => key));
+  const single = controls.filter((control) => !listed.has(control) && !control.written);
+  return [
+    ...single.filter(({ key }) => key && changed.has(key)),
+    ...choices.map(({ label, buttons }) => ({
+      label,
+      text: buttons
+        .filter(({ selected }) => selected)
+        .map(({ name }) => name)
+        .join(', '),
+    })),
+    ...lists.map(([box, found]) => {
+      const ticked = found.filter(({ chosen }) => chosen).map(({ label }) => label);
+      return { label: box || 'Cases cochées', text: `${ticked.length} sur ${found.length} : ${ticked.join(', ')}` };
+    }),
+    ...single.filter(({ key }) => !key || !changed.has(key)),
+  ]
+    .filter(({ label, text }) => label && text)
+    .map(({ label, text }) => [label, text]);
 }
 
 /**

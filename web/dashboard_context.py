@@ -46,6 +46,7 @@ def attached(dashboard: NamedDashboard, page: dict, author: str) -> str:
             "params": pairs(params),
             "tabs": [t for t in (line(tab, 80) for tab in tabs[:5]) if t] if isinstance(tabs, list) else [],
             "controls": pairs(page.get("controls")),
+            "unsaid": unsaid if isinstance(unsaid := page.get("unsaid"), int) and 0 < unsaid < 1000 else 0,
         },
         ensure_ascii=False,
     )
@@ -57,6 +58,7 @@ def displayed(shown: dict) -> list[str]:
         *(f"Onglet actif : {tab}" for tab in shown["tabs"]),
         *(f"{label} : {value}" for label, value in shown["controls"]),
         *(f"Paramètre d'adresse {name} : {value}" for name, value in shown["params"]),
+        *([f"Et {shown['unsaid']} autres réglages, non repris ici"] if shown.get("unsaid") else []),
     ]
 
 

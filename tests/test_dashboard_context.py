@@ -131,6 +131,13 @@ def test_only_a_well_formed_token_enters_the_address(token):
     assert attached(params=[["q", token]])["address"] == "/interactive/candidatures/"
 
 
+@pytest.mark.parametrize(("unsaid", "said"), [(3, True), (0, False), (-1, False), ("3", False), (None, False)])
+def test_the_agent_knows_when_settings_were_left_out(unsaid, said):
+    asked = dashboard_context.prompt(dashboard_context.attached(DASHBOARD, {**PAGE, "unsaid": unsaid}, ALICE), "Q")
+
+    assert ("> Et 3 autres réglages, non repris ici" in asked) is said
+
+
 def test_a_secret_of_the_page_is_not_kept():
     assert "ntn_" not in json.dumps(attached(controls=[["Clé", "ntn_abcdefghijklmnopqrstuvwxyz"]]))
 
@@ -218,6 +225,7 @@ def test_a_message_carries_the_open_dashboard_to_the_agent_and_keeps_its_own_tex
     question, context = store.get_conversation(conv_id).messages
     assert (question.type, question.content, context.type) == ("user", "Pourquoi ?", "dashboard_context")
     assert json.loads(context.content)["title"] == "Candidatures"
+    assert set(store.get_thread_details(conv_id)) == {question.id, context.id}
 
 
 @pytest.mark.integration

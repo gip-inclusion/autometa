@@ -9,6 +9,8 @@
 let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned }
 let dashboardLook = null; // the timer of the next look at what is served
 
+const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
+
 function dashboardBase(slug) {
   return `/interactive/${slug}/`;
 }
@@ -30,28 +32,18 @@ function displayedDashboard() {
   if (!opened) return undefined;
   let state = opened.state;
   try {
-    if (opened.frame) state = readDashboard(opened.frame);
+    if (opened.frame) state = changedInDashboard(opened);
   } catch (error) {
     // Why: a page gone elsewhere cannot be read; the message leaves with what was last known of it.
     console.warn('Dashboard not readable:', error);
   }
+  const said = state ? describeDashboard(state) : [];
   return {
     slug: opened.slug,
     params: [...new URLSearchParams(state?.search ?? opened.search)].slice(0, 20),
     tabs: state?.tabs ?? [],
-    controls: [
-      ...(state?.controls ?? []),
-      ...(state?.choices ?? []).map(({ label, buttons }) => ({
-        label,
-        text: buttons
-          .filter(({ selected }) => selected)
-          .map(({ name }) => name)
-          .join(', '),
-      })),
-    ]
-      .filter((control) => control.label && control.text)
-      .slice(0, 20)
-      .map((control) => [control.label, control.text]),
+    controls: said.slice(0, 20),
+    unsaid: Math.max(0, said.length - 20),
   };
 }
 
@@ -196,7 +188,10 @@ function dashboardNote(text, { offer = false, anyway = false } = {}) {
 /**
  * Open a dashboard beside the conversation. Resolves to whether it is one the server knows.
  */
-async function openDashboard(slug, { title = '', search = '', state = null, view = 'conversation', known } = {}) {
+async function openDashboard(
+  slug,
+  { title = '', search = '', hash = '', state = null, view = 'conversation', known } = {},
+) {
   const opened = { slug, title, search, state, frame: null, busy: true };
   clearDashboardStage();
   openedDashboard = opened;
@@ -227,7 +222,7 @@ async function openDashboard(slug, { title = '', search = '', state = null, view
 
   try {
     const { frame, still } = await loadDashboardFrame(
-      dashboardBase(slug) + (state?.search ?? search) + (state?.hash ?? ''),
+      dashboardBase(slug) + (state?.search ?? search) + (state?.hash ?? hash),
       opened.title,
       followShownPage,
     );
@@ -261,9 +256,25 @@ function shownVariant() {
   return new URLSearchParams(frame ? frame.contentWindow.location.search : (state?.search ?? search)).get('q');
 }
 
-// Why: a dashboard may lead to its other variants itself.
-function followShownPage(frame) {
-  if (openedDashboard?.frame === frame) putInAddress(openedDashboard.slug, shownVariant());
+// Why: a dashboard may lead to its other variants itself, or to another dashboard, which is then the one open.
+async function followShownPage(frame) {
+  const opened = openedDashboard;
+  if (opened?.frame !== frame) return;
+  const { pathname, search, hash } = frame.contentWindow.location;
+  const slug = pathname.match(DASHBOARD_PATH)?.[1];
+  if (!slug || slug === opened.slug) return putInAddress(opened.slug, shownVariant());
+  const view = document.getElementById('section-explorations').dataset.view;
+  if (!(await openDashboard(slug, { search, hash, view }))) showError('Ce tableau de bord est introuvable.');
+}
+
+/**
+ * Whether the page shown is already what an address asks for: the same variant, and the filters or the part it names
+ */
+function isShownAt({ search, searchParams, hash }) {
+  const { frame, state, search: asked } = openedDashboard;
+  const now = frame?.contentWindow.location ?? { search: state?.search ?? asked, hash: state?.hash ?? '' };
+  const names = [...searchParams.keys()].some((name) => name !== 'q') || hash;
+  return names ? search === now.search && hash === now.hash : searchParams.get('q') === shownVariant();
 }
 
 function clearDashboardStage() {
@@ -359,15 +370,15 @@ document.addEventListener('click', async (e) => {
   const link = e.target.closest('#chatOutput a[href]');
   if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.defaultPrevented) return;
   const address = new URL(link.href, window.location.href);
-  const slug = address.pathname.match(/^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/)?.[1];
+  const slug = address.pathname.match(DASHBOARD_PATH)?.[1];
   if (!slug || address.origin !== window.location.origin || !document.getElementById('dashboardPanel')) return;
   e.preventDefault();
-  if (openedDashboard?.slug === slug && address.searchParams.get('q') === shownVariant()) {
-    return showDashboardView('dashboard');
-  }
+  if (openedDashboard?.slug === slug && isShownAt(address)) return showDashboardView('dashboard');
   const known = await servedDashboard(slug);
   if (!link.isConnected) return;
-  if (!known?.missing) return openDashboard(slug, { search: address.search, view: 'dashboard', known });
+  if (!known?.missing) {
+    return openDashboard(slug, { search: address.search, hash: address.hash, view: 'dashboard', known });
+  }
   // Why: a folder that no dashboard declares is still served; it opens where the link would have opened it.
   if (!window.open(link.href, '_blank')) showError("Votre navigateur a bloqué l'ouverture du lien dans un onglet.");
 });

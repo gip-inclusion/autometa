@@ -18,13 +18,12 @@ SHOWN = ".dashboard-frame.is-shown"
 PHONE = {"width": 375, "height": 667}
 
 
-@pytest.fixture
-def dashboard() -> Iterator[str]:
+def declared(title: str) -> Iterator[str]:
     """Un TDB servi depuis S3, avec un filtre, deux onglets et une page plus haute que le panneau."""
     slug = f"e2e-panneau-{uuid.uuid4().hex[:8]}"
     create_dashboard(
         slug=slug,
-        title="Candidatures par département",
+        title=title,
         description="e2e",
         website=None,
         category=None,
@@ -36,6 +35,16 @@ def dashboard() -> Iterator[str]:
     serve(slug, {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
     yield slug
     drop_dashboard(slug)
+
+
+@pytest.fixture
+def dashboard() -> Iterator[str]:
+    yield from declared("Candidatures par département")
+
+
+@pytest.fixture
+def another() -> Iterator[str]:
+    yield from declared("Embauches")
 
 
 def panel(page: Page) -> FrameLocator:
@@ -143,6 +152,65 @@ def test_a_link_of_the_thread_opens_in_the_panel_unless_a_key_asks_for_a_tab(
     page.locator("#dashboardClose").click()
     expect(page.locator("#dashboardPanel")).to_be_hidden()
     assert page.locator(".chat-main").bounding_box()["width"] == width
+
+
+def test_a_link_with_filters_brings_the_dashboard_already_open_to_them(
+    conversation: str, ask, page: Page, dashboard: str
+):
+    ask(f"[le tableau](/interactive/{dashboard}/) puis [la Lozère](/interactive/{dashboard}/?dept=48#detail)")
+    answer = page.locator(".event-final-answer").last
+    expect(answer.get_by_role("link", name="la Lozère")).to_be_visible(timeout=15000)
+    settle_filters(page, dashboard)
+    mark(page)
+
+    answer.get_by_role("link", name="le tableau").click()
+    expect(panel(page).get_by_label("Département")).to_have_value("48")
+
+    answer.get_by_role("link", name="la Lozère").click()
+    page.wait_for_function("() => openedDashboard.frame?.contentWindow.location.search === '?dept=48'", timeout=15000)
+    assert settled(page).locator("body").evaluate("() => location.hash") == "#detail"
+    assert page.evaluate("() => window.neverReloaded")
+
+
+def test_a_page_that_goes_to_another_dashboard_makes_it_the_one_open(
+    conversation: str, ask, page: Page, dashboard: str, another: str
+):
+    opened(page, dashboard).locator("body").evaluate(
+        "(_, slug) => { location.href = `/interactive/${slug}/`; }", another
+    )
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Embauches", timeout=15000)
+    expect(page).to_have_url(re.compile(rf"\?tdb={another}$"))
+    settled(page)
+    ask("Que montre ce graphique ?")
+    expect(page.locator(".event-final-answer").last).to_contain_text("Titre : Embauches", timeout=15000)
+
+
+# Des filtres comme on en trouve : sans étiquette, noyés dans une liste de cases, à côté d'un commentaire.
+UNLABELLED = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8">
+<fieldset><legend>Départements</legend>%s</fieldset>
+<input id="f-structure" value="ETTI"><input placeholder="Rechercher une ville" value="Mende">
+<label>Note <textarea>Mme Durand, hospitalisée</textarea></label>
+<select name="region"><option>Toutes</option><option>Bretagne</option></select></html>""" % "".join(
+    f'<label><input type="checkbox" value="{n}">Dep {n}</label>' for n in range(1, 60)
+)
+
+
+def test_filters_that_nothing_labels_and_lists_of_boxes_are_told(conversation: str, ask, page: Page, dashboard: str):
+    serve(dashboard, {"index.html": UNLABELLED})
+    shown = opened(page, dashboard)
+    shown.get_by_label("Dep 48", exact=True).check()
+    shown.locator("select").select_option("Bretagne")
+
+    said = page.evaluate("() => displayedDashboard()")
+
+    assert said["controls"] == [
+        ["region", "Bretagne"],
+        ["Départements", "1 sur 59 : Dep 48"],
+        ["f-structure", "ETTI"],
+        ["Rechercher une ville", "Mende"],
+    ]
+    assert said["unsaid"] == 0
 
 
 def test_an_unknown_dashboard_is_refused(visit, page: Page):
