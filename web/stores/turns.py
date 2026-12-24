@@ -24,6 +24,8 @@ SHUTDOWN = "shutdown"
 LOST = "lost"
 # Why: l'auteur du tour a perdu le droit d'écrire avant qu'il ne se joue ; la file continue comme après une fin propre.
 REFUSED = "refused"
+# Les fins sans réponse que personne n'a demandées et qu'un nouvel essai peut corriger tout de suite.
+TO_RETRY = (EMPTY, FAILED, SHUTDOWN, LOST)
 
 
 @dataclass
@@ -151,6 +153,12 @@ class TurnsMixin:
                 .returning(TurnModel.id, TurnModel.status)
             )
             return {turn_id for turn_id, status in beaten if status == "running"}
+
+    def ended_to_retry(self, conv_id: str) -> bool:
+        """Vrai si le dernier tour de la conversation a fini sans réponse, sans qu'on l'ait arrêté : à redemander."""
+        with get_db() as session:
+            last = select(TurnModel.outcome).where(TurnModel.conversation_id == conv_id).order_by(TurnModel.id.desc())
+            return session.scalar(last.limit(1)) in TO_RETRY
 
     def lost_turns(
         self, mine: list[int], silent: int, unsubmitted: int, legacy: int

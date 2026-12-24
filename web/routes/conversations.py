@@ -693,7 +693,6 @@ async def stream_conversation(
         start = time.monotonic()
         last_fallback = start
         question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
-        done = _sse_event("done", {"conversation_id": conv_id, "question_id": question_id})
         live = await asyncio.to_thread(conversation_html.Live, conv_id, after, user_email)
 
         def look(running: bool) -> list[str]:
@@ -769,7 +768,11 @@ async def stream_conversation(
                             yield chunk
                     queue_due = False
                     if ended:
-                        yield done
+                        # Why: seule la personne qui peut écrire se voit proposer de reposer la question.
+                        retry = writes and await asyncio.to_thread(store.ended_to_retry, conv_id)
+                        yield _sse_event(
+                            "done", {"conversation_id": conv_id, "question_id": question_id, "retry": retry}
+                        )
                         return
                 if time.monotonic() - start >= config.SSE_MAX_SECONDS:
                     yield _sse_event("timeout", {})

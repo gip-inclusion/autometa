@@ -28,3 +28,34 @@ def test_stop_ends_a_hanging_turn_on_the_server(page: Page, visit, ask: Callable
     expect(page.locator("#chatOutput")).to_contain_text("Interrompu", timeout=10000)
     expect(page.locator("#chatOutput")).not_to_contain_text("Réponse factice")
     expect(page.locator("#chatSendBtn")).to_be_enabled()
+    expect(page.locator(".event-error")).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("question", "said"),
+    [
+        ("[silent] attends", "L'agent a terminé sans écrire de réponse."),
+        ("[error] attends", "Une erreur est survenue côté agent : Erreur factice."),
+    ],
+)
+def test_a_turn_without_an_answer_says_why_and_offers_to_ask_again(
+    page: Page, visit, ask: Callable[[str], None], question: str, said: str
+):
+    visit("/c/new")
+    ask(question)
+    expect(page.locator(".event-final-answer")).to_have_text(said, timeout=15000)
+    offer = page.locator("#recoveryMessage")
+    expect(offer).to_contain_text("La réponse n'a pas abouti.")
+
+    page.reload(wait_until="domcontentloaded")
+    expect(offer).to_have_count(1)
+    offer.get_by_role("button", name="Réessayer").click()
+
+    expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+    expect(page.locator(".event-user")).to_have_count(2)
+    expect(offer).to_have_count(1)
+    expect(page.locator("#chatOutput > :last-child")).to_have_id("recoveryMessage")
+
+    ask("bonjour")
+    expect(page.locator(".event-final-answer").last).to_contain_text("Réponse factice : bonjour", timeout=15000)
+    expect(offer).to_have_count(0)

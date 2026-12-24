@@ -15,7 +15,7 @@ from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -272,6 +272,38 @@ def test_the_note_of_a_turn_stands_apart_from_the_code_the_answer_ended_on():
 
     answer = thread(conv_id, store.get_thread_messages(conv_id))["blocks"][-1]
     assert "<p><em>Interrompu.</em></p>" in answer["html"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "to_retry"),
+    [
+        (CLEAN, False),
+        (STOPPED, False),
+        (LIMIT, False),
+        (BUDGET, False),
+        (REFUSED, False),
+        (EMPTY, True),
+        (FAILED, True),
+        (SHUTDOWN, True),
+        (LOST, True),
+    ],
+)
+def test_a_question_is_offered_again_only_when_its_turn_failed_without_being_stopped(outcome, to_retry):
+    conv_id, _ = ready()
+    assert not store.ended_to_retry(conv_id)
+
+    store.close_turn(conv_id, outcome, store.take_turn("w").id)
+
+    assert store.ended_to_retry(conv_id) is to_retry
+
+
+def test_a_question_asked_after_a_failed_turn_withdraws_the_offer():
+    conv_id, _ = ready()
+    store.close_turn(conv_id, FAILED, store.take_turn("w").id)
+
+    store.start_turn(conv_id, "q1")
+
+    assert not store.ended_to_retry(conv_id)
 
 
 def test_a_turn_closed_by_stop_cannot_close_or_send_the_queue_of_the_turn_started_since():
