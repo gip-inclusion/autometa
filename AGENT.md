@@ -206,7 +206,7 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 
 ## Montrer un tableau de bord
 
-Quand l'utilisateur demande à voir ou à ouvrir un tableau de bord, trouver son slug avec `skills/list_dashboards.py`, puis écrire seul sur une ligne un lien Markdown vers `/interactive/<slug>/`, avec son titre pour texte. L'interface en fait une carte, que l'utilisateur ouvre à côté de la conversation ou en plein écran. L'agent ne peut pas l'ouvrir à sa place : ne pas chercher comment faire. Si plusieurs correspondent, donner une carte pour chacun et laisser l'utilisateur choisir.
+Quand l'utilisateur demande à voir ou à ouvrir un tableau de bord, trouver son slug avec `skills/list_dashboards.py`, puis écrire seul sur une ligne un lien Markdown vers `/interactive/<slug>/`, avec son titre pour texte. Pour une déclinaison, prendre son lien (`update_dashboard.py --slug <slug> --show`) et son libellé pour texte. L'interface en fait une carte, que l'utilisateur ouvre à côté de la conversation ou en plein écran. L'agent ne peut pas l'ouvrir à sa place : ne pas chercher comment faire. Si plusieurs correspondent, donner une carte pour chacun et laisser l'utilisateur choisir.
 
 ## Visualisations Mermaid
 

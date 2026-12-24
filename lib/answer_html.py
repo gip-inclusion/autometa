@@ -534,6 +534,9 @@ def place_links(tokens, links, mark):
     return placed[:-1]
 
 
+SAID = ("text", "code_inline", "image", "softbreak", "hardbreak")
+
+
 def lone_link(line):
     """The address and the text of the link that a line of inline tokens holds alone, bold or not; None otherwise."""
     line = [t for t in line if t.type != "text" or t.content.strip()]
@@ -545,14 +548,23 @@ def lone_link(line):
         return None
     if line[0].type != "link_open" or line[-1].type != "link_close":
         return None
-    return line[0].attrs["href"], "".join(t.content for t in line if t.type in ("text", "code_inline"))
+    said = "".join(" " if t.type.endswith("break") else t.content for t in line if t.type in SAID)
+    return line[0].attrs["href"], said.strip()
 
 
-# The address of a dashboard as an agent writes it bare, out of any longer path.
-BARE_ADDRESS = re.compile(
-    r"(?<![\w/.:%-])/interactive/[\w-]+(?:/(?:index\.html)?)?(?:[?#][\w=&%#.~-]*[\w=%])?(?![\w/%-]|\.\w)"
-)
+# The address of a dashboard as an agent writes it bare, out of any longer path; it goes on as long as an
+# address can, accented letters included.
+BARE_ADDRESS = re.compile(r"(?<![\w/.:%-])/interactive/[\w./?#\[\]@!$&'()*+,;:=%~-]+")
 LINK_OR_CODE = re.compile(r"<(/?)(?:a|code|pre|kbd|samp)\b", re.I)
+
+
+def without_closing(address):
+    """An address without the punctuation of its sentence, nor a bracket that it does not open itself."""
+    while address[-1] in ".,;:!?'’*" or (
+        address[-1] in ")]" and address.count(address[-1]) > address.count("(" if address[-1] == ")" else "[")
+    ):
+        address = address[:-1]
+    return address
 
 
 def link_addresses(tokens, card):
@@ -571,15 +583,16 @@ def link_addresses(tokens, card):
                 continue
             read = 0
             for found in BARE_ADDRESS.finditer(child.content):
-                if card(found[0], found[0]) is None:
+                address = without_closing(found[0])
+                if card(address, address) is None:
                     continue
                 children += [
                     Token("text", "", 0, content=child.content[read : found.start()], level=child.level),
-                    Token("link_open", "a", 1, attrs={"href": found[0]}, level=child.level),
-                    Token("text", "", 0, content=found[0], level=child.level + 1),
+                    Token("link_open", "a", 1, attrs={"href": address}, level=child.level),
+                    Token("text", "", 0, content=address, level=child.level + 1),
                     Token("link_close", "a", -1, level=child.level),
                 ]
-                read = found.end()
+                read = found.start() + len(address)
             children.append(Token("text", "", 0, content=child.content[read:], level=child.level))
         token.children = children
 

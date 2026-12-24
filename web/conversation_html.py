@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from markupsafe import Markup, escape
 
@@ -204,16 +204,17 @@ def dashboard_card(dashboards: tuple[NamedDashboard, ...], href: str, text: str)
         parts = urlsplit(href)
     except ValueError:
         return None
-    if (parts.scheme or parts.netloc) and f"{parts.scheme}://{parts.netloc}" != config.BASE_URL:
+    # Why: a browser reads « ///interactive/x/ » as the address of another host.
+    if (parts.scheme or href.startswith("//")) and f"{parts.scheme}://{parts.netloc}" != config.BASE_URL:
         return None
     path = re.fullmatch(r"/interactive/([a-z0-9_-]+)(?:/(?:index\.html)?)?", parts.path)
     dashboard = path and next((d for d in dashboards if d.slug == path[1]), None)
     if not dashboard:
         return None
-    # Why: the variants of a dashboard share its title; what tells them apart is what the answer calls each.
-    variant = parse_qs(parts.query).get("q")
-    called = (variant[0] if text == href else text) if variant else dashboard.title
-    title = dashboard.title if called == dashboard.title else f"{dashboard.title} · {called}"
+    # Why: a variant, a filter or a tab of a dashboard shares its title; what the answer calls each tells them apart.
+    shown = parse_qs(parts.query).get("q", [parts.query or parts.fragment])[0]
+    called = shown if text in ("", href, unquote(href)) else text
+    title = f"{dashboard.title} · {called}" if shown and called != dashboard.title else dashboard.title
     # Why: the last link, hidden, is the one the answer wrote: a selection copies it, and nothing else of the card.
     return Markup(
         '<span class="dashboard-card"><i class="ri-dashboard-line" aria-hidden="true"></i>'

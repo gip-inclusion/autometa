@@ -33,9 +33,19 @@ def test_a_lone_link_to_a_dashboard_shows_as_its_card():
 
 @pytest.mark.parametrize(
     ("line", "variant"),
-    [("[Nord & Est](/interactive/candidatures/?q=48)", "Nord &amp; Est"), ("/interactive/candidatures/?q=48", "48")],
+    [
+        ("[Nord & Est](/interactive/candidatures/?q=48)", "Nord &amp; Est"),
+        ("/interactive/candidatures/?q=48", "48"),
+        ("[Lozère](/interactive/candidatures/?dept=48)", "Lozère"),
+        ("[Employeurs](/interactive/candidatures/#employeurs)", "Employeurs"),
+        ("/interactive/candidatures/?dept=48", "dept=48"),
+        ("[/interactive/candidatures/?q=é](/interactive/candidatures/?q=é)", "é"),
+        ("[Nord\n<b>Est</b>](/interactive/candidatures/?q=48)", "Nord Est"),
+        ("[![](/x.png)](/interactive/candidatures/?q=48)", "48"),
+        (r"[\<b>](/interactive/candidatures/?q=48)", "&lt;b&gt;"),
+    ],
 )
-def test_the_cards_of_two_variants_tell_which_one_each_opens(line, variant):
+def test_the_card_of_a_part_of_a_dashboard_tells_which_one_it_opens(line, variant):
     html = answer(line, named(title="Candidatures"))
 
     assert f'dashboard-card-title">Candidatures · {variant}</span>' in html
@@ -59,6 +69,14 @@ def test_a_bare_address_alone_on_its_line_shows_as_the_card_of_its_dashboard(lin
     [
         ("Voir /interactive/candidatures/.", "/interactive/candidatures/"),
         ("Voir (/interactive/candidatures/?q=48), prêt", "/interactive/candidatures/?q=48"),
+        ("Voir /interactive/candidatures/?q=Auvergne+Rhone.", "/interactive/candidatures/?q=Auvergne+Rhone"),
+        ("Voir /interactive/candidatures/?dep=59,62, prêt", "/interactive/candidatures/?dep=59,62"),
+        ("Voir (/interactive/candidatures/?dep=[59])", "/interactive/candidatures/?dep=[59]"),
+        ("Voir /interactive/candidatures/#/onglet/2 !", "/interactive/candidatures/#/onglet/2"),
+        ("Voir « /interactive/candidatures/ »", "/interactive/candidatures/"),
+        ("Voir /interactive/candidatures/?q=48… ou pas", "/interactive/candidatures/?q=48"),
+        ("Voir /interactive/candidatures/?q=48—fin", "/interactive/candidatures/?q=48"),
+        ("Voir {/interactive/candidatures/?q=48}", "/interactive/candidatures/?q=48"),
         ("| x |\n|---|\n| /interactive/candidatures/ |", "/interactive/candidatures/"),
     ],
 )
@@ -102,6 +120,7 @@ def test_an_archived_dashboard_says_so():
         "/interactive/candidatures/export.csv",
         "https://ailleurs.example/interactive/candidatures/",
         "//ailleurs.example/interactive/candidatures/",
+        "///interactive/candidatures/",
         "https://[/interactive/candidatures/",
         "/dashboards/candidatures/edit",
     ],
@@ -117,12 +136,13 @@ def test_the_full_address_of_autometa_is_known(mocker):
 
 
 def test_a_finished_answer_follows_what_its_dashboard_becomes(mocker):
+    rendered = {}
     messages = [(1, "user", "Q"), (2, "assistant", "[x](/interactive/candidatures/)")]
     for title in ("Avant", "Après"):
         mocker.patch.object(
             conversation_html.store, "name_dashboards", return_value={"candidatures": named(title=title)}
         )
-        assert title in conversation_html.thread("abcdefgh", messages)["blocks"][1]["html"]
+        assert title in conversation_html.thread("abcdefgh", messages, rendered=rendered)["blocks"][1]["html"]
 
 
 @pytest.fixture
