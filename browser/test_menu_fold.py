@@ -242,6 +242,7 @@ def test_closing_the_dashboard_the_address_opened_gives_the_menu_back(visit, pag
 
     page.locator("#dashboardClose").click()
 
+    expect(page).to_have_url(re.compile("/c/new$"))
     expect_as_usual(page)
 
 
