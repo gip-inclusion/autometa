@@ -474,7 +474,7 @@ def render(conv: dict, messages: list[dict], context: list[dict], previous: list
         lines += [f"\n[{m['id']}] {m['type'].upper()}\n{body(m['content'], 1500)}" for m in context]
     if previous:
         lines += ["", "## Incidents déjà relevés sur cette conversation (ne pas les signaler à nouveau)"]
-        lines += [f"- {f.key} {f.severity} : {f.description[:200]}" for f in previous]
+        lines += [f"- {f.key} {f.severity} : {scrub(f.description)[:200]}" for f in previous]
     lines += ["", "## Messages à auditer"]
     for m in messages:
         text, tool = parse(m)
