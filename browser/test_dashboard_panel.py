@@ -1402,6 +1402,7 @@ def test_a_dashboard_still_awaited_does_not_replace_what_the_reader_did_meanwhil
     page.unroute(address)
 
     stays(page, None if closes else another)
+    expect(page.locator("#dashboardTitle")).not_to_have_text("Candidatures par département")
 
 
 @pytest.mark.parametrize("switches", [False, True], ids=["fermé", "remplacé"])
