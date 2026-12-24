@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from web.database import store
 from web.db import get_db
 from web.models import Message
-from web.stores.conversations import MEMBER_LINES
+from web.stores.conversations import MEMBER_LINES, insert_message, lock_conversation
 
 
 class TargetHeld(ValueError):
@@ -44,23 +44,31 @@ def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
     known = store.name_dashboards(slugs)
     if unknown := [slug for slug in slugs if slug not in known]:
         raise ValueError(f"tableau de bord inconnu : {', '.join(unknown)}")
-    held = targets(conv_id)
-    if set(slugs) <= set(held):
-        return
-    if held and not replace:
-        shown = ", ".join(f"« {named.title} » ({slug})" for slug, named in store.name_dashboards(held).items())
-        raise TargetHeld(
-            f"la cible de cette conversation est {shown}. Ne rien modifier : demander à la personne si elle veut "
-            "passer à l'autre tableau, et ne relancer avec --replace-target qu'après son oui, dans un message ultérieur"
-        )
-    chosen = [{"slug": slug, "title": known[slug].title} for slug in dict.fromkeys(slugs)]
-    store.add_message(conv_id, "dashboard_target", json.dumps({"dashboards": chosen}, ensure_ascii=False))
+    with get_db() as session:
+        # Why: deux scripts lancés ensemble liraient chacun la cible d'avant l'autre.
+        conv = lock_conversation(session, conv_id)
+        held = targets(conv_id)
+        if conv is None or set(slugs) <= set(held):
+            return
+        if held and not replace:
+            shown = ", ".join(f"« {named.title} » ({slug})" for slug, named in store.name_dashboards(held).items())
+            raise TargetHeld(
+                f"la cible de cette conversation est {shown}. Ne rien modifier : demander à la personne si elle veut "
+                "passer à l'autre tableau, et ne relancer avec --replace-target qu'après son oui, dans un message "
+                "ultérieur"
+            )
+        chosen = [{"slug": slug, "title": known[slug].title} for slug in dict.fromkeys(slugs)]
+        insert_message(session, conv, "dashboard_target", json.dumps({"dashboards": chosen}, ensure_ascii=False))
 
 
 def add_created(conv_id: str, slug: str) -> None:
     """Ajoute un tableau tout juste créé à la cible de la demande, dont le message dit qu'il est le nouveau."""
-    slugs = [*targets(conv_id), slug]
-    named = store.name_dashboards(slugs)
-    chosen = [{"slug": each, "title": named[each].title} for each in slugs if each in named]
-    content = json.dumps({"dashboards": chosen, "created": slug}, ensure_ascii=False)
-    store.add_message(conv_id, "dashboard_target", content)
+    with get_db() as session:
+        conv = lock_conversation(session, conv_id)
+        if conv is None:
+            return
+        slugs = [*targets(conv_id), slug]
+        named = store.name_dashboards(slugs)
+        chosen = [{"slug": each, "title": named[each].title} for each in slugs if each in named]
+        content = json.dumps({"dashboards": chosen, "created": slug}, ensure_ascii=False)
+        insert_message(session, conv, "dashboard_target", content)

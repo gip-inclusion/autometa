@@ -1,6 +1,8 @@
 """La cible d'une demande : le tableau de bord ouvert par la personne, ou choisi par l'agent."""
 
 import json
+import threading
+from collections.abc import Callable
 
 import pytest
 
@@ -96,6 +98,51 @@ def test_the_dashboards_sent_with_messages_that_waited_together_are_all_targets(
             store.add_message(conversation, "dashboard_context", dashboard_context.attached(named, PAGE, ALICE))
 
     assert dashboard_target.targets(conversation) == ["embauches", "visites"]
+
+
+def together(*calls: Callable[[], None]) -> list[Exception]:
+    """Lance ces appels au même instant, chacun dans son fil ; rend les refus."""
+    barrier = threading.Barrier(len(calls))
+    refused = []
+
+    def run(call):
+        barrier.wait()
+        try:
+            call()
+        except dashboard_target.TargetHeld as error:
+            refused.append(error)
+
+    threads = [threading.Thread(target=run, args=(call,)) for call in calls]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return refused
+
+
+def test_two_choices_at_once_leave_one_target_and_one_refusal(conversation):
+    for _ in range(20):
+        ask(conversation)
+
+        refused = together(
+            lambda: dashboard_target.choose(conversation, ["embauches"]),
+            lambda: dashboard_target.choose(conversation, ["visites"]),
+        )
+
+        assert len(refused) == 1
+        assert len(dashboard_target.targets(conversation)) == 1
+
+
+def test_two_dashboards_created_at_once_are_both_targets(conversation):
+    for _ in range(20):
+        ask(conversation)
+
+        together(
+            lambda: dashboard_target.add_created(conversation, "embauches"),
+            lambda: dashboard_target.add_created(conversation, "visites"),
+        )
+
+        assert sorted(dashboard_target.targets(conversation)) == ["embauches", "visites"]
 
 
 def test_an_unknown_dashboard_is_never_a_target(conversation):
