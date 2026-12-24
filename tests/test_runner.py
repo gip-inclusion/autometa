@@ -1329,6 +1329,9 @@ def test_run_turn_tool_call_budget_exceeded(mocker, fake_redis):
             4,
             "*Budget de 3 appels d'outils dépassé — arrêt automatique. Relancez avec une question plus ciblée.*",
         )
+        runner.backend.cancel.assert_awaited_once_with("c1")
+        assert [c.args[1] for c in mock_store.add_message.call_args_list] == ["tool_use", "tool_result"] * 2
+        assert await runner.is_done("c1", 9)
 
     asyncio.run(_run())
 
