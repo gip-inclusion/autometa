@@ -525,7 +525,7 @@ class TaskRunner:
         agent_status = "ok"
         limit_reset: str | None = None
         limit_message: str | None = None
-        note: str | None = None
+        notes: list[str] = []
         memory_killed = False
         completed = False
         summarised = False
@@ -665,7 +665,9 @@ class TaskRunner:
                             await self.notify(conversation_id)
 
                     elif event.type == "error":
-                        note = f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*"
+                        said = f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*"
+                        if said not in notes:
+                            notes.append(said)
                         memory_killed = memory_killed or event.raw.get("memory_kill") is not None
                         agent_status = "error"
 
@@ -693,7 +695,7 @@ class TaskRunner:
                 logger.exception("Agent error for %s", conversation_id)
                 span.set_status(Status(StatusCode.ERROR))
                 sentry_sdk.capture_exception()
-                agent_status, note = "error", UNEXPECTED_ERROR
+                agent_status, notes = "error", notes or [UNEXPECTED_ERROR]
             finally:
                 try:
                     _close_tool_log()
@@ -725,6 +727,7 @@ class TaskRunner:
                     await stream.aclose()
 
         answered = summarised or bool("".join(all_assistant_texts).strip())
+        note = "\n\n".join(notes) or None
         return StreamEnd(completed, agent_status, limit_reset, limit_message, answered, note, memory_killed)
 
 

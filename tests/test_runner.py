@@ -403,6 +403,17 @@ def test_run_turn_restores_the_attachments_before_the_engine_runs(runner, mocker
         ),
         ([RuntimeError("boom")], FAILED, "*Une erreur s'est produite, merci de réessayer.*"),
         (
+            [make_event("error", "Session illisible"), make_event("error", "Process exited with code 1")],
+            FAILED,
+            "*Une erreur est survenue côté agent : Session illisible*\n\n"
+            "*Une erreur est survenue côté agent : Process exited with code 1*",
+        ),
+        (
+            [make_event("error", "Session illisible"), make_event("error", "Session illisible"), RuntimeError("boom")],
+            FAILED,
+            "*Une erreur est survenue côté agent : Session illisible*",
+        ),
+        (
             [make_event("error", "Trop de mémoire.", {"memory_kill": 0})],
             MEMORY,
             "*Une erreur est survenue côté agent : Trop de mémoire.*",
