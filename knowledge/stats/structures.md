@@ -1,57 +1,55 @@
 ---
-source: metabase:stats
-verifie_le: 2026-01-13
+source: autometa_tables_db
+verifie_le: 2026-12-24
 ---
 # Structures d'insertion
 
-Documentation des structures d'insertion par l'activité économique (SIAE) et autres structures.
+Structures d'insertion par l'activité économique (SIAE) et autres employeurs inscrits sur La plateforme de l'inclusion (ex-Emplois).
 
 ## Source de données
 
-Table Metabase : `data_inclusion.structures_v0`
+Table : `public.structures`, une ligne par fiche employeur de La plateforme. Elle ne les contient pas toutes : environ 1 240 SIAE et antennes présentes dans `raw_emplois` y manquent au 24/12/2026, selon un critère non établi.
 
-## Typologies SIAE
+## Choisir le grain
 
-Les SIAE (Structures d'Insertion par l'Activité Économique) sont identifiées par leur `typologie`. Voici les types reconnus :
+Une fiche n'est pas une structure juridique. `source` dit ce qu'on compte ; toujours l'annoncer :
 
-| Typologie | Nom complet | Description | Effectif |
-|-----------|-------------|-------------|----------|
-| ACI | Atelier Chantier d'Insertion | Structures portant des activités d'utilité sociale | ~936 |
-| EI | Entreprise d'Insertion | Entreprises produisant des biens/services marchands | ~414 |
-| AI | Association Intermédiaire | Mise à disposition de personnel auprès d'utilisateurs | ~343 |
-| ETTI | Entreprise de Travail Temporaire d'Insertion | Intérim d'insertion | ~282 |
-| GEIQ | Groupement d'Employeurs pour l'Insertion et la Qualification | Mutualisation RH entre employeurs | ~84 |
-| EITI | Entreprise d'Insertion par le Travail Indépendant | Accompagnement vers le travail indépendant | ~37 |
+- `Export ASP` : SIAE venues de l'export de l'ASP, actives ou non ;
+- `Utilisateur (Antenne)` : antennes créées par un employeur, sans existence juridique, rattachées à une SIAE de l'export ASP ou à un GEIQ ;
+- `Export GEIQ`, `Utilisateur (OPCS)`, `Staff Itou (OPCS)`, `Staff Itou` : hors ASP.
 
-**Total SIAE géolocalisées : ~2 096**
+**SIRET partagés** : un même SIRET porte plusieurs fiches de types différents (240 SIRET pour 483 fiches au 24/12/2026). Un rapprochement par SIRET seul multiplie les lignes : ajouter le `type`, ou ramener d'abord à une ligne par SIRET.
 
-## Requête SQL
+`active` (1 ou 0) dit si la fiche est active sur La plateforme ; `structure_conventionnee = 'Oui'` ne le garantit pas.
+
+## Types
+
+| Type | Nom complet | Fiches | dont antennes |
+|-----------|-------------|----------:|----------:|
+| ACI | Atelier et chantier d'insertion | 2 654 | 602 |
+| EI | Entreprise d'insertion | 1 289 | 162 |
+| AI | Association intermédiaire | 885 | 295 |
+| ETTI | Entreprise de travail temporaire d'insertion | 708 | 238 |
+| GEIQ | Groupement d'employeurs pour l'insertion et la qualification | 375 | 92 |
+| OPCS | Organisation porteuse de la clause sociale | 126 | 0 |
+| EITI | Entreprise d'insertion par le travail indépendant | 74 | 8 |
+
+Au 24/12/2026, actives et inactives.
 
 ```sql
--- Toutes les SIAE géolocalisées
-SELECT id, nom, siret, code_insee, latitude, longitude, typologie
-FROM data_inclusion.structures_v0
-WHERE typologie IN ('ACI', 'EI', 'AI', 'ETTI', 'GEIQ', 'EITI')
-  AND latitude IS NOT NULL;
+-- SIAE par type, hors antennes ; `fiches` compte aussi les inactives, les conventions en cours se lisent dans `actives`
+SELECT type, COUNT(*) AS fiches, COUNT(*) FILTER (WHERE active = 1) AS actives
+FROM public.structures
+WHERE source = 'Export ASP'
+GROUP BY type ORDER BY fiches DESC;
 ```
+
+`latitude` et `longitude` sont remplies pour 99 % des fiches.
 
 ## Autres structures
 
-La table `data_inclusion.structures_v0` contient également d'autres types de structures (~73 000 au total) :
-- Structures France Travail
-- Missions locales
-- Structures d'accompagnement social
-- etc.
-
-Ces structures ont `typologie = 'Autre'` ou d'autres valeurs.
-
-## Coordonnées GPS
-
-- **Couverture :** 96.4% des structures ont des coordonnées GPS
-- **Source :** Géocodage des adresses ou API Le Marché
-- **Colonnes :** `latitude`, `longitude`
+Pour toute l'offre d'insertion (France Travail, missions locales, CCAS…) : `public.dim_data_inclusion__structures`, une ligne par structure dédupliquée. `data_inclusion.structures_v0` est figée depuis janvier 2026.
 
 ## Liens
 
-- [Table Metabase](../metabase/README.md#data_inclusionstructures_v0)
 - [Analyse géospatiale](../metabase/README.md#analyses-géospatiales-lourdes)

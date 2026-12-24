@@ -31,7 +31,7 @@ Parquet → S3 → API data·inclusion
 | `public_intermediate` | 140 | Mappings, unions, enrichissements, finals, dédup |
 | `public_marts` | 22 | Tables publiées |
 | `public_schema` | 18 | Tables d'énumération (thématiques, publics, modes, typologies) |
-| `public` | 20 | Tables API (events, requests) + spatial_ref_sys |
+| `public` | 20 | Événements d'usage de l'API : `api__search_services_events_v1`, `api__list_services_events_v1`, `api__list_structures_events_v1`, `api__consult_service_events_v1`, `api__consult_structure_events_v1` (`created_at`, `user`, puis les filtres ou l'identifiant consulté) |
 | `processings` | | Fonctions PL/Python (géocodage, dédup, scoring) |
 
 ## Sources et volumes (public_marts)
@@ -140,7 +140,7 @@ int__courriels_personnels_v1 (1 col), int__contacts_v1 (6 cols), int__urls_v1 (6
 
 ### Finals
 
-Les colonnes de `int__structures_v1` et `int__services_v1` sont les mêmes que les marts (voir section `public_marts`) sans les flags qualité `_is_valid`, `_is_closed`, etc. qui sont ajoutés au passage en marts.
+Les colonnes de `int__structures_v1` et `int__services_v1` sont proches de celles des marts (voir section `public_marts`), sans `score_qualite` ni les flags `_is_valid`, `_is_closed`, `_in_opendata`, `_has_valid_address`, `_has_pii`, ajoutés au passage en marts : les filtrer sur ces deux tables échoue. `_has_valid_address` existe aussi dans `int__adresses_v1`. `_is_closed` n'existe que pour les structures.
 
 **int__erreurs_validation_v1** (9 cols, 605 lignes) : id, source, resource_type, schema_version, model_class, type, loc, msg, input (jsonb).
 
@@ -149,10 +149,6 @@ Les colonnes de `int__structures_v1` et `int__services_v1` sont les mêmes que l
 ### Déduplication
 
 **int__doublons_structures_v1** (5 cols, 2.6 MB, 21k lignes) : cluster_id, structure_id, source, score (float), size (bigint).
-
-**int__doublons_paires_structures_v1** (6 cols) : cluster_id, structure_id_1, structure_id_2, source_1, source_2, size.
-
-int__doublons_nb_mono_source_v1 (3 cols), int__doublons_nb_cross_source_v1 (6 cols).
 
 ## Schéma `public_marts` (22 tables)
 
@@ -258,7 +254,7 @@ Chaque producteur a son propre schéma contenant les données JSON brutes import
 3. **Non mappée** — absente de `public_intermediate.int_<source>__*_v1`
 4. **Absente de l'union** — absente de `public_intermediate.int__union_*_v1`
 5. **Géocodage échoué** — score BAN < seuil dans `int__geocodages_v1`
-6. **SIRET fermé** — `_is_closed = true` dans `int__structures_v1`
-7. **Invalidée** — `_is_valid = false`, erreurs dans `int__erreurs_validation_v1`
+6. **SIRET fermé** — `_is_closed = true` dans `marts__structures_v1`
+7. **Invalidée** — `_is_valid = false` dans les marts, erreurs dans `int__erreurs_validation_v1`
 8. **Dédupliquée** — absorbée dans un cluster (`int__doublons_structures_v1`)
-9. **Exclue de l'opendata** — `_in_opendata = false` (PII détecté)
+9. **Exclue de l'opendata** — `_in_opendata = false` : source `soliguide` ou `agefiph` (les données personnelles sont signalées à part, par `_has_pii`)

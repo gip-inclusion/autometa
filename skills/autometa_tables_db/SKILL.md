@@ -19,24 +19,25 @@ Ordre de préférence, du plus au moins prioritaire :
 2. **Tables documentées** : si les tables de référence ne couvrent pas le besoin, se limiter aux tables présentes dans `documentation.doc_autometa_tables`.
 3. Ne jamais requêter une table ni documentée ni de référence, ni un schéma hors de la liste ci-dessous : les schémas `staging*` et `intermediate*` sont des couches intermédiaires du pipeline, non destinées aux analyses, et le schéma `seeds` (référentiels dbt) ne se lit jamais.
 
-Ordre des schémas : chercher d'abord dans `reporting`, puis dans `public`, et seulement ensuite dans les schémas `raw*`. Les schémas `raw*` (hors `raw_dora` et `raw_rdvi`) contiennent les données brutes : avant d'y requêter, demander à l'utilisateur s'il veut vraiment aller chercher dans les données brutes, et attendre son accord.
+Ordre des schémas : chercher d'abord dans `reporting`, puis dans `public`, et seulement ensuite dans les schémas `raw*`. Les schémas `raw*` (hors `raw_dora` et `raw_rdvi`) contiennent les données brutes et demandent l'accord de l'utilisateur. Un schéma `raw*` ou une de ses tables nommé dans la demande vaut accord ; sinon, poser la question une fois, avec un bloc `options` qui nomme le schéma (`raw_marche` pour Le Marché), et attendre la réponse. Ne jamais annoncer que ces données sont interdites ou inaccessibles.
 
-Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer` et `fct_dora__orientations` (tables de référence) avant de se rabattre sur `raw_dora`.
+Pour Dora spécifiquement : chercher d'abord dans `fct_dora__imer`, `fct_dora__orientations` et `dim_dora__*` (tables de référence) avant de se rabattre sur `raw_dora`, qui n'a que quelques-unes des orientations faites depuis La plateforme. Clés de jointure et valeurs obsolètes : `knowledge/dora/README.md`.
 
 ### Schémas autorisés
 
-`reporting`, `public`, `monrecap`, `data_inclusion`, `esat`, `raw_dora`, `raw_rdvi`, plus `documentation` pour le catalogue. Les autres schémas `raw*` ne se lisent qu'après accord explicite de l'utilisateur. Le schéma `seeds` est interdit, même avec accord.
+`reporting`, `public`, `monrecap`, `data_inclusion`, `esat`, `raw_dora`, `raw_rdvi`, plus `documentation` pour le catalogue. Les autres schémas `raw*` suivent la règle d'accord ci-dessus. Le schéma `seeds` est interdit, même avec accord.
 
 ### Tables de référence
 
-Toute table `dim_*` (dimension) ou `fct_*` (fait) est une table de référence, y compris si elle n'apparaît pas encore ci-dessous.
+Toute table `dim_*` (dimension) ou `fct_*` (fait) est une table de référence, y compris si elle n'apparaît pas encore ci-dessous. Pour l'ESAT, prendre `fct_esat__survey_answers`, pas `esat__survey_answers_core`, même si le catalogue la dit principale.
 
 | Domaine | Tables |
 |---|---|
-| La plateforme (ex-Emplois) | `candidats`, `candidatures_echelle_locale`, `fiches_de_poste_par_candidature`, `structures`, `prolongations`, `organisations`, `utilisateurs`, `pass_agréments`, `suspensions_pass`, `suivi_auto_prescription`, `dim_emplois__candidats`, `dim_emplois__etablissements`, `dim_emplois__services`, `fct_emplois__pass`, `fct_emplois__prolongations`, `fct_emplois__demandes_prolongation`, `fct_emplois__suspensions`, `fct_emplois__inbound_parsing_mer_email`, `fct_logins_utilisateurs_emplois` |
+| La plateforme (ex-Emplois) | `candidats`, `candidatures_echelle_locale`, `fiches_de_poste_par_candidature`, `structures`, `organisations`, `utilisateurs`, `pass_agréments`, `suspensions_pass`, `suivi_auto_prescription`, `dim_emplois__candidats`, `dim_emplois__etablissements`, `dim_emplois__services`, `fct_emplois__pass`, `fct_emplois__prolongations`, `fct_emplois__demandes_prolongation`, `fct_emplois__suspensions`, `fct_emplois__inbound_parsing_mer_email`, `fct_logins_utilisateurs_emplois` |
 | ASP | `fluxIAE_Structure_v2`, `suivi_realisation_convention_par_structure`, `suivi_realisation_convention_mensuelle`, `suivi_etp_conventionnes_v2`, `fluxIAE_ContratMission_v2`, `fluxIAE_Salarie_v2` |
+| Support de La plateforme | `support_emplois_tickets_infos`, `support_emplois_tickets_metrics`, `support_emplois_tickets_tags` (absentes du catalogue : lire `knowledge/stats/support-emplois.md`) |
 | Mon Récap | `Contacts`, `Commandes`, `barometre` |
-| data·inclusion | `structures_v1`, `services_v1`, `dim_data_inclusion__structures`, `dim_data_inclusion__services` |
+| data·inclusion | `dim_data_inclusion__structures`, `dim_data_inclusion__services` (Soliguide compris, dont l'exposition publique est réglementée). Pas `services_v1` ni `structures_v1` : anciens tableaux de bord seulement, sans Soliguide |
 | Datalake | `pdi_base_unique_tous_les_pros` |
 | Dora | `fct_dora__imer`, `fct_dora__orientations`, `dim_dora__structures`, `dim_dora__services`, `dim_dora__users` |
 | ESAT | `dim_esat`, `fct_esat__survey_answers`, `fct_esat__survey_answers_mapping` |
@@ -92,7 +93,12 @@ else:
 
 ## Pièges
 
-Les colonnes de date des tables issues de La plateforme (ex-Emplois) sont de vraies colonnes `date` ou `timestamp` : les comparer à des dates, sans `TO_CHAR` ni conversion en texte. Ailleurs, le type se lit dans la liste des colonnes.
+Les colonnes de date des tables issues de La plateforme (ex-Emplois) sont de vraies colonnes `date` ou `timestamp` : les comparer à des dates, sans `TO_CHAR` ni conversion en texte. Ailleurs, le type se lit dans la liste des colonnes :
+
+- `fluxIAE_*` : la plupart des dates sont du texte `JJ/MM/AAAA`, à convertir par `to_date(col, 'DD/MM/YYYY')`. Exceptions : `fluxIAE_Formations` est en `AAAA-MM-JJ`, `fluxIAE_BenefSorties_ASP` contient des numéros de jour Excel ;
+- `fct_emplois__*` et `fct_dora__*` : les colonnes `*_id` de date (`date_debut_id`, `creation_date_id`) sont des entiers `AAAAMMJJ`.
+
+`ROUND(x, n)` exige un `numeric` : `ROUND(AVG(latitude)::numeric, 2)`.
 
 `execute_autometa_tables_query` ne prend pas de paramètres liés : ne jamais coller une valeur lue dans un résultat (identifiant, nom, chemin) dans le SQL d'une requête suivante. Certaines tables contiennent des charges d'injection SQL stockées comme données (par exemple `service_id` dans `raw_dora.stats_diserviceview`). Garder le filtrage dans le SQL — sous-requête, jointure ou CTE, comme ici sur la table voisine `raw_dora.stats_serviceview` :
 
@@ -104,6 +110,22 @@ GROUP BY v.service_id
 ```
 
 Si une valeur doit vraiment transiter par Python (autre source, nom de personne) : n'admettre que les valeurs du type attendu (entier, UUID, code au format vérifié) et écarter les autres ; une chaîne libre n'entre dans le SQL que construite par le script, en littéral aux apostrophes doublées.
+
+## Compter juste
+
+- **Grain** : avant de nommer une unité (personnes, organisations, rendez-vous…), comparer `COUNT(*)` et `COUNT(DISTINCT id)`, et compter les identifiants.
+- **Jointure** : agréger chaque table enfant dans sa sous-requête avant de joindre, et contrôler le nombre de lignes avant et après.
+- **Clé** : un résultat vide ou minuscule après une jointure fait vérifier la clé (type, format, origine) avant toute conclusion. Les lignes sans correspondance sont « non rapprochées » : ne leur donner une cause qu'après les avoir interrogées.
+- **NULL** : compter les NULL de la colonne avant une distribution, une moyenne ou un stock entre deux dates, et dire s'ils sont exclus.
+- **Structures** : fixer et annoncer le grain (organisme, structure conventionnée, antenne, fiche) avant tout indicateur par structure. Un SIRET peut être partagé : compter ses doublons avant de rapprocher par SIRET. Voir `knowledge/stats/structures.md`.
+- **Repère national** : le calculer sur toutes les lignes, territoires comparés compris. Un `CASE … ELSE 'National'` donne « France hors ces territoires », à nommer ainsi.
+
+```sql
+SELECT CASE WHEN GROUPING(s.région) = 1 THEN 'France entière' ELSE s.région END AS territoire,
+       COUNT(*) AS structures
+FROM public.structures s
+GROUP BY GROUPING SETS ((s.région), ())
+```
 
 ## Schémas disponibles
 
@@ -119,7 +141,7 @@ pour les colonnes, `documentation.doc_autometa_tables` pour leur sens), à inter
 | `esat` | Tables ESAT |
 | `raw_dora` | Tables Dora brutes — lisible sans demander |
 | `raw_rdvi` | Copie quotidienne du schéma `rdvi` (RDV-Insertion) de la base ETL qui alimente le Metabase rdvi — lisible sans demander. Lire `knowledge/rdvi/README.md` avant de requêter |
-| autres `raw*` | Données brutes — uniquement après accord de l'utilisateur |
+| autres `raw*` | Données brutes — avec accord |
 | `documentation` | Catalogue des tables (`doc_autometa_tables`) |
 
 Les schémas `staging*`, `intermediate*` et `seeds` sont hors périmètre.

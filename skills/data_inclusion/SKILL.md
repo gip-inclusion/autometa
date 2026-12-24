@@ -44,7 +44,7 @@ Conséquence : si un service existe dans Dora mais ne remonte pas dans la recher
 | `public_intermediate` | 140 tables `int_*` : mappings, unions, enrichissements, finals, dédup |
 | `public_marts` | 22 tables `marts__*_v1` publiées |
 | `public_schema` | 18 tables d'énumération (thématiques, publics, modes, typologies) |
-| `public` | Tables API (events, requests, `api__search_services_events_v1`) |
+| `public` | Tables API : événements d'usage `api__*_events_v1` (liste dans `knowledge/data_inclusion/README.md`) |
 
 ## Colonnes des tables brutes (schéma `dora`)
 
@@ -80,7 +80,8 @@ if result.success:
 Procédure systématique. À chaque étape, si la donnée est trouvée, passer à l'étape suivante. Si absente, **c'est là que la donnée est perdue** — conclure.
 
 **Important** : une donnée peut être présente dans les marts mais absente des résultats de recherche Dora. L'API data·inclusion applique ses propres filtres (validité, géolocalisation, rayon, thématiques, etc.) en plus du contenu des tables. Quand la donnée est dans les marts mais pas dans les résultats :
-- Vérifier les flags (`_is_valid`, `_in_opendata`, `_has_valid_address`, `_is_closed`)
+- Vérifier les flags (`_is_valid`, `_in_opendata`, `_has_valid_address` ; `_is_closed` pour les structures)
+- Hors services Dora, Dora écarte les résultats sous un score de qualité minimal, ceux en présentiel trop éloignés, et la source `mediation-numerique` dans les Vosges et la Somme (sauf France Services dans la Somme) ; aucune autre source n'est exclue ; il écarte aussi les doublons si `DATA_INCLUSION_EXCLUDE_DUPLICATES` est actif (`back/dora/services/search.py`, `gip-inclusion/dora`)
 - Vérifier que le géocodage a un score suffisant et que les coordonnées sont cohérentes avec la commune recherchée
 - Consulter le code source de l'API dans `gip-inclusion/data-inclusion` (dossier `api/`) pour comprendre les filtres appliqués par la route `/search/services` : filtrage géographique (rayon, département), filtrage par thématique, exclusions sur les flags qualité
 - Consulter le code dbt (`pipeline/dbt/models/`) pour comprendre les transformations et exclusions à chaque couche
@@ -106,7 +107,7 @@ UNION ALL
 SELECT 'union', id, nom, NULL
 FROM public_intermediate.int__union_services_v1 WHERE source = 'dora' AND nom ILIKE '%mot-clé%'
 UNION ALL
-SELECT 'finals', id, nom, _is_valid::text
+SELECT 'finals', id, nom, NULL
 FROM public_intermediate.int__services_v1 WHERE source = 'dora' AND nom ILIKE '%mot-clé%'
 UNION ALL
 SELECT 'marts', id, nom, _is_valid::text
@@ -126,15 +127,15 @@ JOIN public_marts.marts__structures_v1 s ON s.id = svc.structure_id
 WHERE svc.source = 'dora' AND svc.code_postal LIKE '85%'
 ```
 
-**Finals** (après validation + dédup) :
+**Finals** (avant les marts ; `_is_valid`, `_is_closed` et les autres drapeaux n'existent que dans `marts__structures_v1` et `marts__services_v1`) :
 
 ```sql
-SELECT id, source, nom, adresse_id, _is_valid, _is_closed
+SELECT id, source, nom, adresse_id
 FROM public_intermediate.int__structures_v1
 WHERE source = 'dora' AND nom ILIKE '%nom de la structure%'
 ```
 
-Si présent avec `_is_valid = false` :
+Si présent dans les marts avec `_is_valid = false` :
 
 ```sql
 SELECT resource_type, type, loc, msg, input
@@ -304,9 +305,11 @@ ORDER BY score_moyen
 ### Doublons inter-sources
 
 ```sql
-SELECT source_1, source_2, nb_1, nb_2, percent_1, percent_2
-FROM public_intermediate.int__doublons_nb_cross_source_v1
-ORDER BY nb_1 DESC
+SELECT a.source AS source_1, b.source AS source_2, count(DISTINCT a.cluster_id) AS clusters
+FROM public_intermediate.int__doublons_structures_v1 a
+JOIN public_intermediate.int__doublons_structures_v1 b ON b.cluster_id = a.cluster_id AND a.source < b.source
+GROUP BY 1, 2
+ORDER BY clusters DESC
 ```
 
 ### Structures fermées par source
