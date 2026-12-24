@@ -231,12 +231,14 @@ En Docker, le répertoire de travail est `/app`.
 
 | Chemin | Écriture | Persiste |
 |---|---|---|
-| `/app/data/` | oui | oui |
+| `/app/data/interactive/` | oui | oui (copié sur S3, restauré au démarrage) |
+| `/app/data/`, autres dossiers | oui | **non** |
 | `/app/knowledge/` | non (read-only) | oui |
 | `/app/skills/` | non (read-only) | oui |
 | `/app/web/`, `/app/lib/` | overlay | **non** |
 | `/tmp/` | oui | **non** |
 
+- Après un redémarrage, restent : `/app/data/interactive/`, les fichiers joints à la conversation et ce qui est en base (rapports, conversations). Ne jamais promettre qu'un autre fichier sera conservé.
 - Ne jamais créer ni modifier de fichiers sous `/app/web/` ou `/app/lib/` — perdu au redémarrage
 - Fichiers publics dans `/app/data/interactive/`, servis à `/interactive/`
 - Toujours utiliser des URLs relatives (`/interactive/...`)
