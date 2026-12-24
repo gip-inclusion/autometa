@@ -288,3 +288,38 @@ def test_a_list_item_opening_with_a_box_is_a_task(text, expected):
 )
 def test_a_bare_address_ends_where_marked_ends_it(text, linked):
     assert elements(render_answer(text))[1] == ("a", {"href": linked})
+
+
+def carded(text: str) -> str:
+    return render_answer(text, card=lambda href, label: f"[{label}|{href}]" if href.startswith("/tdb") else None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[a](/tdb)", "<p>[a|/tdb]</p>"),
+        ("**[a `b`](/tdb)**", "<p>[a b|/tdb]</p>"),
+        ("Voici :\n[a](/tdb)\nVoilà.", "<p>Voici :<br>[a|/tdb]<br>Voilà.</p>"),
+        ("- [a](/tdb)\n- [b](/tdb/b)", "<ul>\n<li>[a|/tdb]</li>\n<li>[b|/tdb/b]</li>\n</ul>"),
+    ],
+    ids=["paragraphe", "gras", "ligne", "liste"],
+)
+def test_a_link_alone_on_its_line_gives_its_place_to_its_card(text, expected):
+    assert carded(text).strip() == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Voir [a](/tdb) pour le détail.",
+        "[a](/tdb) [b](/tdb/b)",
+        "- [a](/tdb) : le détail",
+        "## [a](/tdb)",
+        "| x |\n|---|\n| [a](/tdb) |",
+        "`[a](/tdb)`",
+        "[a](/ailleurs)",
+        '<span class="m0123456789abcdef0123456789abcdefd0"></span>',
+    ],
+)
+def test_any_other_link_stays_as_written(text):
+    assert carded(text) == render_answer(text)
