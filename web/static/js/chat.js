@@ -548,11 +548,9 @@ function updatePendingFilesUI() {
 
   if (pendingFiles.length === 0) {
     container.innerHTML = '';
-    container.style.display = 'none';
     return;
   }
 
-  container.style.display = 'flex';
   container.innerHTML = pendingFiles
     .map(
       (file, index) => `

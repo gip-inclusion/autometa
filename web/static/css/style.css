@@ -618,7 +618,6 @@ body.has-sidebar {
   cursor: wait;
 }
 
-/* Pending files: top section of the rounded rect */
 /* What leaves with the message: the open dashboard and the files, in one band */
 .chat-attached {
   display: flex;
@@ -635,10 +634,7 @@ body.has-sidebar {
 }
 
 .chat-pending-files {
-  display: none;
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  display: contents;
 }
 
 .pending-file {
@@ -712,12 +708,6 @@ body.has-sidebar {
   color: var(--bs-gray-700);
 }
 
-.chat-target-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Why: the finger gets more than what is drawn, without a taller pill. */
 .chat-target button {
   flex-shrink: 0;
@@ -734,13 +724,11 @@ body.has-sidebar {
 
 /* Why: the composer's own width, which is a phone's or that of a column beside a dashboard. */
 @container attached (max-width: 30rem) {
-  .chat-pending-files,
   .pending-file {
     width: 100%;
   }
 
-  .pending-file-name,
-  .chat-target-text {
+  .pending-file-name {
     flex: 1;
   }
 }

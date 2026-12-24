@@ -30,7 +30,7 @@ function dashboardStorageKey(convId) {
  */
 function displayedDashboard() {
   const opened = openedDashboard;
-  if (!opened || opened.aside) return undefined;
+  if (!opened) return undefined;
   let state = opened.state;
   try {
     if (opened.frame) state = changedInDashboard(opened);
@@ -49,6 +49,30 @@ function displayedDashboard() {
 }
 
 /**
+ * What the message being written says of the open dashboard; nothing when it is to leave without it
+ */
+function dashboardOfMessage() {
+  return openedDashboard?.aside ? undefined : displayedDashboard();
+}
+
+/**
+ * Take the dashboard back once its message has left without it. Why: a click while it was leaving is for the next one.
+ */
+function messageLeft(dashboard) {
+  if (!dashboard) setDashboardAside(false);
+}
+
+/**
+ * What a question asked again says of the open dashboard: something only if that is the one it was asked about
+ */
+function dashboardAskedAbout(question) {
+  const mention = question?.nextElementSibling;
+  const link = mention?.matches('.event-dashboard_context') ? mention.querySelector('a') : null;
+  const slug = question?.dataset.dashboard ?? link?.pathname.split('/')[2];
+  return slug && openedDashboard?.slug === slug ? displayedDashboard() : null;
+}
+
+/**
  * Say above the message being written which dashboard it is about, or that it leaves without the one open
  */
 function showMessageTarget() {
@@ -58,9 +82,11 @@ function showMessageTarget() {
   if (!openedDashboard) return;
   const { title, aside } = openedDashboard;
   target.classList.toggle('is-aside', Boolean(aside));
-  document.getElementById('chatTargetText').textContent = aside
-    ? 'Sans ce tableau'
-    : `Sur : ${title || 'Tableau de bord'}`;
+  const said = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  const text = document.getElementById('chatTargetText');
+  // Why: a screen reader says a status again each time it is written, even unchanged.
+  if (text.textContent !== said) text.textContent = said;
+  text.title = said;
   const toggle = document.getElementById('chatTargetToggle');
   toggle.innerHTML = aside ? 'Le remettre' : '<i class="ri-close-line" aria-hidden="true"></i>';
   toggle.title = aside ? '' : 'Poser cette question sans le tableau de bord';

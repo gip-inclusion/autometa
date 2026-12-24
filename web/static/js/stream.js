@@ -8,7 +8,8 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
- *             dashboard-panel.js (dashboardChanged, displayedDashboard, lookAfterTurn, lookAtDashboard, setDashboardAside)
+ *             dashboard-panel.js (dashboardAskedAbout, dashboardChanged, dashboardOfMessage, lookAfterTurn, lookAtDashboard,
+ *             messageLeft)
  */
 
 let currentConversationId = null;
@@ -177,9 +178,9 @@ function buildMessageWithFiles(userMessage, fileContexts) {
 }
 
 /**
- * Send message to agent API and start streaming
+ * Send message to agent API and start streaming; `again` holds the dashboard of a question asked again, or null
  */
-async function sendToAgent(message, { bubble, draft } = {}) {
+async function sendToAgent(message, { bubble, draft, again } = {}) {
   const convId = currentConversationId;
   setSending(true);
 
@@ -188,17 +189,21 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     await installed;
     if (currentConversationId !== convId) return;
 
+    const dashboard = again === undefined ? dashboardOfMessage() : again;
+    // Why: the server renders the question with its dashboard; until then, only its bubble can say it to a retry.
+    if (bubble) bubble.dataset.dashboard = dashboard?.slug ?? '';
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message, dashboard: displayedDashboard() }),
+      body: JSON.stringify({ content: message, dashboard }),
     });
 
     const data = await response.json();
     if (currentConversationId !== convId) return;
 
     // Why: a question asked without the dashboard is alone in that; the next one is about it again.
-    if (response.ok) setDashboardAside(false);
+    // Why: a conversation no longer there (404) sends the question again below, as it was to leave.
+    if ((response.ok || response.status === 404) && again === undefined) messageLeft(dashboard);
     if (response.ok && data.status === 'queued') {
       // Why: a turn this page did not know of was running: the message waits for its end, and the stream this
       // opens draws it under the thread, with the turn it now follows.
@@ -517,6 +522,7 @@ async function recover({ createNew = false } = {}) {
     return;
   }
 
+  const again = dashboardAskedAbout(asked);
   removeRecoveryMessage();
 
   if (createNew) {
@@ -533,7 +539,7 @@ async function recover({ createNew = false } = {}) {
   }
 
   retryCount = 0;
-  await sendToAgent(message);
+  await sendToAgent(message, { again });
 }
 
 /**
