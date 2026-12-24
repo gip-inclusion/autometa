@@ -457,7 +457,7 @@ function startStream({ quiet = false } = {}) {
 // =============================================================================
 
 /**
- * Offer to ask the last question again: the connection was lost, or its turn ended unanswered
+ * Offer to go on: reconnect when the connection was lost, ask the last question again when its turn ended unanswered
  */
 function appendRecoveryMessage({ unanswered = false } = {}) {
   const chatOutput = document.getElementById('chatOutput');
@@ -471,7 +471,7 @@ function appendRecoveryMessage({ unanswered = false } = {}) {
   block.className = 'event-block event-error';
   block.innerHTML = `
     <div>${unanswered ? "La réponse n'a pas abouti." : 'Connexion interrompue.'}</div>
-    <button class="btn btn-sm btn-outline-primary mt-2" onclick="recover()">
+    <button class="btn btn-sm btn-outline-primary mt-2" onclick="${unanswered ? 'recover()' : 'reconnect()'}">
       Réessayer
     </button>
     ${
@@ -496,6 +496,15 @@ function appendRecoveryMessage({ unanswered = false } = {}) {
  */
 function removeRecoveryMessage() {
   document.getElementById('recoveryMessage')?.remove();
+}
+
+/**
+ * Open the stream again after a lost connection; the offer stays until the server answers
+ */
+function reconnect() {
+  retryCount = 0;
+  // Why: the turn may have ended meanwhile, its answer stored; the server's `done` says if it is worth asking again.
+  startStream({ quiet: true });
 }
 
 /**
@@ -541,7 +550,9 @@ async function recover({ createNew = false } = {}) {
         return;
       }
     } catch {
+      if (currentConversationId !== convId) return;
       showError('Erreur de connexion');
+      appendRecoveryMessage({ unanswered: true });
       return;
     }
   }
