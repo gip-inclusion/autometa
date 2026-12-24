@@ -75,8 +75,10 @@ def test_a_tab_left_behind_does_not_ask_again_what_another_one_already_did(
     page.locator("#recoveryMessage").get_by_role("button", name="Réessayer").click()
     expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
 
+    sent = []
+    left.on("request", lambda request: sent.append(request.url) if request.method == "POST" else None)
     left.locator("#recoveryMessage").get_by_role("button", name="Réessayer").click()
 
     expect(left.locator(".event-final-answer")).to_have_count(2, timeout=15000)
-    left.reload(wait_until="domcontentloaded")
-    expect(left.locator(".event-user")).to_have_count(2)
+    expect(left.locator("#recoveryMessage")).to_be_visible()
+    assert not [url for url in sent if url.endswith("/messages")]
