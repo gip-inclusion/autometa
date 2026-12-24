@@ -1,7 +1,7 @@
-"""Lance l'audit des conversations dans un conteneur à lui. Périodique."""
+"""Audite les conversations de la nuit. Périodique."""
 
-from web.audit_night import launch
+from web.audit_night import tonight
 from web.cron_task import run
 
 if __name__ == "__main__":
-    run(launch)
+    run(tonight)
