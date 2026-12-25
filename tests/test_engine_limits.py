@@ -2,7 +2,7 @@
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import fakeredis
 import pytest
@@ -146,3 +146,88 @@ def test_a_silent_redis_neither_breaks_nor_holds_the_usage(silent_redis):
 
     assert engine_limits.claude_usage() == engine_limits.Usage()
     assert time.monotonic() - started < 2
+
+
+NOW = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+
+
+def _usage(mocker, five_hour=None, week=None, backend="cli", **more):
+    """Un relevé à NOW : chaque fenêtre est donnée par sa part et ce qu'il lui reste avant la remise à zéro."""
+    mocker.patch("web.engine_limits.utcnow", return_value=NOW)
+    mocker.patch("web.engine_limits.config.AGENT_BACKEND", backend)
+    windows = {
+        name: {"utilization": window[0], "resetsAt": NOW + window[1]}
+        for name, window in (("five_hour", five_hour), ("seven_day", week))
+        if window
+    }
+    return engine_limits.Usage(**windows, **more)
+
+
+@pytest.mark.parametrize(
+    ("windows", "holds"),
+    [
+        ({}, None),
+        ({"five_hour": (0.69, timedelta(hours=2))}, None),
+        ({"five_hour": (0.70, timedelta(hours=2))}, "5 heures à 70 %"),
+        ({"five_hour": (1.02, timedelta(hours=2))}, "5 heures à 100 %"),
+        ({"five_hour": (0.95, timedelta(0))}, None),
+        ({"week": (0.80, timedelta(days=5))}, "semaine à 80 %"),
+        ({"week": (0.80, timedelta(days=1))}, None),
+        ({"week": (0.69, timedelta(days=6))}, None),
+        ({"week": (0.95, timedelta(days=-1))}, None),
+        ({"five_hour": (0.72, timedelta(hours=2)), "week": (0.90, timedelta(hours=12))}, "5 heures à 72 %"),
+        (
+            {"five_hour": (0.72, timedelta(hours=2)), "week": (0.90, timedelta(days=3))},
+            "5 heures à 72 %, semaine à 90 %",
+        ),
+        ({"five_hour": (0.95, timedelta(hours=2)), "backend": "cli-ollama"}, None),
+    ],
+)
+def test_background_work_waits_for_the_windows_that_count(mocker, windows, holds):
+    assert _usage(mocker, **windows).holds_background == holds
+
+
+@pytest.mark.parametrize(
+    ("week", "on_time"),
+    [
+        (None, False),
+        ((0.69, timedelta(days=1)), False),
+        ((0.80, timedelta(days=1)), True),
+        ((0.80, timedelta(days=5)), False),
+    ],
+)
+def test_a_full_week_is_on_time_when_it_fills_slower_than_it_passes(mocker, week, on_time):
+    assert _usage(mocker, week=week).week_on_time is on_time
+
+
+@pytest.mark.parametrize(
+    ("usage", "said"),
+    [
+        ({"five_hour": (0.5, timedelta(hours=2))}, None),
+        ({"five_hour": (0.78, timedelta(hours=2))}, "usage de Claude élevé (5 heures à 78 %)"),
+        ({"limited_until": NOW + timedelta(hours=2)}, "limite d'usage de Claude atteinte"),
+    ],
+    ids=["normal", "high", "limit"],
+)
+def test_held_work_is_told_what_it_waits_for(mocker, usage, said):
+    mocker.patch("web.engine_limits.claude_usage", return_value=_usage(mocker, **usage))
+
+    assert engine_limits.background_hold() == said
+
+
+@pytest.mark.parametrize(
+    ("later", "kept"),
+    [
+        ({"utilization": 0.5}, 0.9),
+        ({"utilization": 0.95}, 0.95),
+        ({"utilization": 0.05, "resetsAt": FIVE_HOUR["resetsAt"] + 18000}, 0.05),
+    ],
+    ids=["a late, lower one", "a higher one", "the next window"],
+)
+@pytest.mark.parametrize("window", ["five_hour", "seven_day"])
+def test_a_reading_never_lowers_the_same_window(fake_redis, window, later, kept):
+    engine_limits.record_usage(_event(**{window: {**FIVE_HOUR, "utilization": 0.9}}))
+
+    engine_limits.record_usage(_event(**{window: {**FIVE_HOUR, **later}}))
+
+    assert getattr(engine_limits.claude_usage(), window).utilization == kept
