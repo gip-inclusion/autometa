@@ -2,7 +2,8 @@
  * A dashboard open beside the conversation: a same-origin iframe that says what it displays when a message is sent,
  * and takes the new version of its files, once they are served, without a visible reload.
  * The address says which one is open (dashboard-address.js), and nothing else does.
- * Depends on: dashboard-address.js (dashboardInAddress), dashboard-page.js (the page in its frame),
+ * Depends on: dashboard-address.js (dashboardInAddress, placeDashboard), menu.js (keepParagraphInPlace),
+ *             dashboard-page.js (the page in its frame),
  *             render.js (showError), stream.js (currentConversationId, turnState)
  */
 
@@ -154,26 +155,6 @@ function putInAddress(slug, variant = null) {
   window.history.replaceState(window.history.state, '', address);
 }
 
-/**
- * Give the conversation another width while the paragraph at the top of the view stays where it is
- */
-function keepParagraphInPlace(change) {
-  const thread = document.querySelector('.chat-main');
-  const top = thread?.getBoundingClientRect().top;
-  const inView = (element) =>
-    [...element.children].find(
-      (child) =>
-        child.getBoundingClientRect().bottom > top &&
-        !child.matches('button') &&
-        !window.getComputedStyle(child).display.startsWith('inline'),
-    );
-  let read = null;
-  for (let next = document.getElementById('chatOutput'); next; next = inView(next)) read = next;
-  const before = read?.getBoundingClientRect().top;
-  change();
-  if (thread && read) thread.scrollTop += read.getBoundingClientRect().top - before;
-}
-
 function showDashboardView(name) {
   document.getElementById('section-explorations').dataset.view = name;
   for (const button of document.querySelectorAll('#dashboardSwitch button')) {
@@ -207,7 +188,7 @@ async function openDashboard(
   document.getElementById('dashboardOpen').href = dashboardBase(slug) + search;
   dashboardNote('Chargement…');
   keepParagraphInPlace(() => {
-    document.getElementById('section-explorations').classList.add('with-dashboard');
+    placeDashboard(true);
     showDashboardView(view);
   });
 
@@ -282,7 +263,7 @@ function clearDashboardStage() {
 function closeDashboard() {
   keepParagraphInPlace(() => {
     clearDashboardStage();
-    document.getElementById('section-explorations').classList.remove('with-dashboard');
+    placeDashboard(false);
   });
   if (currentConversationId) sessionStorage.removeItem(dashboardStorageKey(currentConversationId));
   putInAddress(null);
@@ -329,7 +310,7 @@ function leaveDashboard() {
   if (!openedDashboard) return;
   keepOpenedDashboard();
   clearDashboardStage();
-  document.getElementById('section-explorations')?.classList.remove('with-dashboard');
+  placeDashboard(false);
 }
 
 window.addEventListener('pagehide', keepOpenedDashboard);

@@ -4,8 +4,8 @@
 
 {% block content %}
 <section class="section-content" id="section-explorations">
-  {# Why: a dashboard that is about to open has its place from the first paint. #}
-  <script>document.currentScript.parentElement.classList.toggle('with-dashboard', dashboardInAddress() !== '');</script>
+  {# Why: htmx brings this page without loading it anew; a dashboard about to open has its place from the first paint. #}
+  <script>placeDashboard();</script>
   <!-- Sticky section header -->
   <div class="section-header">
     <div class="container">
