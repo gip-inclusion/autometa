@@ -297,6 +297,13 @@ Variables Ollama configurables dans `.env` : `OLLAMA_BASE_URL`, `OLLAMA_REMOTE_B
 `OLLAMA_API_KEY`, `OLLAMA_MODEL`, `OLLAMA_SMALL_MODEL`, `OLLAMA_REQUEST_TIMEOUT`. La cible effective est l'instance locale
 tant qu'`OLLAMA_API_KEY` est vide, et Ollama Cloud dès qu'elle est renseignée.
 
+### Backend Mistral (preuve de concept)
+
+`AGENT_BACKEND=cli-mistral` et `MISTRAL_API_KEY` font tourner l'agent sur Mistral 5 Flash. Mistral n'a pas d'API
+compatible Anthropic : l'application traduit elle-même les échanges du CLI, dans son propre processus. Les
+conversations partent alors chez un tiers. Limites connues : ni PDF, ni recherche web ; `usage_events`
+n'a que les tokens de sortie, le log `agent.mistral.usage` a tout.
+
 ### Moteur de secours
 
 `AGENT_FALLBACK_BACKEND=cli-ollama` fait continuer les conversations sur Ollama quand la limite d'usage
