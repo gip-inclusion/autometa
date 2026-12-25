@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
 # Why: ce que le fil montre d'un échange ; les appels d'outils sont dans le panneau latéral.
-THREAD_KINDS = ("user", "assistant", "report", "limit", "slack_context", "dashboard_context")
+THREAD_KINDS = ("user", "assistant", "report", "limit", "slack_context", "dashboard_context", "dashboard_target")
 # Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
 FROM_CHANNEL = "slack-channel"
 
@@ -1077,13 +1077,13 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
-        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableau de bord ouvert)."""
+        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableaux de bord ouvert ou choisis)."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
                 .where(
                     MsgModel.conversation_id == conversation_id,
-                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context")),
+                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context", "dashboard_target")),
                 )
                 .order_by(MsgModel.id.desc())
                 .limit(1)

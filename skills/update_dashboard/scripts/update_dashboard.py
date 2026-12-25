@@ -6,7 +6,7 @@ import sys
 
 from lib.dashboards import DashboardNotFound, update_dashboard
 from lib.variants import add_variant, list_variants, remove_variant, set_obfuscation, validate_variant
-from web import config
+from web import config, dashboard_target
 from web.cron import get_app_runs
 from web.database import store
 from web.publications import list_publications
@@ -83,6 +83,11 @@ def main() -> None:
     parser.add_argument(
         "--show", action="store_true", help="Print owner, flags, last cron runs, publications and variants, then exit"
     )
+    parser.add_argument(
+        "--replace-target",
+        action="store_true",
+        help="Change this dashboard instead of the one shown above the message; only after the user said yes to it",
+    )
     args = parser.parse_args()
 
     if args.show and any(
@@ -113,6 +118,7 @@ def main() -> None:
         is_archived = False
 
     try:
+        dashboard_target.choose(conversation_id, [args.slug], replace=args.replace_target)
         result = update_dashboard(
             slug=args.slug,
             updater_email=user_email,

@@ -6,7 +6,7 @@ import sys
 from datetime import timezone
 
 from lib.dashboards import adopt_dashboard, create_dashboard
-from web import config
+from web import config, dashboard_target
 
 
 def _require_runtime_context() -> tuple[str, str]:
@@ -67,6 +67,7 @@ def main() -> None:
             created_in_conversation_id=conversation_id,
             **scaffold,
         )
+        dashboard_target.add_created(conversation_id, dashboard.slug)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

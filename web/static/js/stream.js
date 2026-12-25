@@ -8,7 +8,8 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
- *             dashboard-panel.js (dashboardAskedAbout, dashboardChanged, dashboardOfMessage, lookAfterTurn, lookAtDashboard)
+ *             dashboard-panel.js (dashboardAskedAbout, dashboardChanged, dashboardOfMessage, followTargets, lookAfterTurn,
+ *             lookAtDashboard)
  */
 
 let currentConversationId = null;
@@ -341,6 +342,7 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
   const charts = fresh.map(drawBlock);
   if (fresh.length) rebuildToc();
   if (pills) showPills(pills);
+  if (running) followTargets(fresh);
   if (running && turnState === 'idle') {
     setTurnState('running');
     showLoading();

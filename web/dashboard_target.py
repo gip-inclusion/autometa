@@ -1,0 +1,74 @@
+"""La cible d'une demande : le tableau de bord que l'agent peut modifier, ouvert par la personne ou choisi par l'agent."""
+
+import json
+
+from sqlalchemy import func, select
+
+from web.database import store
+from web.db import get_db
+from web.models import Message
+from web.stores.conversations import MEMBER_LINES, insert_message, lock_conversation
+
+
+class TargetHeld(ValueError):
+    """Une autre cible est en place : c'est à la personne de dire si l'on en change."""
+
+
+def targets(conv_id: str) -> list[str]:
+    """Les slugs que vise le tour en cours : ceux que l'agent a choisis, sinon les tableaux partis avec ses questions."""
+    with get_db() as session:
+        # Why: des messages en attente partent ensemble en un tour ; entre ses questions, rien d'autre que ce qui les suit.
+        question = select(func.max(Message.id)).where(Message.conversation_id == conv_id, Message.type == "user")
+        before = select(func.coalesce(func.max(Message.id), 0)).where(
+            Message.conversation_id == conv_id,
+            Message.id < question.scalar_subquery(),
+            Message.type.not_in(("user", "dashboard_context", "slack_context", *MEMBER_LINES)),
+        )
+        of_turn = session.execute(
+            select(Message.type, Message.content)
+            .where(
+                Message.conversation_id == conv_id,
+                Message.id > before.scalar_subquery(),
+                Message.type.in_(("dashboard_context", "dashboard_target")),
+            )
+            .order_by(Message.id)
+        ).all()
+    chosen = [json.loads(content)["dashboards"] for kind, content in of_turn if kind == "dashboard_target"]
+    if chosen:
+        return [each["slug"] for each in chosen[-1]]
+    return list(dict.fromkeys(json.loads(content)["slug"] for _, content in of_turn))
+
+
+def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
+    """Fait de ces tableaux la cible de la demande ; refuse d'en écarter une autre sans `replace`."""
+    known = store.name_dashboards(slugs)
+    if unknown := [slug for slug in slugs if slug not in known]:
+        raise ValueError(f"tableau de bord inconnu : {', '.join(unknown)}")
+    with get_db() as session:
+        # Why: deux scripts lancés ensemble liraient chacun la cible d'avant l'autre.
+        conv = lock_conversation(session, conv_id)
+        held = targets(conv_id)
+        if conv is None or set(slugs) <= set(held):
+            return
+        if held and not replace:
+            shown = ", ".join(f"« {named.title} » ({slug})" for slug, named in store.name_dashboards(held).items())
+            raise TargetHeld(
+                f"la cible de cette conversation est {shown}. Ne rien modifier : demander à la personne si elle veut "
+                "passer à l'autre tableau, et ne relancer avec --replace-target qu'après son oui, dans un message "
+                "ultérieur"
+            )
+        chosen = [{"slug": slug, "title": known[slug].title} for slug in dict.fromkeys(slugs)]
+        insert_message(session, conv, "dashboard_target", json.dumps({"dashboards": chosen}, ensure_ascii=False))
+
+
+def add_created(conv_id: str, slug: str) -> None:
+    """Ajoute un tableau tout juste créé à la cible de la demande, dont le message dit qu'il est le nouveau."""
+    with get_db() as session:
+        conv = lock_conversation(session, conv_id)
+        if conv is None:
+            return
+        slugs = [*targets(conv_id), slug]
+        named = store.name_dashboards(slugs)
+        chosen = [{"slug": each, "title": named[each].title} for each in slugs if each in named]
+        content = json.dumps({"dashboards": chosen, "created": slug}, ensure_ascii=False)
+        insert_message(session, conv, "dashboard_target", content)
