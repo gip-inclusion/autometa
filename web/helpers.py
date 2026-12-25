@@ -71,6 +71,25 @@ def format_future_date(dt):
     return dt.strftime("le %d/%m à %H:%M")
 
 
+def format_reset(dt) -> str:
+    """L'heure d'une remise à zéro : « à 0 h 40 » dans les cinq heures, « samedi à 5 h » au-delà."""
+    local = to_local(dt)
+    hour = f"à {local.hour}\u00a0h" + (f"\u00a0{local:%M}" if local.minute else "")
+    return hour if dt - utcnow() <= timedelta(hours=5) else f"{_DAY_NAMES[local.weekday()]} {hour}"
+
+
+def format_age(dt) -> str:
+    """Le temps écoulé depuis une date : « il y a 12 min », « il y a 3 h », « il y a 2 j »."""
+    minutes = int((utcnow() - dt).total_seconds() // 60)
+    if minutes < 1:
+        return "à l'instant"
+    if minutes < 60:
+        return f"il y a {minutes}\u00a0min"
+    if minutes < 24 * 60:
+        return f"il y a {minutes // 60}\u00a0h"
+    return f"il y a {minutes // (24 * 60)}\u00a0j"
+
+
 # Knowledge path constants
 KNOWLEDGE_ROOT = (config.BASE_DIR / "knowledge").resolve()
 KNOWLEDGE_DRAFTS_ROOT = config.BASE_DIR / "data" / "knowledge-drafts"

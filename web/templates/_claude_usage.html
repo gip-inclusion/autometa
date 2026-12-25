@@ -1,0 +1,34 @@
+<div class="accueil-section accueil-usage">
+  <h3 class="accueil-grid-title">
+    <i class="ri-speed-up-line me-1"></i>Usage de Claude
+  </h3>
+  {% if claude_usage.limited_until %}
+  <p class="accueil-usage-limit">
+    <i class="ri-error-warning-line me-1"></i>Limite atteinte : Claude reprend {{ format_reset(claude_usage.limited_until) }}.
+  </p>
+  {% endif %}
+  {% if claude_usage.taken_at %}
+  <div class="accueil-usage-windows">
+    {% for label, window in [("5 heures", claude_usage.five_hour), ("Semaine", claude_usage.seven_day)] %}
+    <div>
+      <div class="accueil-usage-row">
+        <span>{{ label }}</span>
+        {% if window and not window.is_over %}<strong>{{ (window.utilization * 100) | round | int }}&nbsp;%</strong>{% endif %}
+      </div>
+      {% if not window %}
+      <small>Pas de relevé.</small>
+      {% elif window.is_over %}
+      <small>Repartie à zéro depuis le relevé : usage actuel inconnu.</small>
+      {% else %}
+      <progress max="1" value="{{ window.utilization }}" aria-label="{{ label }}"></progress>
+      <small>repart {{ format_reset(window.resets_at) }}</small>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <small>
+    {% if claude_usage.taken_at %}Relevé {{ format_age(claude_usage.taken_at) }}.{% else %}Aucun relevé disponible.{% endif %}
+    Couvre tout le compte Claude, pas seulement Autometa.
+  </small>
+</div>
