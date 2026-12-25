@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, text, update
 
 from lib import prompts
-from web import alerts, audit, config
+from web import alerts, audit, config, engine_limits
 from web.agents.cli import usage_limit_reset
 from web.audit import VERIFICATION
 from web.db import get_db
@@ -233,6 +233,21 @@ class UsageLimit(RuntimeError):
     """The subscription refused a call at its usage limit; nothing more can be asked before it resets."""
 
 
+def stream_events(output: str) -> list[dict]:
+    """The events of a model call's output, one JSON object a line; any other line is skipped."""
+    events = []
+    # Why: `splitlines` also cuts on separators such as U+2028, which the JSON of a tool result holds as they are.
+    for line in output.split("\n"):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            logger.debug("audit: a line of the model's output is not an event")
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
 def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: int):
     """One model call that can only read under `work`, and answers in the shape of `answer`."""
     result = subprocess.run(
@@ -251,7 +266,8 @@ def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: i
             "--permission-mode",
             "dontAsk",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
             "--json-schema",
             json.dumps(answer.model_json_schema()),
         ],  # fmt: skip
@@ -261,7 +277,12 @@ def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: i
         cwd=work,
         env=confined_env(work.parent / "home"),
     )
-    reply = json.loads(result.stdout)
+    events = stream_events(result.stdout)
+    for event in events:
+        # Why: at night nobody chats; without the audit's own readings, nothing would say how much it has used.
+        if event.get("type") == "rate_limit_event":
+            engine_limits.record_usage(event)
+    reply = next((event for event in events if event.get("type") == "result"), {"is_error": True})
     if reply.get("is_error") and (reset := usage_limit_reset(reply.get("result") or "")):
         raise UsageLimit(reset.strftime("%H:%M UTC"))
     if reply.get("is_error") or not reply.get("structured_output"):
@@ -401,6 +422,10 @@ def process(
 ):
     """One batch from audit to record; a batch that keeps failing waits for the next night, then is given up."""
     for attempt in range(1, policy.attempts_per_batch + 1):
+        # Why: read before each batch, not only at the start of the night: the batches themselves fill the window.
+        if not limit and (hold := engine_limits.background_hold()):
+            logger.warning("audit: %s; batch %s waits", hold, batch["id"])
+            limit["reason"] = hold
         if limit:
             return
         try:
@@ -409,7 +434,7 @@ def process(
         except UsageLimit as error:
             # Why: a refusal of the subscription says nothing of the batch; it waits for the next night untouched.
             logger.warning("audit: usage limit reached, resets at %s; batch %s waits", error, batch["id"])
-            limit["reset"] = str(error)
+            limit["reason"] = "limite d'usage de Claude atteinte"
             return
         except (subprocess.TimeoutExpired, OSError, ValueError) as error:
             logger.warning("audit: batch %s, attempt %s failed: %s", batch["id"], attempt, type(error).__name__)
@@ -469,7 +494,7 @@ def resume(run: AuditRun, policy: Policy) -> AuditRun:
         stored = session.get(AuditRun, run.id, with_for_update=True)
         # Why: if this night is killed in turn, the next one must find the run still running.
         stored.status, stored.heartbeat_at = "running", utcnow()
-        # Why: a night stopped by the usage limit did not fail; it does not count against the nights a run is allowed.
+        # Why: a night held back or stopped by the usage limit did not fail; it does not count against the nights a run is allowed.
         limited = stored.stats.get("limited")
         stats = {k: v for k, v in stored.stats.items() if k != "limited"}
         stored.stats = {**stats, "resumes": stats.get("resumes", 0) + (0 if limited else 1)}
@@ -498,20 +523,14 @@ def announce(run: AuditRun) -> None:
     counts = ", ".join(f"{stats['severities'][s]} {s}" for s in audit.SEVERITIES if stats["severities"].get(s))
     lines = [
         f":clipboard: Audit des conversations, run {run.id} : {stats.get('conversations', 0)} conversations, "
-        f"{counts or 'aucun incident'}."
+        f"{counts or ("aucun incident pour l'instant" if stats.get('limited') else 'aucun incident')}."
     ]
     lines += [f"{stats['attached']} rattachés à des problèmes connus."] if stats["attached"] else []
     lines += [f"{stats['unverified']} incidents graves non vérifiés."] if stats["unverified"] else []
-    lines += (
-        [f":warning: limite d'usage atteinte (rétablie à {stats['limited']}), la suite reprend la nuit prochaine."]
-        if stats.get("limited")
-        else []
-    )
-    lines += (
-        [f":warning: {len(stats['failed_batches'])} lot(s) en échec, repris la nuit prochaine."]
-        if stats["failed_batches"]
-        else []
-    )
+    lines += [f":warning: {stats['limited']}, la suite reprend la nuit prochaine."] if stats.get("limited") else []
+    # Why: a batch that waits for the usage to reset is left too, but it did not fail.
+    failed = [b for b in run.batches if b["status"] == "failed"]
+    lines += [f":warning: {len(failed)} lot(s) en échec, repris la nuit prochaine."] if failed else []
     lines += (
         [f":warning: {len(stats['unaudited_conversations'])} conversation(s) abandonnée(s), non auditée(s)."]
         if stats["unaudited_conversations"]
@@ -572,7 +591,7 @@ def audit_window(read, run: AuditRun, policy: Policy) -> AuditRun:
     if limit:
         with get_db() as session:
             stored = session.get(AuditRun, run.id)
-            stored.stats = {**stored.stats, "limited": limit["reset"]}
+            stored.stats = {**stored.stats, "limited": limit["reason"]}
     run = close(run.id)
     announce(run)
     return run
