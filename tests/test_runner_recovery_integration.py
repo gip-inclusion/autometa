@@ -52,7 +52,7 @@ def test_a_conversation_the_old_code_left_running_is_released_within_a_minute_of
 
     assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
         ("user", "q0"),
-        ("assistant", "*Interrompu (tâche bloquée).*"),
+        ("assistant", "\n\n*Interrompu (tâche bloquée).*"),
     ]
 
 

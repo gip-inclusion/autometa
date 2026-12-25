@@ -65,7 +65,7 @@ class Store:
 
     def __init__(self):
         self.convs, self.messages, self.ids = {}, {}, iter(range(1, 1000))
-        self.opening, self.turns, self.turn_ids = {}, [], count(1)
+        self.opening, self.turns, self.turn_ids, self.outcomes = {}, [], count(1), {}
 
     def slack_conversation(self, channel, thread_ts):
         found = [c.id for c in self.convs.values() if (c.slack_channel, c.slack_thread_ts) == (channel, thread_ts)]
@@ -182,6 +182,8 @@ class Store:
         if not conv.needs_response or (question_id is not None and question_id != self.last_user_message_id(conv_id)):
             return None
         self.opening.pop(conv_id, None)
+        # Why: par la classe — un test qui remplace la lecture de la dernière question compte ses appels.
+        self.outcomes[conv_id, Store.last_user_message_id(self, conv_id)] = outcome
         group = self.head_run(conv_id) if outcome == CLEAN else []
         if group:
             self.update_conversation(conv_id, turn_user=group[0].get("author"))
@@ -193,6 +195,9 @@ class Store:
         if note:
             self.add_message(conv_id, "assistant", note)
         return Closed(None)
+
+    def outcome_of(self, conv_id, question_id):
+        return self.outcomes.get((conv_id, question_id))
 
     def turned_away(self, conv_id):
         conv = self.convs[conv_id]

@@ -9,12 +9,13 @@ from sqlalchemy import select, text, update
 
 from tests.conftest import truncate_all_tables
 from web import access
+from web.conversation_html import thread
 from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, MEMORY, REFUSED, SHUTDOWN, STOPPED, Turn
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -258,8 +259,64 @@ def test_any_other_end_hands_the_waiting_messages_back_and_leaves_its_note(outco
     conv = store.get_conversation(conv_id)
     assert closed.next is None and not conv.needs_response
     assert returned(conv_id) == ["q1"]
-    assert [(m.type, m.content) for m in conv.messages] == [("user", "q0"), ("assistant", "*Interrompu.*")]
+    assert [(m.type, m.content) for m in conv.messages] == [("user", "q0"), ("assistant", "\n\n*Interrompu.*")]
     assert turns(conv_id)[0].outcome == outcome
+
+
+def test_the_note_of_a_turn_stands_apart_from_the_code_the_answer_ended_on():
+    conv_id, _ = ready()
+    running = store.take_turn("w")
+    store.add_message(conv_id, "assistant", "```sql\nselect 1\n```")
+
+    store.close_turn(conv_id, STOPPED, running.id, note="*Interrompu.*")
+
+    answer = thread(conv_id, store.get_thread_messages(conv_id))["blocks"][-1]
+    assert "<p><em>Interrompu.</em></p>" in answer["html"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "to_retry"),
+    [
+        (CLEAN, False),
+        (STOPPED, False),
+        (LIMIT, False),
+        (BUDGET, False),
+        (MEMORY, False),
+        (REFUSED, False),
+        (EMPTY, True),
+        (FAILED, True),
+        (SHUTDOWN, True),
+        (LOST, True),
+    ],
+)
+def test_a_question_is_offered_again_only_when_its_turn_failed_without_being_stopped(outcome, to_retry):
+    conv_id, _ = ready()
+    assert not store.ended_to_retry(conv_id)
+
+    store.close_turn(conv_id, outcome, store.take_turn("w").id)
+
+    assert store.ended_to_retry(conv_id) is to_retry
+
+
+def test_the_outcome_of_a_question_is_that_of_the_last_turn_played_for_it():
+    conv_id, question_id = ready()
+    assert store.outcome_of(conv_id, question_id) is None
+    store.close_turn(conv_id, FAILED, store.take_turn("w").id)
+    store.restart_turn(conv_id, question_id, store.get_conversation(conv_id).user_id)
+    store.close_turn(conv_id, CLEAN)
+    store.start_turn(conv_id, "q1")
+    store.close_turn(conv_id, STOPPED)
+
+    assert store.outcome_of(conv_id, question_id) == CLEAN
+
+
+def test_a_question_asked_after_a_failed_turn_withdraws_the_offer():
+    conv_id, _ = ready()
+    store.close_turn(conv_id, FAILED, store.take_turn("w").id)
+
+    store.start_turn(conv_id, "q1")
+
+    assert not store.ended_to_retry(conv_id)
 
 
 def test_a_turn_closed_by_stop_cannot_close_or_send_the_queue_of_the_turn_started_since():

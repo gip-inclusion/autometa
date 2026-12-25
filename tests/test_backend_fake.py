@@ -26,6 +26,7 @@ def collect(message: str, backend: FakeBackend | None = None) -> list:
         ("[slow:2] go", ["assistant", "assistant", "assistant"]),
         ("[error] go", ["error"]),
         ("[limit] go", ["limit"]),
+        ("[tools:1] [silent] go", ["tool_use", "tool_result"]),
     ],
 )
 def test_markers_script_the_turn(mocker, message, types):

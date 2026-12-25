@@ -456,6 +456,10 @@ class CLIBackend(AgentBackend):
                         child_span.end()
                 self._processes.pop(conversation_id, None)
                 outcome["memory_kill"] = self._memory_kills.pop(conversation_id, None)
+                # Why: lu et effacé ici, même quand le flux est fermé avant sa fin ; resté, il ferait passer pour une
+                # annulation le prochain arrêt de cette conversation par le système.
+                cancelled = conversation_id in self._cancelled
+                self._cancelled.discard(conversation_id)
                 if process.returncode is None:
                     await self._stop(process)
                 try:
@@ -485,22 +489,24 @@ class CLIBackend(AgentBackend):
             outcome["stderr"] = stderr_str
             outcome["last_events"] = list(last_events)
 
-            # Why: code 0, l'agent a fini normalement ; code négatif, c'est notre SIGTERM (annulation).
-            # Dans les deux cas la phrase n'était pas la limite du CLI, qui sort en code positif.
-            if held_limit is not None and process.returncode <= 0:
+            # Why: le CLI rattrape SIGTERM et sort lui-même en 143, et un shell rend 137 pour un SIGKILL.
+            received = {137: 9, 143: 15}.get(process.returncode, max(-process.returncode, 0))
+
+            # Why: code 0, l'agent a fini normalement ; un signal, on l'a arrêté.
+            # Dans les deux cas la phrase n'était pas la limite du CLI, qui sort de lui-même en erreur.
+            if held_limit is not None and (process.returncode == 0 or received):
                 outcome["usage_limit_reset"] = None
                 yield held_limit
 
-            # Why: a negative code is a signal; ours on cancel or memory guard, otherwise the system (memory) killed it.
-            if process.returncode < 0 and conversation_id not in self._cancelled and outcome["memory_kill"] is None:
-                outcome["killed"] = {"signal": -process.returncode, "memory": memory_introspect.container_memory()}
+            # Why: a signal is ours on cancel or memory guard, otherwise the system (memory, restart) sent it.
+            if received and not cancelled and outcome["memory_kill"] is None:
+                outcome["killed"] = {"signal": received, "memory": memory_introspect.container_memory()}
                 logger.error(
                     "CLI tué par le système : conversation=%s signal=%s memoire_conteneur=%s",
                     conversation_id,
-                    -process.returncode,
+                    received,
                     outcome["killed"]["memory"],
                 )
-            self._cancelled.discard(conversation_id)
 
             if process.returncode != 0:
                 stderr_tail = stderr_str[-2000:] if len(stderr_str) > 2000 else stderr_str
@@ -549,11 +555,17 @@ class CLIBackend(AgentBackend):
                 raw={"stderr": stderr, "code": outcome["exit_code"], "memory_kill": memory},
             )
         if killed := outcome["killed"]:
+            # Why: le noyau à court de mémoire envoie SIGKILL ; SIGTERM est la demande d'arrêt d'un serveur qui s'éteint.
+            cause = (
+                "probablement parce que le serveur redémarrait"
+                if killed["signal"] == signal.SIGTERM
+                else "probablement faute de mémoire dans le conteneur"
+            )
             return AgentMessage(
                 type="error",
                 content=(
                     f"L'agent a été tué par le système (signal {killed['signal']}, {signal_name(killed['signal'])}), "
-                    "probablement faute de mémoire dans le conteneur. Relancez votre demande ; "
+                    f"{cause}. Relancez votre demande ; "
                     "si cela se reproduit, signalez-le à l'équipe."
                 ),
                 raw={"stderr": stderr, "code": outcome["exit_code"], **killed},

@@ -413,9 +413,11 @@ function startStream({ quiet = false } = {}) {
   });
 
   // Completion — the server sends this when no turn is running: at the end of one, or at once when there was none
-  listen('done', () => {
+  listen('done', (e) => {
     closeEventSource();
     brought?.();
+    removeRecoveryMessage();
+    if (JSON.parse(e.data).retry) appendRecoveryMessage({ unanswered: true });
     if (turnState === 'idle') return;
     setTurnState('idle');
 
@@ -455,9 +457,9 @@ function startStream({ quiet = false } = {}) {
 // =============================================================================
 
 /**
- * Show a recovery message with option to restart
+ * Offer to go on: reconnect when the connection was lost, ask the last question again when its turn ended unanswered
  */
-function appendRecoveryMessage() {
+function appendRecoveryMessage({ unanswered = false } = {}) {
   const chatOutput = document.getElementById('chatOutput');
   if (!chatOutput) return;
 
@@ -465,15 +467,20 @@ function appendRecoveryMessage() {
   const wasAtBottom = isAtBottom();
 
   const block = document.createElement('div');
+  block.id = 'recoveryMessage';
   block.className = 'event-block event-error';
   block.innerHTML = `
-    <div>Connexion interrompue.</div>
-    <button class="btn btn-sm btn-outline-primary mt-2" onclick="recover()">
+    <div>${unanswered ? "La réponse n'a pas abouti." : 'Connexion interrompue.'}</div>
+    <button class="btn btn-sm btn-outline-primary mt-2" onclick="${unanswered ? 'recover()' : 'reconnect()'}">
       Réessayer
     </button>
-    <button class="btn btn-sm btn-outline-secondary mt-2 ms-2" onclick="recover({ createNew: true })">
+    ${
+      unanswered
+        ? ''
+        : `<button class="btn btn-sm btn-outline-secondary mt-2 ms-2" onclick="recover({ createNew: true })">
       Nouvelle conversation
-    </button>
+    </button>`
+    }
   `;
 
   chatOutput.appendChild(block);
@@ -488,12 +495,16 @@ function appendRecoveryMessage() {
  * Remove the recovery error message if visible
  */
 function removeRecoveryMessage() {
-  const chatOutput = document.getElementById('chatOutput');
-  if (!chatOutput) return;
-  const lastBlock = chatOutput.lastElementChild;
-  if (lastBlock?.classList.contains('event-error')) {
-    lastBlock.remove();
-  }
+  document.getElementById('recoveryMessage')?.remove();
+}
+
+/**
+ * Open the stream again after a lost connection; the offer stays until the server answers
+ */
+function reconnect() {
+  retryCount = 0;
+  // Why: the turn may have ended meanwhile, its answer stored; the server's `done` says if it is worth asking again.
+  startStream({ quiet: true });
 }
 
 /**
@@ -525,6 +536,28 @@ async function recover({ createNew = false } = {}) {
   }
 
   retryCount = 0;
+
+  // Why: another tab may have asked it again, an admin's relaunch may have had it answered under the same id, or its
+  // turn may still run: then the page only catches up.
+  const convId = currentConversationId;
+  const shown = Number(asked?.dataset.msgId?.split(' ').pop());
+  if (!createNew && shown) {
+    try {
+      const response = await fetch(`/api/conversations/${convId}/turn`);
+      const { running, question, unanswered } = response.ok ? await response.json() : {};
+      if (currentConversationId !== convId) return;
+      if (response.ok && (running || question !== shown || !unanswered)) {
+        startStream({ quiet: true });
+        return;
+      }
+    } catch {
+      if (currentConversationId !== convId) return;
+      showError('Erreur de connexion');
+      appendRecoveryMessage({ unanswered: true });
+      return;
+    }
+  }
+
   await sendToAgent(message);
 }
 
@@ -749,8 +782,9 @@ function showLoading() {
   // Check scroll position BEFORE modifying DOM
   const wasAtBottom = isAtBottom();
 
-  // Remove existing loading
+  // Remove existing loading, and the offer to ask again: a turn runs
   hideLoading();
+  removeRecoveryMessage();
 
   const loading = document.createElement('div');
   loading.className = 'loading-indicator flex-wrap';

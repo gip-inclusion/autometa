@@ -70,7 +70,26 @@ def test_a_page_without_a_stream_learns_that_a_turn_runs_and_which_question_is_t
     question = store.start_turn(conv.id, "q0")
     running = client.get(f"/api/conversations/{conv.id}/turn", headers=headers(BOB)).json()
 
-    assert (idle, running) == ({"running": False, "question": 0}, {"running": True, "question": question.id})
+    assert (idle["running"], idle["question"]) == (False, 0)
+    assert (running["running"], running["question"]) == (True, question.id)
+
+
+def test_a_page_without_a_stream_learns_whether_the_last_question_is_to_ask_again(client, runner):
+    conv = store.create_conversation(user_id=ALICE)
+
+    def unanswered() -> bool:
+        return client.get(f"/api/conversations/{conv.id}/turn", headers=headers()).json()["unanswered"]
+
+    asked = [unanswered()]
+    question = store.start_turn(conv.id, "q0")
+    store.close_turn(conv.id, FAILED, note="*Une note.*")
+    asked.append(unanswered())
+    store.restart_turn(conv.id, question.id, ALICE)
+    store.add_message(conv.id, "assistant", "Réponse")
+    store.close_turn(conv.id, CLEAN)
+    asked.append(unanswered())
+
+    assert asked == [False, True, False]
 
 
 def test_a_stop_names_the_question_its_page_showed_and_says_when_that_turn_no_longer_runs(client, runner, mocker):

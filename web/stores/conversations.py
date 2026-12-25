@@ -33,7 +33,7 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
-from web.stores.turns import CLEAN, LOST, REFUSED, Closed, Turn, open_turn
+from web.stores.turns import CLEAN, EMPTY, LOST, REFUSED, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
@@ -915,14 +915,16 @@ class ConversationsMixin:
                 session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
-            flush = outcome in (CLEAN, REFUSED)
+            flush = outcome in (CLEAN, EMPTY, REFUSED)
             # Why: le message de qui ne peut plus écrire, du site ou de Slack, lui est rendu : resté en attente, il
             # partirait plus tard, après des messages plus récents, si le droit d'écrire lui revenait.
             kept = sendable(c) if flush else []
             handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
             c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
             if note:
-                insert_message(session, c, "assistant", note)
+                # Why: la page lit d'un trait les messages de l'agent qui se suivent ; collée à un bloc de code ou à un
+                # tableau, la note en ferait partie.
+                insert_message(session, c, "assistant", f"\n\n{note}")
             group = head_run(c) if flush else []
             # Why: un seul endroit ouvre le tour suivant, du site comme de Slack ; le suivi Slack n'a plus qu'à
             # poser dans le fil le message du tour qu'il voit s'ouvrir.
@@ -1077,3 +1079,7 @@ class ConversationsMixin:
             if not m:
                 return None
             return m.type or m.role
+
+    def left_unanswered(self, conv_id: str) -> bool:
+        """Vrai si la dernière question est restée sans suite, ou si son tour a fini sur un échec : à rejouer."""
+        return self.get_last_message_role(conv_id) == "user" or self.ended_to_retry(conv_id)

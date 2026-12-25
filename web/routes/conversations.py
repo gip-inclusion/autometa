@@ -26,7 +26,7 @@ from web.helpers import KNOWLEDGE_ROOT, get_staging_dir, validate_conv_id
 from web.publications import drifted_dashboards_for_conversation
 from web.runner import runner
 from web.stores.conversations import MEMBER_LINES
-from web.stores.turns import FAILED
+from web.stores.turns import FAILED, UNEXPECTED_ERROR
 from web.uploads import (
     AVScanFailedError,
     BlockedFileTypeError,
@@ -245,11 +245,15 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
 
 @router.get("/{conv_id}/turn")
 def turn_state(conv_id: str, conv=can("read", "conversation")):
-    """Si un tour tourne et quelle est la dernière question : ce qu'une page sans flux demande pour savoir s'en ouvrir un."""
+    """Si un tour tourne, quelle est la dernière question et si elle est à reposer : ce qu'une page sans flux demande."""
     conv = conv or store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    return {"running": conv.needs_response, "question": store.last_user_message_id(conv_id)}
+    return {
+        "running": conv.needs_response,
+        "question": store.last_user_message_id(conv_id),
+        "unanswered": store.left_unanswered(conv_id),
+    }
 
 
 @router.get("/{conv_id}/messages/{message_id}/value", dependencies=[can("read", "conversation")])
@@ -583,7 +587,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
         if mentions is None:
             # Why: le tour est déjà réservé ; une erreur imprévue laisserait la conversation bloquée en needs_response.
             # Seul le tour de cette question se clôt : Arrêter puis un renvoi ont pu en ouvrir un autre entre-temps.
-            store.close_turn(conv_id, FAILED, question_id=user_msg.id)
+            store.close_turn(conv_id, FAILED, note=UNEXPECTED_ERROR, question_id=user_msg.id)
     prompt = mentions + content
 
     # Inject knowledge editing context for knowledge conversations
@@ -654,6 +658,13 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
             {"error": "Une conversation venue de Slack ne se relance pas : redemander depuis Slack ou le site."},
             status_code=409,
         )
+    # Why: la page a pu être ouverte avant que la question ne reçoive sa réponse, et montrer encore « Relancer ».
+    if not store.left_unanswered(conv_id):
+        if conv.needs_response:
+            return JSONResponse(TURN_RUNNING, status_code=409)
+        return JSONResponse(
+            {"error": "Cette question n'est plus à relancer : rechargez la page pour voir la suite."}, status_code=409
+        )
     # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
     author = last_user_msg.author_email or conv.user_id
     claimed = store.restart_turn(conv_id, last_user_msg.id, author)
@@ -693,7 +704,6 @@ async def stream_conversation(
         start = time.monotonic()
         last_fallback = start
         question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
-        done = _sse_event("done", {"conversation_id": conv_id, "question_id": question_id})
         live = await asyncio.to_thread(conversation_html.Live, conv_id, after, user_email)
 
         def look(running: bool) -> list[str]:
@@ -769,7 +779,14 @@ async def stream_conversation(
                             yield chunk
                     queue_due = False
                     if ended:
-                        yield done
+                        # Why: seule la personne qui peut écrire se voit proposer de reposer la question ; pas dans une
+                        # conversation venue de Slack, qui y perdrait le fil et se fermerait à Slack.
+                        retry = (
+                            writes and conv.origin != "slack" and await asyncio.to_thread(store.ended_to_retry, conv_id)
+                        )
+                        yield _sse_event(
+                            "done", {"conversation_id": conv_id, "question_id": question_id, "retry": retry}
+                        )
                         return
                 if time.monotonic() - start >= config.SSE_MAX_SECONDS:
                     yield _sse_event("timeout", {})

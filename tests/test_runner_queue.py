@@ -158,7 +158,11 @@ def test_the_turn_of_someone_removed_while_it_waited_is_never_played_and_the_que
     assert asked == [("q0", ALICE), ("d'Alice", ALICE)]
     assert turns(conv_id) == [(ALICE, "clean"), (BOB, "refused"), (ALICE, "clean")]
     said = [m.content for m in store.get_conversation(conv_id).messages if m.type in ("user", "assistant")]
-    assert said[2:5] == ["de Bob", "*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*", "d'Alice"]
+    assert said[2:5] == [
+        "de Bob",
+        "\n\n*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*",
+        "d'Alice",
+    ]
 
 
 def test_a_clean_end_plays_another_person_s_slack_mention_in_their_name_and_signals_the_end_only_after_it(mocker):

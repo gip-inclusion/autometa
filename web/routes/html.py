@@ -570,12 +570,15 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
     can_write = access.can_write(current_conv, user_email)
     can_upload = can_write and current_conv.conv_type in ("exploration", None)
 
-    # Admin can relaunch shared conversations stuck on a user message
+    # Why: le bouton prend la place de la barre de saisie ; après un tour échoué, qui peut écrire a déjà « Réessayer ».
+    # La route de relance refuse une conversation venue de Slack.
     can_relaunch = (
         is_shared
         and access.is_admin(user_email)
+        and current_conv.origin != "slack"
         and not current_conv.needs_response
-        and store.get_last_message_role(conv_id) == "user"
+        and store.left_unanswered(conv_id)
+        and (not can_write or store.get_last_message_role(conv_id) == "user")
     )
 
     data = get_sidebar_data(user_email, request)

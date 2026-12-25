@@ -53,7 +53,7 @@ def test_a_turn_stopped_through_another_process_is_revoked_at_the_next_heartbeat
     assert not backend.is_running(conv_id)
     assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
         ("user", "[hang] q0"),
-        ("assistant", "*Interrompu.*"),
+        ("assistant", "\n\n*Interrompu.*"),
     ]
     with get_db() as session:
         assert session.scalars(select(Turn.outcome).where(Turn.conversation_id == conv_id)).all() == ["stopped"]
@@ -203,7 +203,7 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
     assert [call.kwargs["message"] for call in started.call_args_list] == ["q1"]
     assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
         ("user", "[hang] q0"),
-        ("assistant", "*Interrompu.*"),
+        ("assistant", "\n\n*Interrompu.*"),
         ("user", "q1"),
         ("assistant", "Réponse factice : q1"),
     ]
@@ -248,7 +248,7 @@ def test_nothing_is_written_under_the_stop_note_when_this_process_runs_the_turn(
 
     asyncio.run(scenario())
 
-    assert store.get_conversation(conv_id).messages[-1].content == "*Interrompu.*"
+    assert store.get_conversation(conv_id).messages[-1].content == "\n\n*Interrompu.*"
 
 
 def stop_closing(mocker, effect):
@@ -297,7 +297,7 @@ def test_a_turn_reaching_its_own_close_before_a_slow_stop_ends_interrupted(mocke
         return stopped
 
     assert asyncio.run(scenario()) is True
-    assert ends(conv_id) == (["stopped"], "*Interrompu.*")
+    assert ends(conv_id) == (["stopped"], "\n\n*Interrompu.*")
 
 
 def database_down():
@@ -341,7 +341,7 @@ def test_a_turn_stopped_while_it_prepares_ends_interrupted_whoever_closes_it(moc
 
     asyncio.run(scenario())
 
-    assert ends(conv_id) == (["stopped"], "*Interrompu.*")
+    assert ends(conv_id) == (["stopped"], "\n\n*Interrompu.*")
 
 
 def test_a_stale_stop_naming_a_turn_already_stopped_is_told_nothing_runs(mocker):
