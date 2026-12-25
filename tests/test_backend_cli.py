@@ -4,11 +4,13 @@ import asyncio
 import concurrent.futures
 import json
 import subprocess
+import threading
 
 import pytest
 
 from web import config
 from web.agents.cli import CLIBackend
+from web.agents.cli_ollama import CLIOllamaBackend
 from web.environment import Environment
 
 
@@ -182,3 +184,54 @@ def test_a_turn_ends_even_when_a_child_of_the_cli_keeps_its_stderr_open(mocker, 
             return [event async for event in CLIBackend().send_message("c1", "hello", [], session_id="sess")]
 
     assert asyncio.run(turn()) == []
+
+
+class LinesStream:
+    """La sortie d'un CLI qui écrit ces événements puis s'arrête."""
+
+    def __init__(self, *events):
+        self.lines = [json.dumps(event).encode() + b"\n" for event in events]
+
+    async def readline(self):
+        return self.lines.pop(0) if self.lines else b""
+
+
+USAGE_EVENT = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {}}}
+ANSWER_EVENT = {"type": "assistant", "message": {"content": [{"type": "text", "text": "bonjour"}]}}
+
+
+def answer_after_usage(mocker, tmp_path, backend, on_answer) -> None:
+    """Joue un tour dont le CLI annonce l'usage du compte avant de répondre."""
+    patch_cli(mocker, tmp_path)
+    process = FakeProc()
+    process.stdout = LinesStream(USAGE_EVENT, ANSWER_EVENT)
+    mocker.patch("web.agents.cli.asyncio.create_subprocess_exec", return_value=process)
+
+    async def turn():
+        async for event in backend.send_message("c1", "hello", []):
+            if event.type == "assistant":
+                on_answer(event.content)
+
+    asyncio.run(turn())
+
+
+@pytest.mark.parametrize("backend, recorded", [(CLIBackend, True), (CLIOllamaBackend, False)])
+def test_only_the_claude_engine_records_its_usage(mocker, tmp_path, backend, recorded):
+    record = mocker.patch("web.agents.cli.engine_limits.record_usage")
+
+    answers = []
+
+    answer_after_usage(mocker, tmp_path, backend(), answers.append)
+
+    assert answers == ["bonjour"]
+    assert record.mock_calls == ([mocker.call(USAGE_EVENT)] if recorded else [])
+
+
+def test_a_turn_does_not_wait_for_its_usage_to_be_recorded(mocker, tmp_path):
+    answered = threading.Event()
+    waited = []
+    mocker.patch("web.agents.cli.engine_limits.record_usage", side_effect=lambda _: waited.append(answered.wait(5)))
+
+    answer_after_usage(mocker, tmp_path, CLIBackend(), lambda _: answered.set())
+
+    assert waited == [True]

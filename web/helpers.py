@@ -71,6 +71,18 @@ def format_future_date(dt):
     return dt.strftime("le %d/%m à %H:%M")
 
 
+def format_age(dt) -> str:
+    """Le temps écoulé depuis une date : « il y a 12 min », « il y a 3 h », « il y a 2 j »."""
+    minutes = int((utcnow() - dt).total_seconds() // 60)
+    if minutes < 1:
+        return "à l'instant"
+    if minutes < 60:
+        return f"il y a {minutes}\u00a0min"
+    if minutes < 24 * 60:
+        return f"il y a {minutes // 60}\u00a0h"
+    return f"il y a {minutes // (24 * 60)}\u00a0j"
+
+
 # Knowledge path constants
 KNOWLEDGE_ROOT = (config.BASE_DIR / "knowledge").resolve()
 KNOWLEDGE_DRAFTS_ROOT = config.BASE_DIR / "data" / "knowledge-drafts"
