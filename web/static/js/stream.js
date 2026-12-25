@@ -537,15 +537,16 @@ async function recover({ createNew = false } = {}) {
 
   retryCount = 0;
 
-  // Why: another tab may have asked it again, or its turn may still run: then the page only catches up.
+  // Why: another tab may have asked it again, an admin's relaunch may have had it answered under the same id, or its
+  // turn may still run: then the page only catches up.
   const convId = currentConversationId;
   const shown = Number(asked?.dataset.msgId?.split(' ').pop());
   if (!createNew && shown) {
     try {
       const response = await fetch(`/api/conversations/${convId}/turn`);
-      const { running, question } = response.ok ? await response.json() : {};
+      const { running, question, unanswered } = response.ok ? await response.json() : {};
       if (currentConversationId !== convId) return;
-      if (response.ok && (running || question !== shown)) {
+      if (response.ok && (running || question !== shown || !unanswered)) {
         startStream({ quiet: true });
         return;
       }

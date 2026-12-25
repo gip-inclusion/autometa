@@ -5,6 +5,9 @@ from collections.abc import Callable
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
 
+from web.database import store
+from web.stores.turns import CLEAN
+
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("fake_agent")]
 
 
@@ -81,6 +84,32 @@ def test_a_tab_left_behind_does_not_ask_again_what_another_one_already_did(
 
     expect(left.locator(".event-final-answer")).to_have_count(2, timeout=15000)
     expect(left.locator("#recoveryMessage")).to_be_visible()
+    assert not [url for url in sent if url.endswith("/messages")]
+
+
+def test_a_tab_left_behind_does_not_ask_again_a_question_answered_since_under_the_same_id(
+    page: Page, visit, ask: Callable[[str], None]
+):
+    # Why: une page au premier plan se met à jour toute seule ; seul un onglet caché garde son ancien bouton.
+    page.add_init_script("Object.defineProperty(document, 'hidden', { get: () => true })")
+    visit("/c/new")
+    ask("[error] attends")
+    expect(page.locator("#recoveryMessage")).to_be_visible(timeout=15000)
+    conversation = page.url.split("/c/")[1].split("?")[0]
+    # Why: la relance d'un admin rejoue la question sans en écrire une autre.
+    assert store.restart_turn(
+        conversation, store.last_user_message_id(conversation), store.get_conversation(conversation).user_id
+    )
+    store.add_message(conversation, "assistant", "Réponse après relance")
+    store.close_turn(conversation, CLEAN)
+
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if request.method == "POST" else None)
+    page.locator("#recoveryMessage").get_by_role("button", name="Réessayer").click()
+
+    expect(page.locator("#chatOutput")).to_contain_text("Réponse après relance", timeout=15000)
+    expect(page.locator("#recoveryMessage")).to_have_count(0)
+    expect(page.locator(".event-user")).to_have_count(1)
     assert not [url for url in sent if url.endswith("/messages")]
 
 

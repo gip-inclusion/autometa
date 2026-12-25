@@ -245,11 +245,15 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
 
 @router.get("/{conv_id}/turn")
 def turn_state(conv_id: str, conv=can("read", "conversation")):
-    """Si un tour tourne et quelle est la dernière question : ce qu'une page sans flux demande pour savoir s'en ouvrir un."""
+    """Si un tour tourne, quelle est la dernière question et si elle est à reposer : ce qu'une page sans flux demande."""
     conv = conv or store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    return {"running": conv.needs_response, "question": store.last_user_message_id(conv_id)}
+    return {
+        "running": conv.needs_response,
+        "question": store.last_user_message_id(conv_id),
+        "unanswered": store.left_unanswered(conv_id),
+    }
 
 
 @router.get("/{conv_id}/messages/{message_id}/value", dependencies=[can("read", "conversation")])
