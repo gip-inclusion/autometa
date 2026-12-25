@@ -15,6 +15,8 @@ _OLLAMA_LIMIT_RE = re.compile(r"API Error:\s*429\b.*\busage limit\b", re.I | re.
 class CLIOllamaBackend(CLIBackend):
     """CLIBackend that routes through Ollama instead of Anthropic."""
 
+    reports_claude_usage = False
+
     @property
     def model_label(self) -> str:
         return config.OLLAMA_MODEL
