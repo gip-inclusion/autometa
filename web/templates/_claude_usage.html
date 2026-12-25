@@ -6,6 +6,8 @@
   <p class="accueil-usage-limit">
     <i class="ri-error-warning-line me-1"></i>Limite atteinte : Claude reprend {{ format_future_date(claude_usage.limited_until) }}.
   </p>
+  {% elif claude_usage.opens_on_busy_model %}
+  <p class="accueil-usage-limit">Mode économe ({{ claude_usage.opens_on_busy_model }}) : les nouvelles conversations démarrent sur Sonnet, les audits attendent.</p>
   {% elif claude_usage.holds_background %}
   <p class="accueil-usage-limit">Mode économe ({{ claude_usage.holds_background }}) : les audits attendent.</p>
   {% endif %}
