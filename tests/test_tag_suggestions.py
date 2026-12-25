@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import delete, select
 
-from lib.tag_suggestions import Subject, build_prompt, parse_response, run, tag_suggestions
+from lib.tag_suggestions import Subject, build_prompt, catch_up, parse_response, run, tag_suggestions
 from web.db import get_db, get_engine
 from web.db import test_transaction as _test_tx
 from web.models import Dashboard, DashboardTag, Tag
@@ -459,3 +459,18 @@ def test_suggestions_are_upserted_not_duplicated(db, mocker):
     rows = _stored("upsert")
     assert len(rows) == 1
     assert rows[0][1] == ["explo"]
+
+
+@pytest.mark.parametrize(("backend", "asked"), [("cli", False), ("ollama", True)])
+def test_the_catch_up_waits_while_claude_usage_is_high(db, mocker, backend, asked):
+    with get_db() as session:
+        _tag(session, "territoire", "usage")
+        _dashboard(session, slug="attend")
+    mocker.patch("web.config.LLM_BACKEND", backend)
+    mocker.patch("lib.tag_suggestions.engine_limits.background_hold", return_value="usage de Claude à 78 %")
+    mocker.patch("lib.tag_suggestions.notify_alert_channel")
+    model = mocker.patch("web.llm.generate_text", return_value="territoire")
+
+    catch_up()
+
+    assert model.called is asked
