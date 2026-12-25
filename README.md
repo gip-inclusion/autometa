@@ -319,6 +319,7 @@ La semaine ne compte que si elle se remplit plus vite que le temps ne passe.
 | Part d'une fenêtre | Effet |
 |---|---|
 | 70 % | L'audit des conversations et le rattrapage des tags attendent |
+| 85 % | De plus, les nouvelles conversations démarrent sur Sonnet et le gardent ; un avis le dit dans le fil |
 | Limite atteinte | Le moteur de secours, s'il y en a un |
 
 ### Evals
