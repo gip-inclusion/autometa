@@ -226,7 +226,7 @@ def test_an_admin_sees_how_full_the_claude_windows_are(client, mocker):
     assert "Usage de Claude" in html
     assert "16 %" in html
     assert "31 %" in html
-    assert html.count("repart ") == 2
+    assert html.count("Remise à zéro ") == 2
     assert "Relevé il y a 12 min" in html
     assert "tout le compte Claude" in html
 
@@ -245,6 +245,12 @@ def test_a_window_reset_since_the_reading_shows_no_percentage(client, mocker):
     assert "31 %" in html
 
 
+def test_a_window_past_its_limit_shows_as_full(client, mocker):
+    html, _ = _home_with_usage(client, mocker, taken_at=utcnow(), five_hour=_window(1.02, hours=2))
+
+    assert "100 %" in html
+
+
 def test_an_admin_is_told_when_there_is_no_reading(client, mocker):
     html, _ = _home_with_usage(client, mocker)
 
@@ -255,7 +261,7 @@ def test_an_admin_is_told_when_there_is_no_reading(client, mocker):
 def test_an_admin_is_told_the_limit_is_reached(client, mocker):
     html, _ = _home_with_usage(client, mocker, limited_until=utcnow() + timedelta(hours=1))
 
-    assert "Limite atteinte : Claude reprend à " in html
+    assert "Limite atteinte : Claude reprend " in html
 
 
 def test_the_claude_usage_is_neither_shown_nor_read_for_others(client, mocker):

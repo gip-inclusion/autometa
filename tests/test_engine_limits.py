@@ -119,6 +119,19 @@ def test_a_corrupt_reading_counts_as_none(fake_redis):
     assert engine_limits.claude_usage() == engine_limits.Usage()
 
 
+def test_a_window_past_its_limit_is_kept(fake_redis):
+    engine_limits.record_usage(_event(five_hour={**FIVE_HOUR, "utilization": 1.02}))
+
+    assert engine_limits.claude_usage().five_hour.utilization == 1.02
+
+
+def test_a_corrupt_reading_does_not_hide_a_reached_limit(fake_redis):
+    fake_redis.set("autometa:usage:cli", "{pas du json")
+    fake_redis.set("autometa:limit:cli", "1", ex=600)
+
+    assert engine_limits.claude_usage().limited_until
+
+
 def test_a_reached_limit_is_told_with_the_time_it_ends(fake_redis):
     end = int(time.time()) + 600
     fake_redis.set("autometa:limit:cli", "1", exat=end)

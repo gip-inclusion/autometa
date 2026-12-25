@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from web.helpers import format_age, format_day, format_relative_date, format_reset
+from web.helpers import format_age, format_day, format_relative_date
 from web.routes.html import group_items_by_date
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -66,21 +66,6 @@ def test_group_items_late_utc_bucket(mocker):
 )
 def test_format_day_writes_the_day_in_full(day, expected):
     assert format_day(day) == expected
-
-
-@pytest.mark.parametrize(
-    "reset, expected",
-    [
-        (datetime(2026, 12, 25, 23, 40, tzinfo=timezone.utc), "à 0 h 40"),
-        (datetime(2026, 12, 25, 21, 5, tzinfo=timezone.utc), "à 22 h 05"),
-        (datetime(2026, 12, 26, 4, 0, tzinfo=timezone.utc), "samedi à 5 h"),
-        (datetime(2027, 1, 1, 4, 0, tzinfo=timezone.utc), "vendredi à 5 h"),
-    ],
-)
-def test_a_reset_is_told_in_paris_time_with_its_day_when_far(mocker, reset, expected):
-    mocker.patch("web.helpers.utcnow", return_value=datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc))
-
-    assert format_reset(reset).replace("\u00a0", " ") == expected
 
 
 @pytest.mark.parametrize(

@@ -35,9 +35,10 @@ def backend_is_limited(backend: str) -> bool:
 
 
 class Window(BaseModel):
-    """Une fenêtre d'usage de l'abonnement Claude : la part consommée, de 0 à 1, et l'heure de remise à zéro."""
+    """Une fenêtre d'usage de l'abonnement Claude : la part consommée (1 = pleine) et l'heure de remise à zéro."""
 
-    utilization: float = Field(ge=0, le=1)
+    # Why: au-delà de 1 la fenêtre est dépassée, ce qui doit se voir ; au-delà de 2, ce n'est plus une part.
+    utilization: float = Field(ge=0, le=2)
     resets_at: AwareDatetime = Field(alias="resetsAt")
 
     @property
@@ -86,10 +87,14 @@ def claude_usage() -> Usage:
         # Why: lu au rendu d'une page, qui ne doit pas attendre un Redis muet.
         with redis.Redis.from_url(config.REDIS_URL, decode_responses=True, socket_timeout=0.5) as client:
             reading, limit_ms = client.pipeline().get(USAGE_KEY).pttl(limit_key("cli")).execute()
-        usage = Usage.model_validate_json(reading or "{}")
-    except (redis.RedisError, ValidationError) as exc:
+    except redis.RedisError as exc:
         logger.warning("Lecture de l'usage de Claude impossible : %s", exc)
         return Usage()
+    try:
+        usage = Usage.model_validate_json(reading or "{}")
+    except ValidationError as exc:
+        logger.warning("Relevé d'usage de Claude illisible : %s", exc)
+        usage = Usage()
     if limit_ms > 0:
         # Why: arrondi à la seconde, sinon une reprise à 0 h 40 se lirait 0 h 39.
         usage.limited_until = (utcnow() + timedelta(milliseconds=limit_ms + 500)).replace(microsecond=0)

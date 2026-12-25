@@ -158,7 +158,6 @@ class CLIBackend(AgentBackend):
         self._memory_kills: dict[str, int] = {}
         self._pruned_at = 0.0
         self._prune: asyncio.Task | None = None
-        self._usage: asyncio.Task | None = None
 
     def _build_env(
         self, *, conversation_id: str | None = None, user_email: str | None = None, workdir: Path | None = None
@@ -417,7 +416,7 @@ class CLIBackend(AgentBackend):
                             turn_span = tracer.start_span("agent.cli.api_turn", context=process_ctx)
                         elif event_type == "rate_limit_event" and self.reports_claude_usage:
                             # Why: en tâche de fond — un Redis muet ferait attendre ce tour.
-                            self._usage = asyncio.create_task(asyncio.to_thread(engine_limits.record_usage, event))
+                            asyncio.get_running_loop().run_in_executor(None, engine_limits.record_usage, event)
 
                         for agent_msg in self._parse_events(event):
                             logger.debug("Parsed event: %s", agent_msg.type)

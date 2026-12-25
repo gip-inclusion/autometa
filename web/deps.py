@@ -10,7 +10,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from . import config, identity, users
-from .helpers import format_age, format_relative_date, format_reset
+from .helpers import format_age, format_future_date, format_relative_date
 
 
 def get_current_user(request: Request) -> str:
@@ -60,7 +60,7 @@ templates.env.globals["static_url"] = static_url
 templates.env.globals["session_user"] = session_user
 
 templates.env.globals["format_relative_date"] = format_relative_date
-templates.env.globals["format_reset"] = format_reset
+templates.env.globals["format_future_date"] = format_future_date
 templates.env.globals["format_age"] = format_age
 
 templates.env.globals["shows_staging_banner"] = config.ENV.shows_staging_banner
