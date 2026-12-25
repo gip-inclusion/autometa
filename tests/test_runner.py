@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import socket
+import time
 
 import fakeredis.aioredis
 import pytest
@@ -247,11 +248,6 @@ def patch_memory(mocker, used, limit=4096):
     )
 
 
-async def quick_pass(event, timeout):
-    """L'attente entre deux passages du consommateur, écourtée."""
-    await asyncio.sleep(0.01)
-
-
 def consume(mocker, runner, scenario):
     """Fait tourner le consommateur, avec des tours sans fin, le temps que `scenario` se déroule."""
     mocker.patch.object(runner, "_run_turn", new=never_ends)
@@ -264,7 +260,7 @@ def consume(mocker, runner, scenario):
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize(("limit", "started"), [(1024, 2), (2048, 4), (4096, 7), (16384, 12)])
+@pytest.mark.parametrize(("limit", "started"), [(1024, 1), (2048, 4), (4096, 7), (16384, 12)])
 def test_turns_sent_together_count_for_the_memory_they_are_about_to_take(mocker, fake_redis, limit, started):
     runner = make_runner(mocker, fake_redis, max_concurrent=12)
     patch_memory(mocker, used=220, limit=limit)
@@ -279,40 +275,43 @@ def test_turns_sent_together_count_for_the_memory_they_are_about_to_take(mocker,
     assert len(runner._running) == started
 
 
-def test_a_turn_past_its_start_counts_only_for_the_memory_read(mocker, fake_redis):
+@pytest.mark.parametrize(("engine_age", "room"), [(None, False), (15, False), (21, True)])
+def test_a_turn_counts_for_a_whole_agent_until_its_engine_has_grown(mocker, fake_redis, engine_age, room):
     runner = make_runner(mocker, fake_redis, max_concurrent=12)
     patch_memory(mocker, used=2800)
     runner._running = {n: make_running(f"c{n}", n) for n in range(8)}
-
-    assert not runner.has_room()
     for running in runner._running.values():
-        running.taken_at -= 20
-    assert runner.has_room()
+        running.engine_at = None if engine_age is None else time.monotonic() - engine_age
+
+    assert runner.has_room() is room
 
 
-def test_turns_wait_for_memory_then_start_by_themselves_and_the_log_says_so_once(mocker, fake_redis, caplog):
+def test_a_turn_dates_the_start_of_its_engine(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis)
+    patch_store(mocker)
+    running = make_running("c1", 1)
+
+    asyncio.run(runner._stream_turn(running, make_engine_turn(), final=True))
+
+    assert running.engine_at is not None
+
+
+def test_turns_wait_for_memory_then_start_by_themselves(mocker, fake_redis):
     runner = make_runner(mocker, fake_redis, max_concurrent=12)
-    mocker.patch("web.runner.woken", new=quick_pass)
     pressure = patch_memory(mocker, used=2900)
     take_turn = patch_store(mocker).take_turn
     take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in (1, 2)))
     runner._running[7] = make_running("c-long", 7)
-    messages = []
 
     async def scenario():
-        await until(lambda: pressure.call_count > 5)
+        await until(lambda: pressure.call_count > 1)
         take_turn.assert_not_called()
-        messages.append([record.getMessage() for record in caplog.records])
         patch_memory(mocker, used=1000)
         await until(lambda: {1, 2} <= set(runner._running))
-        await until(lambda: take_turn.call_count > 5)
-        messages.append([record.getMessage() for record in caplog.records])
 
-    with caplog.at_level(logging.INFO, logger="web.runner"):
-        consume(mocker, runner, scenario)
+    consume(mocker, runner, scenario)
 
-    waiting = "New turns wait for memory: container=2900/4096MiB running=1 starting=1"
-    assert messages == [[waiting], [waiting, "No turn waits for memory any more"]]
+    assert set(runner._running) == {1, 2, 7}
 
 
 def test_a_turn_starts_under_memory_pressure_when_none_is_playing(mocker, fake_redis):

@@ -76,7 +76,7 @@ class Running:
     turn: Turn
     task: asyncio.Task | None = None
     revoked: bool = False
-    taken_at: float = field(default_factory=time.monotonic)
+    engine_at: float | None = None
 
 
 @dataclass
@@ -117,7 +117,6 @@ class TaskRunner:
         self._serving: asyncio.Task | None = None
         self._taking: asyncio.Future | None = None
         self._memory_guard_task: asyncio.Task | None = None
-        self._waiting_for_memory = False
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -305,22 +304,15 @@ class TaskRunner:
         if pressure is None:
             return True
         used, limit = pressure
-        # Why: un agent met 10 à 15 s à prendre sa mémoire, environ 380 Mio (mesuré le 25/12/2026). Pendant ses 20
-        # premières secondes il compte pour ce total, en plus de la mémoire lue, sinon des tours envoyés ensemble
+        # Why: un agent met 10 à 15 s à prendre sa mémoire, environ 380 Mio (mesuré le 25/12/2026). Tant que son moteur
+        # n'a pas 20 s, il compte pour ce total, en plus de la mémoire lue, sinon des tours envoyés ensemble
         # partiraient tous avant qu'aucun ne pèse.
-        starting = sum(time.monotonic() - running.taken_at < 20 for running in self._running.values())
-        if used + starting * 380 * memory_guard.MIB < limit * 0.70:
-            return True
-        if not self._waiting_for_memory:
-            self._waiting_for_memory = True
-            logger.warning(
-                "New turns wait for memory: container=%d/%dMiB running=%d starting=%d",
-                used // memory_guard.MIB,
-                limit // memory_guard.MIB,
-                len(self._running),
-                starting,
-            )
-        return False
+        agent = 380 * memory_guard.MIB
+        now = time.monotonic()
+        starting = sum(turn.engine_at is None or now - turn.engine_at < 20 for turn in self._running.values())
+        expected = used + starting * agent
+        # Why: sur un petit conteneur, le tour de plus suffirait à passer le seuil où le garde-fou tue un agent.
+        return expected < limit * 0.70 and expected + agent < limit * config.MEMORY_GUARD_THRESHOLD
 
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
@@ -335,9 +327,6 @@ class TaskRunner:
                     self._taking = asyncio.ensure_future(asyncio.to_thread(store.take_turn, self._worker_id, busy))
                     turn = await asyncio.shield(self._taking)
                     self._taking = None
-                    if turn is None and self._waiting_for_memory:
-                        self._waiting_for_memory = False
-                        logger.info("No turn waits for memory any more")
                 if turn is None:
                     # Why: réveillé par un envoi ou un créneau libéré dans ce processus ; le sondage prend les
                     # tours ouverts ailleurs (autre processus, suivi Slack, tour rendu par un processus mort).
@@ -530,6 +519,7 @@ class TaskRunner:
         tool_active_name: str | None = None
         tool_active_start: float | None = None
         agent_start = time.perf_counter()
+        running.engine_at = time.monotonic()
         agent_status = "ok"
         limit_reset: str | None = None
         limit_message: str | None = None

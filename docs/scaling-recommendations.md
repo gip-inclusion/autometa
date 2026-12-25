@@ -37,9 +37,11 @@ A waiting turn starts while the container's memory is under 70 % of its limit, u
 `MAX_CONCURRENT_AGENTS` turns per web process (env var, default 12). Other turns wait and
 start by themselves when memory frees or a turn ends.
 
-- A turn started less than 20 s ago counts for 380 MiB on top of the memory read: an agent
+- A turn whose agent started less than 20 s ago counts for 380 MiB on top of the memory read: an agent
   takes 10 to 15 s to reach its size.
+- A new turn never starts if its own 380 MiB would reach the memory guard's threshold (85 %).
 - One turn can always start when none is playing.
+- The `turns` table tells how long each turn waited (`started_at - created_at`).
 - Without a readable memory limit (local, macOS), only the ceiling applies.
 
 With 220 MiB for the web process, turns sent together start at once as follows; more start
@@ -47,7 +49,7 @@ after 20 s if the agents turn out lighter than 380 MiB:
 
 | Container | Turns started at once |
 |---|---|
-| 1 GiB | 2 |
+| 1 GiB | 1 |
 | 2 GiB | 4 |
 | 4 GiB | 7 |
 
@@ -69,7 +71,7 @@ worker: python -m web.pm
 ```
 
 **For:**
-- Scale agents independently of web serving (2 worker dynos = 4 concurrent agents)
+- Scale agents independently of web serving
 - Web container stays lean, lower memory, faster restarts
 - Agent crash doesn't take down the web server
 - Scalingo supports worker dynos natively
