@@ -138,6 +138,17 @@ def test_the_complexity_alert_is_neither_the_answer_nor_glued_to_it(mocker, worl
     assert written(web.chat_update.call_args.kwargs["blocks"][0]) == "La vraie réponse."
 
 
+def test_the_notice_of_a_lighter_model_is_told_under_the_answer(mocker, world):
+    web, conv_id, question = started(mocker, world)
+    answered(world, conv_id, ("model_notice", "Un modèle moins poussé répond."), ("assistant", "La vraie réponse."))
+
+    asyncio.run(slack_ask.finish(web, conv_id, question, LIVE))
+
+    answer, notice, _ = web.chat_update.call_args.kwargs["blocks"]
+    assert written(answer) == "La vraie réponse."
+    assert notice["elements"][0]["text"] == "Un modèle moins poussé répond."
+
+
 def test_the_line_of_someone_who_joins_as_the_answer_is_written_does_not_part_it(mocker, world):
     web, conv_id, question = started(mocker, world)
     answered(world, conv_id, ("assistant", "Début, "), ("member_joined", "bob@example.com"), ("assistant", "et fin."))
