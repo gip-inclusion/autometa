@@ -1,0 +1,1 @@
+Ce tableau de bord appartient à « {owner} ». Avant de le modifier, compare avec l'« Utilisateur courant » : s'il est à quelqu'un d'autre, la règle d'`AGENT.md` sur le tableau de bord d'autrui s'applique.

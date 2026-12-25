@@ -108,8 +108,8 @@ def test_a_send_that_loses_the_race_for_a_new_turn_waits_for_the_one_that_won(cl
     conv = store.create_conversation(user_id=ALICE)
     queue_message, tries = store.queue_message, []
 
-    def another_tab_starts_right_after(conv_id, content, author=None):
-        found = queue_message(conv_id, content, author)
+    def another_tab_starts_right_after(conv_id, content, author=None, dashboard=None):
+        found = queue_message(conv_id, content, author, dashboard)
         if not tries:
             store.start_turn(conv_id, "d'un autre onglet", ALICE)
         tries.append(found)

@@ -10,6 +10,9 @@ from . import config
 # serveur du BLPOP du runner (1 s).
 SOCKET_TIMEOUT = 5
 
+# Le slug de chaque tableau de bord dont des fichiers viennent d'arriver sur S3.
+DASHBOARDS_CHANNEL = "autometa:dashboards"
+
 _pool: aioredis.Redis | None = None
 
 

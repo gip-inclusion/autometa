@@ -203,8 +203,11 @@ function addTocEntry(target) {
   `;
 
   entry.addEventListener('click', () => {
-    if (anchorUrl) history.replaceState(history.state, '', anchorUrl);
-    else if (target.id) history.replaceState(history.state, '', `/c/${currentConversationId}#${target.id}`);
+    if (anchorUrl) history.replaceState(history.state, '', anchorUrl + dashboardInAddress());
+    else if (target.id) {
+      const path = `/c/${currentConversationId}${dashboardInAddress()}`;
+      history.replaceState(history.state, '', `${path}#${target.id}`);
+    }
     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 

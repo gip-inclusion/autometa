@@ -792,3 +792,24 @@ def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
     assert [e["event"] for e in _parse_sse_events(response.content)].count("queue") == 1
     assert rendered.call_count == 1
     assert on_the_loop and not any(on_the_loop)
+
+
+def test_the_stream_tells_which_dashboard_has_new_files(client, conversation):
+    def change_then_end():
+        r = _sync_redis()
+        while not r.pubsub_numsub(f"autometa:conv:{conversation.id}")[0][1]:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        r.publish("autometa:dashboards", "candidatures")
+        r.close()
+        _end_turn(conversation.id, "clean").join()
+
+    t = threading.Thread(target=change_then_end, daemon=True)
+    t.start()
+    response = client.get(
+        f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
+    )
+    t.join()
+
+    events = _parse_sse_events(response.content)
+    assert [e["data"] for e in events if e["event"] == "dashboard"] == [{"slug": "candidatures"}]

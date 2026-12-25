@@ -11,7 +11,7 @@ from typing import Optional
 from sqlalchemy import ColumnElement, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from web import access, config, session_sync, slack_context
+from web import access, config, dashboard_context, session_sync, slack_context
 from web.db import get_db
 from web.helpers import new_conv_id, utcnow
 from web.models import Conversation as ConvModel
@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 # Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
+# Why: ce que le fil montre d'un échange ; les appels d'outils sont dans le panneau latéral.
+THREAD_KINDS = ("user", "assistant", "report", "limit", "slack_context", "dashboard_context")
 # Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
 FROM_CHANNEL = "slack-channel"
 
@@ -178,20 +180,21 @@ def take_back(c: ConvModel, author: str | None, from_slack: bool) -> None:
 def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str, bool]:
     """Fait partir ces messages en attente : les questions, le fil Slack des mentions ; et la demande pour l'agent."""
     c.pending_messages = [entry for entry in c.pending_messages if entry not in group] or None
-    sent = [
-        insert_message(
-            session, c, "user", entry["content"], entry.get("author"), datetime.fromisoformat(entry["created_at"])
-        )
-        for entry in group
-    ]
+    sent = []
+    for entry in group:
+        written_at = datetime.fromisoformat(entry["created_at"])
+        sent.append(insert_message(session, c, "user", entry["content"], entry.get("author"), written_at))
+        if entry.get("dashboard"):
+            insert_message(session, c, "dashboard_context", entry["dashboard"])
+    asked = dashboard_context.prompt(group[-1].get("dashboard"), sent[-1].content)
     # Why: une mention Slack attend avec le fil venu depuis la demande précédente ; il part en message à part sous
     # les questions, et la dernière demande revient telle que l'agent doit la lire, fil compris.
     threads = [entry["slack"] for entry in group if entry.get("slack")]
     if not threads:
-        return sent, sent[-1].content, False
+        return sent, asked, False
     thread = slack_context.merged(threads)
     insert_message(session, c, "slack_context", thread)
-    return sent, slack_context.prompt(thread, sent[-1].content), True
+    return sent, slack_context.prompt(thread, asked), True
 
 
 def depart(session, c: ConvModel, turn: TurnModel, group: list[dict]) -> Turn:
@@ -815,7 +818,12 @@ class ConversationsMixin:
             return insert_message(session, c, type, content)
 
     def start_turn(
-        self, conv_id: str, content: str, author: str | None = None, from_slack: bool = False
+        self,
+        conv_id: str,
+        content: str,
+        author: str | None = None,
+        from_slack: bool = False,
+        dashboard: str | None = None,
     ) -> Optional[Message]:
         """Passe la conversation en cours, au nom de `author`, et y ajoute la question ; None si un tour y tourne."""
         with get_db() as session:
@@ -827,6 +835,8 @@ class ConversationsMixin:
             take_back(c, author, from_slack)
             question = insert_message(session, c, "user", content, author)
             turn.question_id = question.id
+            if dashboard:
+                insert_message(session, c, "dashboard_context", dashboard)
             return question
 
     def next_turn(self, conv_id: str) -> Optional[Turn]:
@@ -851,7 +861,7 @@ class ConversationsMixin:
             return True
 
     def queue_message(
-        self, conv_id: str, content: str, author: str | None = None, **slack: str
+        self, conv_id: str, content: str, author: str | None = None, dashboard: str | None = None, **slack: str
     ) -> Optional[list[dict]]:
         """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si aucun tour ne tourne."""
         with get_db() as session:
@@ -872,6 +882,7 @@ class ConversationsMixin:
                 "status": "waiting",
                 "created_at": utcnow().isoformat(),
                 **({"author": author} if author else {}),
+                **({"dashboard": dashboard} if dashboard else {}),
                 **slack,
             }
             c.pending_messages = [*(c.pending_messages or []), entry]
@@ -1037,7 +1048,7 @@ class ConversationsMixin:
                 select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
-                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)))
+                .where(kind.in_((*THREAD_KINDS, *MEMBER_LINES)))
                 .order_by(MsgModel.timestamp, MsgModel.id)
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
@@ -1066,11 +1077,14 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
-        """Le type du dernier message, sans les lignes des membres : une question suivie d'une ligne reste sans réponse."""
+        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableau de bord ouvert)."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
-                .where(MsgModel.conversation_id == conversation_id, MsgModel.type.not_in(MEMBER_LINES))
+                .where(
+                    MsgModel.conversation_id == conversation_id,
+                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context")),
+                )
                 .order_by(MsgModel.id.desc())
                 .limit(1)
             ).first()
