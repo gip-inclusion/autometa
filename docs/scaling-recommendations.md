@@ -33,9 +33,23 @@ Async uvicorn doesn't benefit from multiple workers. Set to 1, saves ~100MB RAM
 
 ### 2.2 Concurrent agent limit — **DONE**
 
-Process manager now caps concurrent CLI processes at `MAX_CONCURRENT_AGENTS` (default 2).
-Extra requests are queued and start automatically when a slot opens.
-Configurable via env var.
+A waiting turn starts while the container's memory is under 70 % of its limit, up to
+`MAX_CONCURRENT_AGENTS` turns per web process (env var, default 12). Other turns wait and
+start by themselves when memory frees or a turn ends.
+
+- A turn started less than 20 s ago counts for 380 MiB on top of the memory read: an agent
+  takes 10 to 15 s to reach its size.
+- One turn can always start when none is playing.
+- Without a readable memory limit (local, macOS), only the ceiling applies.
+
+With 220 MiB for the web process, turns sent together start at once as follows; more start
+after 20 s if the agents turn out lighter than 380 MiB:
+
+| Container | Turns started at once |
+|---|---|
+| 1 GiB | 2 |
+| 2 GiB | 4 |
+| 4 GiB | 7 |
 
 ### 2.3 Session retry on crash — **DONE**
 
@@ -82,9 +96,9 @@ exposed as HTTP endpoints or MCP servers that the CLI calls remotely, rather tha
 being local Python scripts. This is a significant architectural change but would
 make the worker container ~50MB instead of ~500MB.
 
-**Recommendation**: stay in-process for now. The Large container (1GB) supports
-2 concurrent agents comfortably. If you need 4+, separate the worker first
-as-is (accepting the duplicate deps), then optimize the image later.
+**Recommendation**: stay in-process for now. The number of concurrent agents
+follows the container's memory (2.2): a larger container plays more. Beyond the ceiling,
+separate the worker first as-is (accepting the duplicate deps), then optimize the image later.
 
 ### 2.5 Agent SDK vs CLI — measured, no difference
 
