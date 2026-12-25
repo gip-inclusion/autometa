@@ -357,18 +357,19 @@ class ConversationsMixin:
 
         # Why: session_id porte la session du moteur primaire, qui est aussi dans engine_state —
         # une copie par session source, partagée par les deux pointeurs, sinon ils divergeraient.
-        engine_sessions = {b: (e or {}).get("session_id") for b, e in (source.engine_state or {}).items()}
+        engine_sessions = [(e or {}).get("session_id") for e in (source.engine_state or {}).values()]
         copies: dict[str, str] = {}
-        for src_session in [*engine_sessions.values(), source.session_id]:
+        for src_session in [*engine_sessions, source.session_id]:
             if src_session and src_session not in copies:
                 candidate = str(uuid.uuid4())
                 if session_sync.copy_session(src_session, candidate):
                     copies[src_session] = candidate
 
+        # Why: la copie reprend l'avis qui dit son modèle ; elle garde donc ce modèle même sans la session.
         new_engine_state = {
-            backend: {"session_id": copies[src], "seen_through": None}
-            for backend, src in engine_sessions.items()
-            if src in copies
+            backend: {**entry, "session_id": copies.get(entry.get("session_id")), "seen_through": None}
+            for backend, entry in (source.engine_state or {}).items()
+            if entry and (entry.get("session_id") in copies or entry.get("model"))
         }
         new_session_id = copies.get(source.session_id)
 
@@ -414,7 +415,7 @@ class ConversationsMixin:
                 old_seen = ((source.engine_state or {}).get(backend) or {}).get("seen_through")
                 # Why: le dernier message vu peut être une ligne que la copie ne reprend pas ; elle repart de celui d'avant.
                 seen = [new.id for old, new in zip(old_ids, new_msgs) if old <= (old_seen or 0)]
-                if seen:
+                if seen and entry["session_id"]:
                     entry["seen_through"] = seen[-1]
             model.engine_state = new_engine_state or None
 
@@ -670,19 +671,37 @@ class ConversationsMixin:
             return True
 
     def get_engine_state(self, conv_id: str, backend: str) -> dict:
-        """État d'un moteur : identifiant de sa session native et dernier message qu'il a vu."""
+        """État d'un moteur : identifiant de sa session native, dernier message qu'il a vu et modèle imposé, s'il y en a un."""
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
             if not c:
-                return {"session_id": None, "seen_through": None}
+                return {"session_id": None, "seen_through": None, "model": None}
             entry = (c.engine_state or {}).get(backend)
             if entry is None:
                 # Why: avant la migration multi-moteurs, la session du moteur principal vivait
                 # dans conversations.session_id — on la reprend au lieu d'en ouvrir une neuve.
                 if backend == config.AGENT_BACKEND:
-                    return {"session_id": c.session_id, "seen_through": None}
-                return {"session_id": None, "seen_through": None}
-            return {"session_id": entry.get("session_id"), "seen_through": entry.get("seen_through")}
+                    return {"session_id": c.session_id, "seen_through": None, "model": None}
+                return {"session_id": None, "seen_through": None, "model": None}
+            return {key: entry.get(key) for key in ("session_id", "seen_through", "model")}
+
+    def open_on_model(
+        self, conv_id: str, backend: str, model: str, session_id: str, question_id: int, notice: str
+    ) -> int | None:
+        """Donne son modèle à une conversation dont aucun tour n'a joué et y écrit l'avis, dont il rend l'identifiant ; sinon rien."""
+        with get_db() as session:
+            c = lock_conversation(session, conv_id)
+            # Why: Arrêter clôt le tour sous le même verrou ; l'avis ne s'écrit donc jamais sous « Interrompu ».
+            turn = open_turn(session, conv_id) if c else None
+            earlier = select(MsgModel.id).where(
+                MsgModel.conversation_id == conv_id,
+                MsgModel.id < question_id,
+                func.coalesce(MsgModel.type, MsgModel.role) == "user",
+            )
+            if not turn or turn.question_id != question_id or c.engine_state or session.scalar(earlier.limit(1)):
+                return None
+            c.engine_state = {backend: {"session_id": session_id, "model": model}}
+            return insert_message(session, c, "model_notice", notice).id
 
     def set_engine_state(
         self,
@@ -1037,7 +1056,9 @@ class ConversationsMixin:
                 select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
-                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)))
+                .where(
+                    kind.in_(("user", "assistant", "report", "limit", "model_notice", "slack_context", *MEMBER_LINES))
+                )
                 .order_by(MsgModel.timestamp, MsgModel.id)
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
