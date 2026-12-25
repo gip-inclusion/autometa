@@ -1079,3 +1079,7 @@ class ConversationsMixin:
             if not m:
                 return None
             return m.type or m.role
+
+    def left_unanswered(self, conv_id: str) -> bool:
+        """Vrai si la dernière question est restée sans suite, ou si son tour a fini sur un échec : à rejouer."""
+        return self.get_last_message_role(conv_id) == "user" or self.ended_to_retry(conv_id)

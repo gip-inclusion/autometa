@@ -654,6 +654,13 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
             {"error": "Une conversation venue de Slack ne se relance pas : redemander depuis Slack ou le site."},
             status_code=409,
         )
+    # Why: la page a pu être ouverte avant que la question ne reçoive sa réponse, et montrer encore « Relancer ».
+    if not store.left_unanswered(conv_id):
+        if conv.needs_response:
+            return JSONResponse(TURN_RUNNING, status_code=409)
+        return JSONResponse(
+            {"error": "Cette question n'est plus à relancer : rechargez la page pour voir la suite."}, status_code=409
+        )
     # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
     author = last_user_msg.author_email or conv.user_id
     claimed = store.restart_turn(conv_id, last_user_msg.id, author)

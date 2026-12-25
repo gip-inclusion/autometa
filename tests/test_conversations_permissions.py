@@ -13,7 +13,7 @@ from web.db import get_db
 from web.helpers import new_conv_id
 from web.models import Conversation, Message, Turn
 from web.stores.conversations import join
-from web.stores.turns import FAILED
+from web.stores.turns import CLEAN, FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -306,6 +306,19 @@ def test_a_relaunch_while_a_turn_runs_says_so_even_when_its_author_can_still_wri
 
     assert (r.status_code, r.json()["code"]) == (409, "conversation_running")
     outside.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered since", "failed again"])
+def test_an_admin_s_relaunch_is_refused_once_the_author_s_retry_was_answered(client, outside, answered):
+    conv_id = asked(OWNER, OWNER, access.SHARED)
+    store.start_turn(conv_id, "sans réponse", OWNER)
+    store.close_turn(conv_id, CLEAN if answered else FAILED, note="Réponse")
+
+    r = client.post(f"/api/conversations/{conv_id}/relaunch", **signed_in(ADMIN))
+
+    assert r.status_code == (409 if answered else 200)
+    assert ("n'est plus à relancer" in r.text) is answered
+    assert outside.submit.await_count == (0 if answered else 1)
 
 
 REPORT = {"title": "Rapport", "content": "contenu"}

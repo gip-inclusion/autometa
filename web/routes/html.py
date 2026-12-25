@@ -577,7 +577,8 @@ def conversation_page(conv_id: str, request: Request, user_email: str = Depends(
         and access.is_admin(user_email)
         and current_conv.origin != "slack"
         and not current_conv.needs_response
-        and (store.get_last_message_role(conv_id) == "user" or (not can_write and store.ended_to_retry(conv_id)))
+        and store.left_unanswered(conv_id)
+        and (not can_write or store.get_last_message_role(conv_id) == "user")
     )
 
     data = get_sidebar_data(user_email, request)
