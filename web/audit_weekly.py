@@ -7,13 +7,14 @@ import logging
 import random
 import re
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+import redis
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from lib import prompts
-from web import alerts, audit, audit_run, config
+from web import alerts, audit, audit_run, config, engine_limits, redis_conn
 from web.audit import next_code
 from web.audit_run import Policy
 from web.db import get_db
@@ -200,7 +201,7 @@ def propose_criteria(policy: Policy = Policy()) -> dict:
             for o in session.scalars(
                 select(AuditObservation)
                 .join(AuditRun, AuditRun.id == AuditObservation.run_id)
-                .where(AuditRun.finished_at > utcnow() - timedelta(days=7))
+                .where(AuditRun.finished_at > since(session))
                 .order_by(AuditObservation.id)
             )
         ]
@@ -272,8 +273,36 @@ def compiles(pattern: str | None) -> bool:
     return True
 
 
+def since(session) -> datetime:
+    """Where the week starts: at the last finished pass, seven days ago when there is none."""
+    last = session.scalar(
+        select(func.max(AuditRun.started_at)).where(AuditRun.kind == "weekly", AuditRun.status == "closed")
+    )
+    return last or utcnow() - timedelta(days=7)
+
+
+def this_monday() -> datetime:
+    now = utcnow()
+    return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+
+
+def overdue() -> bool:
+    """No weekly pass has started since Monday."""
+    with get_db() as session:
+        last = session.scalar(select(func.max(AuditRun.started_at)).where(AuditRun.kind == "weekly"))
+    return last is None or last < this_monday()
+
+
+def say_held(hold: str) -> None:
+    """Says in the channel that the weekly pass is put off, once a week."""
+    with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
+        first = client.set(f"autometa:audit:weekly-held:{this_monday():%Y-%m-%d}", "1", nx=True, ex=7 * 24 * 3600)
+    if first:
+        alerts.notify_alert_channel(f":warning: Audit hebdomadaire reporté à une prochaine nuit : {hold}.")
+
+
 def week(session) -> list[tuple[int, int]]:
-    """The message windows of the audited nightly runs closed in the last seven days: what the second look reads again."""
+    """The message windows of the audited nightly runs closed since the week started: what the second look reads again."""
     return [
         tuple(window)
         for window in session.execute(
@@ -282,7 +311,7 @@ def week(session) -> list[tuple[int, int]]:
                 AuditRun.kind == "daily",
                 AuditRun.status == "closed",
                 AuditRun.audited,
-                AuditRun.finished_at > utcnow() - timedelta(days=7),
+                AuditRun.finished_at > since(session),
             )
             .order_by(AuditRun.id)
         )
@@ -391,6 +420,10 @@ def weekly(policy: Policy = Policy(), seed: int | None = None) -> AuditRun | Non
     read = audit_run.reader(policy)
     last = audit_run.watermark()
     if last is None:
+        return None
+    if hold := engine_limits.background_hold():
+        logger.warning("audit: %s; the weekly pass waits", hold)
+        say_held(hold)
         return None
     with get_db() as session:
         run = AuditRun(

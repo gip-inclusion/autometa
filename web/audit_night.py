@@ -1,4 +1,4 @@
-"""The audit's night: the nightly run, then on Mondays the weekly pass."""
+"""The audit's night: the weekly pass when this week's is still to do, then the nightly run."""
 
 import argparse
 import logging
@@ -6,7 +6,6 @@ from collections.abc import Callable
 
 from web import alerts, audit_run, audit_weekly, config
 from web.audit_run import Policy
-from web.helpers import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -32,17 +31,18 @@ def alerted(what: str, step: Callable, *args):
 def night(
     policy: Policy, after: int | None = None, last: int | None = None, weekly: bool = False, only_weekly: bool = False
 ) -> None:
-    """The nightly run, then the weekly pass on Mondays or when asked."""
+    """The weekly pass when asked or still to do this week, then the nightly run."""
     try:
+        # Why: before the night's batches, which fill the usage window the pass needs and could put it off for ever.
+        if weekly or only_weekly or audit_weekly.overdue():
+            run = alerted("la passe hebdomadaire", audit_weekly.weekly, policy)
+            logger.info("audit: %s", f"weekly run {run.id} {run.status}" if run else "no weekly run")
+    finally:
+        # Why: a failed weekly pass does not cost the night its audit.
         if not only_weekly:
             run = alerted("la nuit", audit_run.nightly, policy, after, last)
             # Why: the stats name conversations, and the task's output is open to any signed-in user.
             logger.info("audit: %s", f"run {run.id} {run.status}" if run else "no nightly run")
-    finally:
-        # Why: the weekly pass reads the findings already recorded; a failed night does not cost the week its pass.
-        if weekly or only_weekly or utcnow().weekday() == 0:
-            run = alerted("la passe hebdomadaire", audit_weekly.weekly, policy)
-            logger.info("audit: %s", f"weekly run {run.id} {run.status}" if run else "no weekly run")
 
 
 def main() -> None:
