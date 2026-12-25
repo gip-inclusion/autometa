@@ -89,6 +89,11 @@ class Usage(BaseModel):
         """Les fenêtres pour lesquelles l'audit et les autres travaux de fond attendent."""
         return self.filled(0.70)
 
+    @property
+    def opens_on_busy_model(self) -> str | None:
+        """Les fenêtres pour lesquelles une conversation neuve démarre sur Sonnet ; limite atteinte, c'est le secours qui joue."""
+        return None if self.limited_until else self.filled(0.85)
+
 
 def record_usage(event: dict) -> None:
     """Garde les fenêtres d'usage annoncées par un `rate_limit_event` de Claude Code, sans jamais baisser une fenêtre en cours."""

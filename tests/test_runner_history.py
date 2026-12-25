@@ -16,7 +16,9 @@ def _msg(msg_id, type_, content="x"):
 def _setup(mocker, transcript, *, session_id="sess-1", seen_through=None, resumable=True):
     """Transcript en base, état du moteur et présence de son fichier de session."""
     mocker.patch.object(
-        runner.store, "get_engine_state", return_value={"session_id": session_id, "seen_through": seen_through}
+        runner.store,
+        "get_engine_state",
+        return_value={"session_id": session_id, "seen_through": seen_through, "model": None},
     )
     mocker.patch.object(
         runner.store, "get_messages_since", side_effect=lambda conv_id, after: [m for m in transcript if m.id > after]

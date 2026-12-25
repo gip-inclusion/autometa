@@ -109,7 +109,7 @@ class LingeringBackend(FakeBackend):
         super().__init__()
         self.seen: list[tuple[str, str]] = []
 
-    async def _run_attempt(self, conversation_id, message, history, session_id, user_email, outcome):
+    async def _run_attempt(self, conversation_id, message, history, session_id, user_email, outcome, model):
         self.seen.append(("start", message))
         try:
             async for event in FakeBackend.send_message(
@@ -212,7 +212,7 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
 class Chatty(FakeBackend):
     """Un moteur qui appelle des outils sans fin, un à chaque passage de la boucle, jusqu'à son arrêt."""
 
-    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None):
+    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None, model=None):
         stop = self._stops[conversation_id] = asyncio.Event()
         try:
             while not stop.is_set():
