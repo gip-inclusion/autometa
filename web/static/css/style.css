@@ -618,24 +618,35 @@ body.has-sidebar {
   cursor: wait;
 }
 
-/* Pending files: top section of the rounded rect */
-.chat-pending-files {
-  display: none;
+/* What leaves with the message: the open dashboard and the files, in one band */
+.chat-attached {
+  display: flex;
+  container: attached / inline-size;
   flex-wrap: wrap;
   gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem;
   background: #f8f9fa;
   border-bottom: 2px solid #dee2e6;
 }
 
+.chat-attached:not(:has(.pending-file:not([hidden]))) {
+  display: none;
+}
+
+.chat-pending-files {
+  display: contents;
+}
+
 .pending-file {
   display: flex;
+  max-width: 100%;
   align-items: center;
   gap: 0.375rem;
   padding: 0.375rem 0.5rem;
   background: white;
   border: 1px solid #dee2e6;
-  border-radius: 1rem;
+  /* Why: concentric with the composer: its radius, less its border and the space between them. */
+  border-radius: calc(1rem - 2px - 0.5rem);
   font-size: 0.8125rem;
 }
 
@@ -644,18 +655,19 @@ body.has-sidebar {
 }
 
 .pending-file-name {
-  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pending-file-size {
+  flex-shrink: 0;
   color: #6c757d;
   font-size: 0.75rem;
 }
 
 .pending-file-remove {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -673,6 +685,52 @@ body.has-sidebar {
 .pending-file-remove:hover {
   background: #f8d7da;
   color: #dc3545;
+}
+
+/* Which dashboard the message is about (dashboard-panel.js, showMessageTarget) */
+.chat-target {
+  border-color: #000091;
+  color: #000091;
+}
+
+.chat-target[hidden] {
+  display: none;
+}
+
+.chat-target i {
+  color: inherit;
+}
+
+.chat-target.is-aside {
+  border-color: var(--bs-gray-500);
+  border-style: dashed;
+  background: transparent;
+  color: var(--bs-gray-700);
+}
+
+/* Why: the finger gets more than what is drawn, without a taller pill. */
+.chat-target button {
+  flex-shrink: 0;
+  margin: -0.5rem;
+  padding: 0.5rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+
+.chat-target.is-aside button {
+  text-decoration: underline;
+}
+
+/* Why: the composer's own width, which is a phone's or that of a column beside a dashboard. */
+@container attached (max-width: 30rem) {
+  .pending-file {
+    width: 100%;
+  }
+
+  .pending-file-name {
+    flex: 1;
+  }
 }
 
 /* Drag and drop indicator */

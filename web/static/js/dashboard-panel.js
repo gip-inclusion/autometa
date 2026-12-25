@@ -7,7 +7,7 @@
  *             render.js (showError), stream.js (currentConversationId, turnState)
  */
 
-let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned }
+let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, aside }
 let dashboardLook = null; // the timer of the next look at what is served
 
 const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
@@ -46,6 +46,50 @@ function displayedDashboard() {
     controls: said.slice(0, 20),
     unsaid: Math.max(0, said.length - 20),
   };
+}
+
+/**
+ * What the message being written says of the open dashboard; nothing while it is set aside
+ */
+function dashboardOfMessage() {
+  return openedDashboard?.aside ? undefined : displayedDashboard();
+}
+
+/**
+ * What a question asked again says of the open dashboard: something only if that is the one it was asked about
+ */
+function dashboardAskedAbout(question) {
+  const mention = question?.nextElementSibling;
+  const link = mention?.matches('.event-dashboard_context') ? mention.querySelector('a') : null;
+  const slug = question?.dataset.dashboard ?? link?.pathname.split('/')[2];
+  return slug && openedDashboard?.slug === slug ? displayedDashboard() : null;
+}
+
+/**
+ * Say above the message being written which dashboard it is about, or that it leaves without the one open
+ */
+function showMessageTarget() {
+  const target = document.getElementById('chatTarget');
+  if (!target) return;
+  target.hidden = !openedDashboard;
+  if (!openedDashboard) return;
+  const { title, aside } = openedDashboard;
+  target.classList.toggle('is-aside', Boolean(aside));
+  const said = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  const text = document.getElementById('chatTargetText');
+  // Why: a screen reader says a status again each time it is written, even unchanged.
+  if (text.textContent !== said) text.textContent = said;
+  text.title = said;
+  const toggle = document.getElementById('chatTargetToggle');
+  toggle.innerHTML = aside ? 'Le remettre' : '<i class="ri-close-line" aria-hidden="true"></i>';
+  toggle.title = aside ? '' : 'Continuer sans ce tableau de bord';
+  toggle.ariaLabel = toggle.title || null;
+}
+
+function setDashboardAside(aside) {
+  if (!openedDashboard) return;
+  openedDashboard.aside = aside;
+  showMessageTarget();
 }
 
 // Why: many dashboards that save do not say so; one seen saving is taken for one that does.
@@ -100,6 +144,7 @@ function learnDashboard(opened, { title, owner, files, persists }) {
   document.getElementById('dashboardTitle').textContent = title;
   document.getElementById('dashboardOwner').textContent = `Par ${owner}`;
   if (opened.frame) opened.frame.title = title;
+  showMessageTarget();
 }
 
 /**
@@ -177,9 +222,9 @@ function dashboardNote(text, { offer = false, anyway = false } = {}) {
  */
 async function openDashboard(
   slug,
-  { title = '', search = '', hash = '', state = null, view = 'conversation', known } = {},
+  { title = '', search = '', hash = '', state = null, view = 'conversation', known, aside } = {},
 ) {
-  const opened = { slug, title, search, state, frame: null, busy: true };
+  const opened = { slug, title, search, state, aside, frame: null, busy: true };
   clearDashboardStage();
   openedDashboard = opened;
   putInAddress(slug, shownVariant());
@@ -190,6 +235,7 @@ async function openDashboard(
   keepParagraphInPlace(() => {
     placeDashboard(true);
     showDashboardView(view);
+    showMessageTarget();
   });
 
   const served = known ?? (await servedDashboard(slug));
@@ -258,6 +304,7 @@ async function followShownPage(frame) {
 function clearDashboardStage() {
   document.getElementById('dashboardStage')?.replaceChildren();
   openedDashboard = null;
+  showMessageTarget();
 }
 
 function closeDashboard() {
@@ -278,10 +325,10 @@ function keepOpenedDashboard() {
   if (!opened || !currentConversationId) return;
   try {
     if (opened.frame) opened.state = toPutBack(changedInDashboard(opened));
-    const { slug, title, search, state } = opened;
+    const { slug, title, search, state, aside } = opened;
     sessionStorage.setItem(
       dashboardStorageKey(currentConversationId),
-      JSON.stringify({ slug, title, search: state?.search ?? search, state }),
+      JSON.stringify({ slug, title, search: state?.search ?? search, state, aside }),
     );
   } catch (error) {
     console.warn('Filters of the open dashboard not kept:', error);
@@ -331,6 +378,10 @@ document.body.addEventListener('htmx:beforeSwap', (e) => {
 
 document.addEventListener('click', async (e) => {
   if (e.target.closest('#dashboardClose')) return closeDashboard();
+  if (e.target.closest('#chatTargetToggle')) {
+    setDashboardAside(!openedDashboard.aside);
+    return document.getElementById('chatInput').focus();
+  }
   if (e.target.closest('#dashboardShowNew')) {
     openedDashboard.asked = true;
     dashboardNote('Mise à jour…');

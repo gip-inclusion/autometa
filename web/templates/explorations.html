@@ -328,7 +328,14 @@
         <input type="file" id="chatFileInput" class="chat-file-input" multiple style="display: none;">
         {% endif %}
         <div class="chat-input-wrapper">
-          <div class="chat-pending-files" id="chatPendingFiles"></div>
+          <div class="chat-attached">
+            <div class="pending-file chat-target" id="chatTarget" hidden>
+              <i class="ri-dashboard-line" aria-hidden="true"></i>
+              <span class="pending-file-name" id="chatTargetText" role="status"></span>
+              <button type="button" id="chatTargetToggle"></button>
+            </div>
+            <div class="chat-pending-files" id="chatPendingFiles"></div>
+          </div>
           <div class="chat-input-row">
             {% if can_upload %}
             <button type="button" class="chat-upload-btn" id="chatUploadBtn" title="Joindre un fichier">

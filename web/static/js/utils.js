@@ -57,11 +57,3 @@ function formatFileSize(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
 }
-
-function truncateFilename(name, maxLen = 25) {
-  if (name.length <= maxLen) return name;
-  const ext = name.includes('.') ? `.${name.split('.').pop()}` : '';
-  const stem = name.slice(0, name.length - ext.length);
-  const truncated = `${stem.slice(0, maxLen - ext.length - 3)}...`;
-  return truncated + ext;
-}

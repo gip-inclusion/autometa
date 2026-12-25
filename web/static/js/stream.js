@@ -8,7 +8,7 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
- *             dashboard-panel.js (dashboardChanged, displayedDashboard, lookAfterTurn, lookAtDashboard)
+ *             dashboard-panel.js (dashboardAskedAbout, dashboardChanged, dashboardOfMessage, lookAfterTurn, lookAtDashboard)
  */
 
 let currentConversationId = null;
@@ -177,9 +177,9 @@ function buildMessageWithFiles(userMessage, fileContexts) {
 }
 
 /**
- * Send message to agent API and start streaming
+ * Send message to agent API and start streaming; `again` holds the dashboard of a question asked again, or null
  */
-async function sendToAgent(message, { bubble, draft } = {}) {
+async function sendToAgent(message, { bubble, draft, again } = {}) {
   const convId = currentConversationId;
   setSending(true);
 
@@ -188,10 +188,13 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     await installed;
     if (currentConversationId !== convId) return;
 
+    const dashboard = again === undefined ? dashboardOfMessage() : again;
+    // Why: the server renders the question with its dashboard; until then, only its bubble can say it to a retry.
+    if (bubble) bubble.dataset.dashboard = dashboard?.slug ?? '';
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message, dashboard: displayedDashboard() }),
+      body: JSON.stringify({ content: message, dashboard }),
     });
 
     const data = await response.json();
@@ -515,6 +518,7 @@ async function recover({ createNew = false } = {}) {
     return;
   }
 
+  const again = dashboardAskedAbout(asked);
   removeRecoveryMessage();
 
   if (createNew) {
@@ -531,7 +535,7 @@ async function recover({ createNew = false } = {}) {
   }
 
   retryCount = 0;
-  await sendToAgent(message);
+  await sendToAgent(message, { again });
 }
 
 /**
