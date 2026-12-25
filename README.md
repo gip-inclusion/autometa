@@ -311,6 +311,16 @@ python -m web.engine_limits simulate cli --seconds 600   # ou : redis-cli SET au
 python -m web.engine_limits clear cli                    # ou : redis-cli DEL autometa:limit:cli
 ```
 
+### Usage de Claude
+
+Avec `AGENT_BACKEND=cli`, l'application suit la part consommée des fenêtres de 5 heures et de la semaine du compte Claude.
+La semaine ne compte que si elle se remplit plus vite que le temps ne passe.
+
+| Part d'une fenêtre | Effet |
+|---|---|
+| 70 % | L'audit des conversations et le rattrapage des tags attendent |
+| Limite atteinte | Le moteur de secours, s'il y en a un |
+
 ### Evals
 
 Comparer les réponses entre backends (Claude vs Ollama) :
