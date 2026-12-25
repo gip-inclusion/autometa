@@ -28,7 +28,7 @@ from web.catchup import build_catchup
 from web.engine_limits import limit_key
 from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
-from . import complexity, config, memory_guard, session_sync, uploads
+from . import complexity, config, memory_guard, memory_introspect, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -76,6 +76,7 @@ class Running:
     turn: Turn
     task: asyncio.Task | None = None
     revoked: bool = False
+    taken_at: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -116,6 +117,7 @@ class TaskRunner:
         self._serving: asyncio.Task | None = None
         self._taking: asyncio.Future | None = None
         self._memory_guard_task: asyncio.Task | None = None
+        self._waiting_for_memory = False
 
     async def startup(self):
         # Why: un nom de moteur invalide doit faire échouer le déploiement, pas chaque tour — sinon
@@ -295,19 +297,47 @@ class TaskRunner:
         await pubsub.subscribe(f"{PREFIX}:conv:{conv_id}")
         return pubsub
 
+    def has_room(self) -> bool:
+        """Vrai si un tour de plus peut partir : sous le plafond et, si un autre joue déjà, avec assez de mémoire."""
+        if len(self._running) >= config.MAX_CONCURRENT_AGENTS:
+            return False
+        pressure = memory_introspect.container_pressure() if self._running else None
+        if pressure is None:
+            return True
+        used, limit = pressure
+        # Why: un agent met 10 à 15 s à prendre sa mémoire, environ 380 Mio (mesuré le 25/12/2026). Pendant ses 20
+        # premières secondes il compte pour ce total, en plus de la mémoire lue, sinon des tours envoyés ensemble
+        # partiraient tous avant qu'aucun ne pèse.
+        starting = sum(time.monotonic() - running.taken_at < 20 for running in self._running.values())
+        if used + starting * 380 * memory_guard.MIB < limit * 0.70:
+            return True
+        if not self._waiting_for_memory:
+            self._waiting_for_memory = True
+            logger.warning(
+                "New turns wait for memory: container=%d/%dMiB running=%d starting=%d",
+                used // memory_guard.MIB,
+                limit // memory_guard.MIB,
+                len(self._running),
+                starting,
+            )
+        return False
+
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
         while True:
             try:
                 self._wake.clear()
                 turn = None
-                if len(self._running) < config.MAX_CONCURRENT_AGENTS:
+                if self.has_room():
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
                     self._taking = asyncio.ensure_future(asyncio.to_thread(store.take_turn, self._worker_id, busy))
                     turn = await asyncio.shield(self._taking)
                     self._taking = None
+                    if turn is None and self._waiting_for_memory:
+                        self._waiting_for_memory = False
+                        logger.info("No turn waits for memory any more")
                 if turn is None:
                     # Why: réveillé par un envoi ou un créneau libéré dans ce processus ; le sondage prend les
                     # tours ouverts ailleurs (autre processus, suivi Slack, tour rendu par un processus mort).
