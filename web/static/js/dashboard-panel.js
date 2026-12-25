@@ -349,7 +349,11 @@ document.addEventListener('click', async (e) => {
   if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.defaultPrevented) return;
   const address = new URL(link.href, window.location.href);
   const slug = address.pathname.match(DASHBOARD_PATH)?.[1];
-  if (!slug || address.origin !== window.location.origin || !document.getElementById('dashboardPanel')) return;
+  if (!slug || address.origin !== window.location.origin || link.matches('.dashboard-card-full')) return;
+  if (!document.getElementById('dashboardPanel')) {
+    if (link.closest('.dashboard-card')) link.target = '_blank';
+    return;
+  }
   e.preventDefault();
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;

@@ -707,11 +707,11 @@ Les dashboards sont servis sous `/interactive/{dossier}/`. Pas d'étape de build
 
 ## Modification
 
-Un dashboard peut être modifié depuis n'importe quelle conversation, du moment que l'utilisateur précise lequel. Identifier le dossier concerné dans `data/interactive/`, appliquer les changements, puis **toujours donner à l'utilisateur l'URL relative du dashboard** (`/interactive/{dossier}/`) pour qu'il puisse constater la mise à jour directement.
+Un dashboard peut être modifié depuis n'importe quelle conversation, du moment que l'utilisateur précise lequel. Identifier le dossier concerné dans `data/interactive/`, appliquer les changements, puis **toujours donner à l'utilisateur le lien relatif du dashboard**, seul sur sa ligne (`[titre](/interactive/{dossier}/)`), pour qu'il puisse constater la mise à jour directement.
 
 ### À côté de la conversation
 
-« Discuter » (liste et fiche des tableaux de bord) ouvre une conversation avec le tableau de bord à côté ; un lien `/interactive/<slug>/` cliqué dans une conversation l'y ouvre aussi.
+« Discuter » (liste et fiche des tableaux de bord) ouvre une conversation avec le tableau de bord à côté ; un lien `/interactive/<slug>/` cliqué dans une conversation l'y ouvre aussi. Seul sur sa ligne ou dans son élément de liste, le lien d'un tableau de bord déclaré, ou son adresse nue, s'affiche comme une carte (titre, propriétaire, « Ouvrir à côté », « Plein écran ») ; dans une phrase, c'est un lien. La carte d'un lien vers une déclinaison, un filtre ou un onglet ajoute au titre le texte du lien : deux liens de textes différents se distinguent.
 
 L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q=<jeton>` pour une déclinaison) : l'enregistrer ou l'envoyer rouvre le tableau de bord à côté ; sans elle, rien ne s'ouvre. Les filtres et le défilement ne sont gardés que dans l'onglet.
 

@@ -1,5 +1,6 @@
 """A conversation as the HTML of its page: questions, answers, report cards, limit notices, member lines, action pills; on open and as a turn runs."""
 
+import functools
 import hashlib
 import json
 import logging
@@ -8,16 +9,18 @@ import threading
 from collections import OrderedDict
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from markupsafe import Markup, escape
 
 from lib import permalinks
 from lib.answer_html import Link, render_answer, render_user
-from web import conversation_actions, dashboard_context
+from web import config, conversation_actions, dashboard_context
 from web.database import store
 from web.helpers import format_day, to_local
 from web.slack_context import left_out
 from web.stores.conversations import FROM_CHANNEL, MEMBER_LINES, THREAD_KINDS
+from web.stores.dashboards import NamedDashboard
 
 logger = logging.getLogger(__name__)
 
@@ -190,13 +193,61 @@ def report_header(text: str, front_matter: str) -> Markup:
     return Markup('<div class="report-header">{}</div>').format(header)
 
 
-def answer_block(conv_id: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
+def named_slugs(parts: list[tuple[int, str]]) -> set[str]:
+    """What an answer may name as a dashboard, declared or not."""
+    return set(re.findall(r"/interactive/([a-z0-9_-]{1,100})", "".join(content for _, content in parts)))
+
+
+def dashboard_card(dashboards: tuple[NamedDashboard, ...], href: str, text: str) -> Markup | None:
+    """The card of the dashboard a link opens; None when it leads elsewhere, or to a folder no dashboard declares."""
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return None
+    # Why: a browser reads « ///interactive/x/ » as the address of another host.
+    if (parts.scheme or href.startswith("//")) and f"{parts.scheme}://{parts.netloc}" != config.BASE_URL:
+        return None
+    path = re.fullmatch(r"/interactive/([a-z0-9_-]+)(?:/(?:index\.html)?)?", parts.path)
+    dashboard = path and next((d for d in dashboards if d.slug == path[1]), None)
+    if not dashboard:
+        return None
+    # Why: a variant, a filter or a tab of a dashboard shares its title; what the answer calls each tells them apart.
+    shown = parse_qs(parts.query).get("q", [parts.query or parts.fragment])[0]
+    called = shown if text in ("", href, unquote(href)) else text
+    title = f"{dashboard.title} · {called}" if shown and called != dashboard.title else dashboard.title
+    # Why: the last link, hidden, is the one the answer wrote: a selection copies it, and nothing else of the card.
+    return Markup(
+        '<span class="dashboard-card"><i class="ri-dashboard-line" aria-hidden="true"></i>'
+        '<span class="dashboard-card-text"><span class="dashboard-card-title">{title}</span>'
+        '<span class="dashboard-card-owner">Par {owner}{archived}</span></span>'
+        '<span class="dashboard-card-actions">'
+        '<a href="{href}" aria-label="Ouvrir à côté : {title}">Ouvrir à côté</a>'
+        '<a href="{href}" class="dashboard-card-full" target="_blank" rel="noopener" '
+        'aria-label="Plein écran : {title}, dans un nouvel onglet">Plein écran</a></span>'
+        '<a href="{href}" class="dashboard-card-copied" tabindex="-1" aria-hidden="true">{text}</a></span>'
+    ).format(
+        title=title,
+        owner=dashboard.owner,
+        archived=Markup(' · <span class="dashboard-card-archived">Archivé</span>') if dashboard.archived else "",
+        href=href,
+        text=text,
+    )
+
+
+def answer_block(
+    conv_id: str,
+    parts: list[tuple[int, str]],
+    partial: bool,
+    alone: bool,
+    dashboards: tuple[NamedDashboard, ...] = (),
+) -> dict:
     """An answer: consecutive agent messages read as one text. One still being written has no link yet."""
     text = "".join(content for _, content in parts)
     front_matter = re.match(r"---\n(.*?)\n---\n", text, re.S)
     start = front_matter.end() if front_matter else 0
     links = () if partial else element_links(conv_id, parts, text[:start].count("\n"), alone)
-    body = Markup(render_answer(text[start:], links))
+    card = functools.partial(dashboard_card, dashboards) if dashboards else None
+    body = Markup(render_answer(text[start:], links, card, growing=partial))
     if front_matter:
         body = report_header(text, front_matter[1]) + Markup('<div class="report-body">{}</div>').format(body)
     link = "" if partial else permalink_button(f"/c/{conv_id}/{parts[0][0]}", "cette réponse")
@@ -251,11 +302,18 @@ def dashboard_mention(content: str) -> Markup:
     ).format(shown["address"], "\n".join(dashboard_context.displayed(shown)), shown["title"])
 
 
-def block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
+def block(
+    conv_id: str,
+    kind: str,
+    parts: list[tuple[int, str]],
+    partial: bool,
+    alone: bool,
+    dashboards: tuple[NamedDashboard, ...] = (),
+) -> dict:
     """A block's HTML, and whether it is a report; its text alone, marked `unreadable`, when the renderer cannot read it."""
     try:
         if kind == "assistant":
-            return answer_block(conv_id, parts, partial, alone)
+            return answer_block(conv_id, parts, partial, alone, dashboards)
         content = parts[0][1]
         if kind == "user":
             return {"html": user_html(content)}
@@ -310,15 +368,22 @@ class RenderedBlocks:
 block_cache = RenderedBlocks(16 * 1024 * 1024)
 
 
-def finished_block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, alone: bool) -> dict:
-    """A block, rendered once per worker when its turn is over: a finished block never changes, a partial one does."""
+def finished_block(
+    conv_id: str,
+    kind: str,
+    parts: list[tuple[int, str]],
+    partial: bool,
+    alone: bool,
+    dashboards: tuple[NamedDashboard, ...] = (),
+) -> dict:
+    """A block, rendered once per worker when its turn is over: only the dashboards it names may change from then on."""
     if partial:
-        return block(conv_id, kind, parts, partial, alone)
+        return block(conv_id, kind, parts, partial, alone, dashboards)
     digest = hashlib.sha256("\0".join(content for _, content in parts).encode(errors="surrogatepass")).digest()
-    key = (conv_id, kind, tuple(message_id for message_id, _ in parts), digest, alone)
+    key = (conv_id, kind, tuple(message_id for message_id, _ in parts), digest, alone, dashboards)
     if (shown := block_cache.get(key)) is not None:
         return shown
-    shown = block(conv_id, kind, parts, False, alone)
+    shown = block(conv_id, kind, parts, False, alone, dashboards)
     # Why: a renderer's failure can be passing (a recursion limit depends on the caller's stack); its fallback is not kept.
     if not shown.get("unreadable"):
         block_cache.put(key, shown)
@@ -411,10 +476,17 @@ def thread(
     known, rendered = dict(rendered or {}), {} if rendered is None else rendered
     rendered.clear()
     found, last = [], None
+    slugs = {
+        index: named_slugs(parts)
+        for index, (kind, parts) in enumerate(grouped)
+        if kind == "assistant" and parts[-1][0] > after
+    }
+    declared = store.name_dashboards(set().union(*slugs.values()))
     for index, (kind, parts) in enumerate(grouped):
+        dashboards = tuple(declared[slug] for slug in sorted(slugs.get(index, ())) if slug in declared)
         # Why: the answer a running turn ends on may still grow, and is not yet the turn's final one.
         partial = question is not None and index == joining
-        key = (kind, tuple(parts), partial, index in alone)
+        key = (kind, tuple(parts), partial, index in alone, dashboards)
         shown = {"kind": kind, "ids": [message_id for message_id, _ in parts], "partial": partial}
         written, author, name = details.get(parts[0][0]) or (None, None, None)
         if written:
@@ -448,7 +520,7 @@ def thread(
             )
             found.append(shown | {"html": Markup("<span>{} {}</span>").format(who, said), "references": []})
         elif parts[-1][0] > after:
-            rendered[key] = known.get(key) or finished_block(conv_id, kind, parts, partial, index in alone)
+            rendered[key] = known.get(key) or finished_block(conv_id, kind, parts, partial, index in alone, dashboards)
             shown |= rendered[key]
             shown["references"] = [reference(action) for action in references.get(index, [])]
             found.append(shown)
