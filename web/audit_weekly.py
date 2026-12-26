@@ -295,8 +295,13 @@ def overdue() -> bool:
 
 def say_held(hold: str) -> None:
     """Says in the channel that the weekly pass is put off, once a week."""
-    with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
-        first = client.set(f"autometa:audit:weekly-held:{this_monday():%Y-%m-%d}", "1", nx=True, ex=7 * 24 * 3600)
+    try:
+        with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
+            first = client.set(f"autometa:audit:weekly-held:{this_monday():%Y-%m-%d}", "1", nx=True, ex=7 * 24 * 3600)
+    except redis.RedisError as error:
+        # Why: without Redis nothing tells whether the channel already knows; silence beats a message every night.
+        logger.warning("audit: the held weekly pass is not announced: %s", error)
+        return
     if first:
         alerts.notify_alert_channel(f":warning: Audit hebdomadaire reporté à une prochaine nuit : {hold}.")
 
