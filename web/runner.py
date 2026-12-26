@@ -28,7 +28,7 @@ from web.catchup import build_catchup
 from web.engine_limits import limit_key
 from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
-from . import complexity, config, memory_guard, session_sync, uploads
+from . import complexity, config, memory_guard, memory_introspect, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -76,6 +76,7 @@ class Running:
     turn: Turn
     task: asyncio.Task | None = None
     revoked: bool = False
+    engine_at: float | None = None
 
 
 @dataclass
@@ -295,13 +296,31 @@ class TaskRunner:
         await pubsub.subscribe(f"{PREFIX}:conv:{conv_id}")
         return pubsub
 
+    def has_room(self) -> bool:
+        """Vrai si un tour de plus peut partir : sous le plafond et, si un autre joue déjà, avec assez de mémoire."""
+        if len(self._running) >= config.MAX_CONCURRENT_AGENTS:
+            return False
+        pressure = memory_introspect.container_pressure() if self._running else None
+        if pressure is None:
+            return True
+        used, limit = pressure
+        # Why: un agent met 10 à 15 s à prendre sa mémoire, environ 380 Mio (mesuré le 25/12/2026). Tant que son moteur
+        # n'a pas 20 s, il compte pour ce total, en plus de la mémoire lue, sinon des tours envoyés ensemble
+        # partiraient tous avant qu'aucun ne pèse.
+        agent = 380 * memory_guard.MIB
+        now = time.monotonic()
+        starting = sum(turn.engine_at is None or now - turn.engine_at < 20 for turn in self._running.values())
+        expected = used + starting * agent
+        # Why: sur un petit conteneur, le tour de plus suffirait à passer le seuil où le garde-fou tue un agent.
+        return expected < limit * 0.70 and expected + agent < limit * config.MEMORY_GUARD_THRESHOLD
+
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
         while True:
             try:
                 self._wake.clear()
                 turn = None
-                if len(self._running) < config.MAX_CONCURRENT_AGENTS:
+                if self.has_room():
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
@@ -500,6 +519,7 @@ class TaskRunner:
         tool_active_name: str | None = None
         tool_active_start: float | None = None
         agent_start = time.perf_counter()
+        running.engine_at = time.monotonic()
         agent_status = "ok"
         limit_reset: str | None = None
         limit_message: str | None = None

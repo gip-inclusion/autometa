@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import socket
+import time
 
 import fakeredis.aioredis
 import pytest
@@ -64,6 +65,7 @@ def make_runner(mocker, redis, max_concurrent=2):
     if redis is not None:
         mocker.patch("web.runner.get_redis", return_value=redis)
     mocker.patch("web.runner.config.MAX_CONCURRENT_AGENTS", max_concurrent)
+    mocker.patch("web.runner.memory_introspect.container_pressure", return_value=None)
     mocker.patch("web.runner.session_sync")
     mocker.patch("web.runner.prepare_turn", return_value=make_engine_turn())
     mocker.patch("web.runner.uploads")
@@ -237,6 +239,106 @@ def test_consumer_takes_no_more_turns_than_max_concurrent_agents(mocker, fake_re
         return while_full
 
     assert asyncio.run(_run()) == 1
+
+
+def patch_memory(mocker, used, limit=4096):
+    """La mémoire du conteneur, en Mio."""
+    return mocker.patch(
+        "web.runner.memory_introspect.container_pressure", return_value=(used * 1024**2, limit * 1024**2)
+    )
+
+
+def consume(mocker, runner, scenario):
+    """Fait tourner le consommateur, avec des tours sans fin, le temps que `scenario` se déroule."""
+    mocker.patch.object(runner, "_run_turn", new=never_ends)
+
+    async def _run():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await scenario()
+        await stop(consumer, *(running.task for running in runner._running.values() if running.task))
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(("limit", "started"), [(1024, 1), (2048, 4), (4096, 7), (16384, 12)])
+def test_turns_sent_together_count_for_the_memory_they_are_about_to_take(mocker, fake_redis, limit, started):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=220, limit=limit)
+    patch_store(mocker).take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in range(20)))
+
+    async def scenario():
+        await until(lambda: len(runner._running) >= started)
+        await asyncio.sleep(0.1)
+
+    consume(mocker, runner, scenario)
+
+    assert len(runner._running) == started
+
+
+@pytest.mark.parametrize(("engine_age", "room"), [(None, False), (15, False), (21, True)])
+def test_a_turn_counts_for_a_whole_agent_until_its_engine_has_grown(mocker, fake_redis, engine_age, room):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=2800)
+    runner._running = {n: make_running(f"c{n}", n) for n in range(8)}
+    for running in runner._running.values():
+        running.engine_at = None if engine_age is None else time.monotonic() - engine_age
+
+    assert runner.has_room() is room
+
+
+def test_a_turn_dates_the_start_of_its_engine(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis)
+    patch_store(mocker)
+    running = make_running("c1", 1)
+
+    asyncio.run(runner._stream_turn(running, make_engine_turn(), final=True))
+
+    assert running.engine_at is not None
+
+
+def test_turns_wait_for_memory_then_start_by_themselves(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    pressure = patch_memory(mocker, used=2900)
+    take_turn = patch_store(mocker).take_turn
+    take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in (1, 2)))
+    runner._running[7] = make_running("c-long", 7)
+
+    async def scenario():
+        await until(lambda: pressure.call_count > 1)
+        take_turn.assert_not_called()
+        patch_memory(mocker, used=1000)
+        await until(lambda: {1, 2} <= set(runner._running))
+
+    consume(mocker, runner, scenario)
+
+    assert set(runner._running) == {1, 2, 7}
+
+
+def test_a_turn_starts_under_memory_pressure_when_none_is_playing(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=4000)
+    patch_store(mocker).take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in (1, 2)))
+
+    async def scenario():
+        await until(lambda: runner._running)
+        await asyncio.sleep(0.1)
+        assert list(runner._running) == [1]
+        runner._running.pop(1).task.cancel()
+        runner.wake()
+        await until(lambda: runner._running)
+
+    consume(mocker, runner, scenario)
+
+    assert list(runner._running) == [2]
+
+
+def test_without_a_memory_limit_the_ceiling_alone_applies(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    runner._running = {n: make_running(f"c{n}", n) for n in range(11)}
+
+    assert runner.has_room()
+    runner._running[11] = make_running("c11", 11)
+    assert not runner.has_room()
 
 
 def test_consumer_tells_the_store_which_conversations_it_is_already_running(runner, mocker):

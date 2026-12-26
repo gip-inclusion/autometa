@@ -2,7 +2,7 @@
 
 ## Vue d'ensemble
 
-FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) vivent dans PostgreSQL : la table `turns` dit quel tour joue, sur quel worker et au nom de qui, et chaque worker uvicorn y prend les tours prêts à jouer. Redis ne porte que des signaux : les notifications SSE passent par Redis pub/sub, donc n'importe quel worker peut servir n'importe quel flux. La concurrence est bornée par `MAX_CONCURRENT_AGENTS` par worker.
+FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) vivent dans PostgreSQL : la table `turns` dit quel tour joue, sur quel worker et au nom de qui, et chaque worker uvicorn y prend les tours prêts à jouer. Redis ne porte que des signaux : les notifications SSE passent par Redis pub/sub, donc n'importe quel worker peut servir n'importe quel flux. Un tour part tant que la mémoire du conteneur est sous 70 % de sa limite, jusqu'à `MAX_CONCURRENT_AGENTS` tours par worker ; les autres attendent et partent d'eux-mêmes.
 
 ## Couches
 

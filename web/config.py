@@ -242,9 +242,9 @@ AUDIT_TICKET_STATUS = os.getenv("AUDIT_TICKET_STATUS", "Bac à sable 🏝️")
 # Skip CLI auth check (local dev convenience)
 SKIP_CLI_AUTH_CHECK = os.getenv("SKIP_CLI_AUTH_CHECK", "false").lower() == "true"
 
-# Max concurrent agent processes. Single web worker (WEB_CONCURRENCY=1) leaves headroom for
-# more CLI children: ~200MiB worker + 4×~350MiB agents fits the 2GiB dyno.
-MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "4"))
+# Ceiling of agent turns per web process. Below it, the container's memory decides how many play
+# (TaskRunner.has_room); without a readable memory limit, the ceiling alone applies.
+MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "12"))
 
 # Tool call budget per agent turn (0 = unlimited)
 MAX_TOOL_CALLS = int(os.getenv("MAX_TOOL_CALLS", "200"))

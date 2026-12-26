@@ -22,7 +22,7 @@ PENDING_STATUSES = frozenset({"queued", "building", "pushing", "starting"})
 # Why: une review app clone la formation d'autometa-staging, et un code -9 y a tué le CLI Claude (#278).
 # Un premier tour d'agent tient le worker web, le CLI de l'agent, ses appels d'outils et les CLI courts
 # (titre, tags) : environ 200 + 350 + 120 + 180 Mio, mesurés dans paved-road/agents-creation/CONCEPTION_V2.md,
-# au-delà de L (1 Go). XL (2 Go) est la taille pour laquelle MAX_CONCURRENT_AGENTS est écrit en prod.
+# au-delà de L (1 Go). XL (2 Go) laisse partir quatre tours ensemble (TaskRunner.has_room, web/runner.py).
 # Tenu égal à la formation de scalingo.json, qui ne s'applique qu'à la création d'une review app.
 WEB_SIZE = "XL"
 
