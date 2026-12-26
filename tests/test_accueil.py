@@ -271,9 +271,13 @@ def test_an_admin_is_told_the_limit_is_reached(client, mocker):
         ({"five_hour": _window(0.75, hours=2)}, "Mode économe (5 heures à 75 %) : les audits attendent."),
         ({"seven_day": _window(0.75, days=5)}, "Mode économe (semaine à 75 %) : les audits attendent."),
         ({"seven_day": _window(0.75, days=1)}, None),
+        (
+            {"five_hour": _window(0.9, hours=2), "seven_day": _window(0.75, days=5)},
+            "Mode économe (5 heures à 90 %) : les nouvelles conversations démarrent sur Sonnet, les audits attendent.",
+        ),
         ({"five_hour": _window(1, hours=2), "limited_until": utcnow() + timedelta(hours=2)}, None),
     ],
-    ids=["normal", "five hours", "week", "week on time", "limit"],
+    ids=["normal", "five hours", "week", "week on time", "sonnet", "limit"],
 )
 def test_an_admin_is_told_which_mode_applies(client, mocker, usage, said):
     mocker.patch.object(config, "AGENT_BACKEND", "cli")

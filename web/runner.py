@@ -25,7 +25,7 @@ from lib.api_signals import parse_api_signals
 from lib.failure_detection import extract_snippet, find_failure_marker, record_failure
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
-from web.engine_limits import limit_key
+from web.engine_limits import claude_usage, limit_key
 from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
 
 from . import complexity, config, memory_guard, session_sync, uploads
@@ -44,6 +44,15 @@ tracer = trace.get_tracer(__name__)
 
 PREFIX = "autometa"
 
+BUSY_MODEL_NOTICE = (
+    "L'usage de Claude est élevé : cette conversation utilise Sonnet, un modèle plus léger. "
+    "Vérifiez les chiffres importants."
+)
+REROUTED_BUSY_MODEL_NOTICE = (
+    "La limite d'usage de Claude est atteinte : un modèle de secours répond en attendant, puis cette conversation "
+    "utilisera Sonnet, un modèle plus léger. Vérifiez les chiffres importants."
+)
+
 
 def schema_ready() -> bool:
     """False on a fresh DB whose migrations haven't run yet (first deploy, review apps)."""
@@ -60,6 +69,7 @@ class EngineTurn:
     session_id: str
     history: list[dict]
     question_id: int
+    model: str | None = None
 
 
 @dataclass
@@ -419,6 +429,8 @@ class TaskRunner:
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
             engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend(), turn.question_id)
             may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
+            if await asyncio.to_thread(open_on_busy_model, conversation_id, engine):
+                await self.notify(conversation_id)
             # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
             if running.revoked:
                 return
@@ -437,6 +449,11 @@ class TaskRunner:
                         "agent.limit_reset": end.limit_reset,
                     },
                 )
+                # Why: avant le contrôle d'Arrêter — un tour arrêté ici a bien atteint la limite, et le suivant ira au secours.
+                if engine.model:
+                    await asyncio.to_thread(
+                        store.rewrite_model_notice, conversation_id, turn.question_id, REROUTED_BUSY_MODEL_NOTICE
+                    )
                 engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback, turn.question_id)
                 # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
                 # streamerait une réponse dans un tour abandonné.
@@ -539,6 +556,7 @@ class TaskRunner:
                 history=turn.history,
                 session_id=turn.session_id,
                 user_email=user_email,
+                model=turn.model,
             )
             try:
                 async for event in stream:
@@ -896,7 +914,7 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], question_id)
+        return EngineTurn(backend, session_id, [], question_id, state["model"])
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -920,7 +938,20 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, question_id)
+    return EngineTurn(backend, session_id, history, question_id, state["model"])
+
+
+def open_on_busy_model(conv_id: str, engine: EngineTurn) -> int | None:
+    """Démarre une conversation neuve sur Sonnet quand l'usage de Claude est haut ; rend l'avis qui le dit dans le fil."""
+    if engine.backend != "cli" or not claude_usage().opens_on_busy_model:
+        return None
+    # Why: écrit avant le premier tour — une conversation reprise après un redémarrage garde son modèle.
+    notice_id = store.open_on_model(
+        conv_id, engine.backend, "sonnet", engine.session_id, engine.question_id, BUSY_MODEL_NOTICE
+    )
+    if notice_id:
+        engine.model = "sonnet"
+    return notice_id
 
 
 runner = TaskRunner()

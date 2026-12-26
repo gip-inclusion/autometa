@@ -1117,13 +1117,15 @@ body.has-sidebar {
 
 .event-assistant,
 .event-report,
-.event-limit {
+.event-limit,
+.event-model_notice {
   position: relative;
 }
 
 .event-assistant[data-time]:hover::before,
 .event-report[data-time]:hover::before,
-.event-limit[data-time]:hover::before {
+.event-limit[data-time]:hover::before,
+.event-model_notice[data-time]:hover::before {
   content: attr(data-time);
   display: block;
   position: absolute;
@@ -1310,10 +1312,19 @@ body.has-sidebar {
   white-space: normal;
 }
 
-.event-limit {
+.event-limit,
+.event-model_notice {
   display: flex;
   align-items: flex-start;
   gap: 0.625rem;
+}
+
+.event-model_notice {
+  color: var(--bs-gray-700);
+  font-size: 0.875rem;
+}
+
+.event-limit {
   background: var(--bs-warning-bg-subtle);
   border-color: var(--bs-warning-border-subtle);
   color: var(--bs-warning-text-emphasis);

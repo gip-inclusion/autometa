@@ -76,7 +76,7 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
 
     calls = []
 
-    async def mock_send_message(conversation_id, message, history, session_id=None, user_email=None):
+    async def mock_send_message(conversation_id, message, history, session_id=None, user_email=None, model=None):
         calls.append({
             "conversation_id": conversation_id,
             "message": message,
@@ -119,6 +119,7 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
     mock_store.get_engine_state.side_effect = lambda conv_id, backend: {
         "session_id": sessions.get(conv_id),
         "seen_through": None,
+        "model": None,
     }
     mock_store.get_messages_since.side_effect = lambda conv_id, after: [
         m for m in asked if m.conversation_id == conv_id and m.id > after

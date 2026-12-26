@@ -1,4 +1,4 @@
-"""A conversation as the HTML of its page: questions, answers, report cards, limit notices, member lines, action pills; on open and as a turn runs."""
+"""A conversation as the HTML of its page: questions, answers, report cards, limit and model notices, member lines, action pills; on open and as a turn runs."""
 
 import hashlib
 import json
@@ -255,7 +255,8 @@ def block(conv_id: str, kind: str, parts: list[tuple[int, str]], partial: bool, 
             return {"html": report_card(content)}
         if kind == "slack_context":
             return {"html": slack_context(content)}
-        return {"html": Markup('<i class="ri-time-line" aria-hidden="true"></i><div>{}</div>').format(content)}
+        icon = "ri-information-line" if kind == "model_notice" else "ri-time-line"
+        return {"html": Markup('<i class="{}" aria-hidden="true"></i><div>{}</div>').format(icon, content)}
     except Exception:
         # Why: a message the renderer cannot read must not make its whole conversation impossible to open.
         # Why: the conversation's id comes from the address asked for, which a log must not repeat as it is; the
@@ -328,11 +329,11 @@ def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list
         if kind == "assistant" and joining is not None:
             grouped[joining][1].append((message_id, content))
             continue
-        if kind in ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES):
+        if kind in ("user", "assistant", "report", "limit", "model_notice", "slack_context", *MEMBER_LINES):
             grouped.append((kind, [(message_id, content)]))
         # Why: tool calls show in the sidebar; in the thread they just end the answer being joined. A member's line
         # written meanwhile does not: it comes after the answer, which goes on.
-        if kind in ("user", "assistant", "report", "limit", "slack_context", "tool_use", "tool_result"):
+        if kind in ("user", "assistant", "report", "limit", "model_notice", "slack_context", "tool_use", "tool_result"):
             joining = len(grouped) - 1 if kind == "assistant" else None
     return grouped, joining
 
@@ -517,7 +518,7 @@ class Live:
             max((message_id for message_id, kind, _ in messages if kind == "user"), default=0) if running else None
         )
         # Why: a message's time and author never change; they are read again only when a message comes without them.
-        dated = ("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)
+        dated = ("user", "assistant", "report", "limit", "model_notice", "slack_context", *MEMBER_LINES)
         if any(kind in dated and message_id not in self.details for message_id, kind, _ in messages):
             self.details = store.get_thread_details(self.conv_id)
         shown = thread(

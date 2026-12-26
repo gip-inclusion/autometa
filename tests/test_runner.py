@@ -341,6 +341,7 @@ def test_run_turn_gives_the_engine_the_prompt_and_identity_of_its_turn(runner, m
         "history": [{"role": "user"}],
         "session_id": "sess-engine",
         "user_email": "alice@example.com",
+        "model": None,
     }
 
 
