@@ -429,8 +429,7 @@ class TaskRunner:
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
             engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend(), turn.question_id)
             may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
-            notice_id = await asyncio.to_thread(open_on_busy_model, conversation_id, engine)
-            if notice_id:
+            if await asyncio.to_thread(open_on_busy_model, conversation_id, engine):
                 await self.notify(conversation_id)
             # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
             if running.revoked:
@@ -450,13 +449,16 @@ class TaskRunner:
                         "agent.limit_reset": end.limit_reset,
                     },
                 )
+                # Why: avant le contrôle d'Arrêter — un tour arrêté ici a bien atteint la limite, et le suivant ira au secours.
+                if engine.model:
+                    await asyncio.to_thread(
+                        store.rewrite_model_notice, conversation_id, turn.question_id, REROUTED_BUSY_MODEL_NOTICE
+                    )
                 engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback, turn.question_id)
                 # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
                 # streamerait une réponse dans un tour abandonné.
                 if running.revoked:
                     return
-                if notice_id:
-                    await asyncio.to_thread(store.update_message, notice_id, REROUTED_BUSY_MODEL_NOTICE)
                 end = await self._stream_turn(running, engine, final=True)
             outcome, note = turn_outcome(end), None
         except asyncio.CancelledError:
