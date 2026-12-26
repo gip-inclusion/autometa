@@ -115,8 +115,9 @@ L'`originating_user_email` (= premier auteur du TDB) est lu en DB par la fonctio
 
 Une fois les fichiers du TDB écrits (et `cron.py` lancé une première fois s'il existe), lancer le
 skill `verify_dashboard`. Tant que le verdict est échoué, corriger puis relancer — trois tentatives au
-plus. Ne donner le lien qu'après un verdict réussi, ou en listant à l'utilisateur les problèmes
-restants.
+plus —, sauf un double axe ou des barres tronquées déjà présents avant la modification : les signaler à
+l'utilisateur, ne pas les refaire sans son accord. Ne donner le lien qu'après un verdict réussi, ou en
+listant à l'utilisateur les problèmes restants.
 Une modification qui ne touche que les métadonnées (titre, tags, archivage) ne se vérifie pas.
 
 ## Tags

@@ -25,13 +25,31 @@
     <main>
         <div id="error" hidden class="error"></div>
         <div id="loading" hidden>Chargement…</div>
-        <div id="content"></div>
+        <section id="filters" class="filters" aria-label="Filtres"></section>
+        <p id="empty" hidden>Aucune donnée pour ces filtres.</p>
+        <div id="results">
+            <section id="kpis" class="kpis" aria-label="Chiffres clés"></section>
+            <div class="charts">
+                <section>
+                    <h2>Visites par mois et par appareil</h2>
+                    <canvas id="evolution" role="img" aria-label="Courbe des visites par mois et par appareil, valeurs dans le tableau ci-dessous"></canvas>
+                    <p id="evolution-undrawn" hidden></p>
+                </section>
+                <section>
+                    <h2 id="breakdown-title">Visites par appareil sur la période</h2>
+                    <canvas id="breakdown" role="img" aria-label="Barres des visites par appareil, valeurs dans le tableau ci-dessous"></canvas>
+                </section>
+            </div>
+            <section id="details"></section>
+        </div>
     </main>
 
     <footer>
         <p>Données mises à jour le <span id="generated-at">…</span></p>
     </footer>
 
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.js" integrity="sha384-hfkuqrKeWFmnTMWN31VWyoe8xgdTADD11kgxmdpx2uyE6j5Az5uZq6u6AKYYmAOw" crossorigin="anonymous"></script>
+    <script src="components.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
