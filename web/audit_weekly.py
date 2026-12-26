@@ -177,7 +177,7 @@ def group(policy: Policy = Policy()) -> dict:
                 grouping = audit_run.ask(
                     prompts.text("audit_grouper"), policy.grouper_model, Grouping, work, policy.grouper_minutes
                 )
-            except (audit_run.UsageLimit, subprocess.TimeoutExpired, OSError, ValueError) as error:
+            except (subprocess.TimeoutExpired, OSError, ValueError) as error:
                 # Why: findings a failed call leaves alone are still alone next week; nothing is lost.
                 logger.warning("audit: grouping failed: %s", type(error).__name__)
                 counts["failed_groupings"] += 1
@@ -235,7 +235,7 @@ def propose_criteria(policy: Policy = Policy()) -> dict:
                 answered = {v.candidate for v in verdicts}
                 # Why: in doubt, refuted; a candidate a refuter said nothing about is in doubt.
                 refuted |= {v.candidate for v in verdicts if v.refuted} | (set(range(len(candidates))) - answered)
-    except (audit_run.UsageLimit, subprocess.TimeoutExpired, OSError, ValueError) as error:
+    except (subprocess.TimeoutExpired, OSError, ValueError) as error:
         logger.warning("audit: criteria proposal failed: %s", type(error).__name__)
         return {"observations": len(observations), "failed": True}
     kept = [c for n, c in enumerate(candidates) if n not in refuted]
@@ -287,16 +287,23 @@ def this_monday() -> datetime:
 
 
 def overdue() -> bool:
-    """No weekly pass has started since Monday."""
+    """No weekly pass has started since Monday, or the one that did was cut short by a hold."""
     with get_db() as session:
-        last = session.scalar(select(func.max(AuditRun.started_at)).where(AuditRun.kind == "weekly"))
+        last = session.scalar(
+            select(func.max(AuditRun.started_at)).where(AuditRun.kind == "weekly", AuditRun.status != "incomplete")
+        )
     return last is None or last < this_monday()
 
 
 def say_held(hold: str) -> None:
     """Says in the channel that the weekly pass is put off, once a week."""
-    with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
-        first = client.set(f"autometa:audit:weekly-held:{this_monday():%Y-%m-%d}", "1", nx=True, ex=7 * 24 * 3600)
+    try:
+        with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
+            first = client.set(f"autometa:audit:weekly-held:{this_monday():%Y-%m-%d}", "1", nx=True, ex=7 * 24 * 3600)
+    except redis.RedisError as error:
+        # Why: without Redis nothing tells whether the channel already knows; silence beats a message every night.
+        logger.warning("audit: the held weekly pass is not announced: %s", error)
+        return
     if first:
         alerts.notify_alert_channel(f":warning: Audit hebdomadaire reporté à une prochaine nuit : {hold}.")
 
@@ -389,7 +396,7 @@ def second_look(read, run: AuditRun, policy: Policy, rng: random.Random) -> dict
         try:
             output = audit_run.audited(batch, index, work, swapped)
             kept, _, _ = audit_run.verified(batch, output, work, swapped)
-        except (audit_run.UsageLimit, subprocess.TimeoutExpired, OSError, ValueError) as error:
+        except (subprocess.TimeoutExpired, OSError, ValueError) as error:
             logger.warning("audit: second look failed: %s", type(error).__name__)
             return {"failed": True}
     counts = audit_run.record(run, kept, authors, dates, origin="second_look")
@@ -415,6 +422,36 @@ def second_look(read, run: AuditRun, policy: Policy, rng: random.Random) -> dict
     }
 
 
+def start(last: int) -> AuditRun:
+    """The pass a hold cut short, taken up with the steps it finished, or a new one."""
+    with get_db() as session:
+        after = min((after for after, _ in week(session)), default=last)
+        run = session.scalar(
+            select(AuditRun)
+            .where(AuditRun.kind == "weekly", AuditRun.status == "incomplete")
+            .order_by(AuditRun.id.desc())
+            .limit(1)
+        ) or AuditRun(kind="weekly", stats={})
+        run.status, run.after_message_id, run.last_message_id = "running", after, last
+        run.stats = {step: done for step, done in run.stats.items() if step != "limited"}
+        run.heartbeat_at = utcnow()
+        session.add(run)
+        session.flush()
+        session.expunge(run)
+    return run
+
+
+def cut_short(run: AuditRun, stats: dict, hold: str) -> AuditRun:
+    """Keeps what the pass has done and leaves the rest to a later night."""
+    logger.warning("audit: %s; the rest of the weekly pass waits", hold)
+    run.stats, run.status = {**stats, "limited": hold}, "incomplete"
+    with get_db() as session:
+        stored = session.get(AuditRun, run.id)
+        stored.status, stored.stats = run.status, run.stats
+    say_held(hold)
+    return run
+
+
 def weekly(policy: Policy = Policy(), seed: int | None = None) -> AuditRun | None:
     """Groups what the nights left alone, then reads a sample of the week again; one message of counts at the end."""
     read = audit_run.reader(policy)
@@ -425,22 +462,21 @@ def weekly(policy: Policy = Policy(), seed: int | None = None) -> AuditRun | Non
         logger.warning("audit: %s; the weekly pass waits", hold)
         say_held(hold)
         return None
-    with get_db() as session:
-        run = AuditRun(
-            kind="weekly",
-            status="running",
-            after_message_id=min((after for after, _ in week(session)), default=last),
-            last_message_id=last,
-            heartbeat_at=utcnow(),
-        )
-        session.add(run)
-        session.flush()
-        session.expunge(run)
-    stats = {
-        "grouping": group(policy),
-        "second_look": second_look(read, run, policy, random.Random(seed or run.id)),
-        "criteria": propose_criteria(policy),
+    run = start(last)
+    steps = {
+        "grouping": lambda: group(policy),
+        "second_look": lambda: second_look(read, run, policy, random.Random(seed or run.id)),
+        "criteria": lambda: propose_criteria(policy),
     }
+    stats = run.stats
+    for name in [name for name in steps if name not in stats]:
+        # Why: read before each step, not only at the start: the pass itself fills the window.
+        if hold := engine_limits.background_hold():
+            return cut_short(run, stats, hold)
+        try:
+            stats = {**stats, name: steps[name]()}
+        except audit_run.UsageLimit:
+            return cut_short(run, stats, "limite d'usage de Claude atteinte")
     with get_db() as session:
         stored = session.get(AuditRun, run.id)
         stored.status, stored.stats, stored.finished_at = "closed", stats, utcnow()

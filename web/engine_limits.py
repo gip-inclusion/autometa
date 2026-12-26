@@ -96,7 +96,7 @@ class Usage(BaseModel):
 
 
 def record_usage(event: dict) -> None:
-    """Garde les fenêtres d'usage annoncées par un `rate_limit_event` de Claude Code, sans jamais baisser une fenêtre en cours."""
+    """Garde les fenêtres d'usage annoncées par un `rate_limit_event` de Claude Code, sans baisser ni remplacer par la précédente une fenêtre en cours."""
     info = event.get("rate_limit_info")
     windows = info.get("unifiedWindows") if isinstance(info, dict) else None
     if not isinstance(windows, dict):
@@ -109,7 +109,12 @@ def record_usage(event: dict) -> None:
     known = claude_usage()
     for name in ("five_hour", "seven_day"):
         old, new = getattr(known, name), getattr(usage, name)
-        if old and new and old.resets_at == new.resets_at and old.utilization > new.utilization:
+        if not (old and new):
+            continue
+        # Why: l'heure annoncée pour une même fenêtre bouge d'une seconde d'un relevé à l'autre.
+        tolerance = timedelta(minutes=1)
+        ahead = old.resets_at - new.resets_at
+        if ahead > tolerance or (ahead >= -tolerance and old.utilization > new.utilization):
             setattr(usage, name, old)
     try:
         with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
