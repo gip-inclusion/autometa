@@ -7,7 +7,7 @@ import pytest
 import redis
 from sqlalchemy import select
 
-from web import audit_run, audit_weekly
+from web import audit, audit_run, audit_weekly
 from web.audit_run import Policy
 from web.db import get_db
 from web.helpers import utcnow
@@ -448,17 +448,55 @@ def test_a_pass_reads_what_happened_since_the_last_finished_one(mocker, passes, 
     )
 
 
-def test_a_week_refused_at_the_usage_limit_is_closed_and_says_what_was_skipped(mocker):
+LIMIT_REACHED = "limite d'usage de Claude atteinte"
+
+
+@pytest.mark.parametrize("met", ["refused", "read"])
+def test_a_pass_cut_short_keeps_what_it_did_and_finishes_a_later_night(mocker, met):
+    """The hold is met at the second look: by a refused call, or read just before the step."""
     make_week({"aaa": WORK})
     make_observations(["bbb"])
     make_finding()
-    mocker.patch("web.audit_run.ask", side_effect=audit_run.UsageLimit("12:00 UTC"))
-    mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+    client = fakeredis.FakeRedis()
+    mocker.patch("web.audit_weekly.redis.Redis.from_url", return_value=client)
+    posted = mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+    held = {"now": True}
+    asked = []
 
-    run = audit_weekly.weekly(seed=1)
+    def ask(prompt, model, kind, work, minutes):
+        asked.append(kind.__name__)
+        if kind is audit.AuditOutput and held["now"]:
+            raise audit_run.UsageLimit("12:00 UTC")
+        raise ValueError("model call failed")
 
+    mocker.patch("web.audit_run.ask", ask)
+    mocker.patch(
+        "web.audit_weekly.engine_limits.background_hold",
+        side_effect=lambda: LIMIT_REACHED if met == "read" and held["now"] and asked else None,
+    )
+
+    first = audit_weekly.weekly(seed=1)
+
+    assert (first.status, first.stats) == (
+        "incomplete",
+        {"grouping": {"alone": 1, "failed_groupings": 1}, "limited": LIMIT_REACHED},
+    )
+    assert audit_weekly.overdue() is True
     with get_db() as session:
-        stored = session.get(AuditRun, run.id)
+        assert audit_weekly.since(session) < utcnow() - timedelta(days=6)
+        begun_at = session.get(AuditRun, first.id).started_at
+    if met == "refused":
+        assert audit_weekly.weekly(seed=1).status == "incomplete"
+    posted.assert_called_once_with(f":warning: Audit hebdomadaire reporté à une prochaine nuit : {LIMIT_REACHED}.")
+
+    held["now"] = False
+    again = audit_weekly.weekly(seed=1)
+
+    assert again.id == first.id
+    assert asked.count("Grouping") == 1
+    assert audit_weekly.overdue() is False
+    with get_db() as session:
+        stored = session.get(AuditRun, first.id)
         assert (stored.status, stored.stats) == (
             "closed",
             {
@@ -467,11 +505,12 @@ def test_a_week_refused_at_the_usage_limit_is_closed_and_says_what_was_skipped(m
                 "criteria": {"observations": 1, "failed": True},
             },
         )
+        assert audit_weekly.since(session) == begun_at
 
 
 def test_a_hold_that_redis_cannot_announce_stays_a_hold(mocker, caplog):
     make_week({"aaa": WORK})
-    mocker.patch("web.audit_weekly.engine_limits.background_hold", return_value="limite d'usage de Claude atteinte")
+    mocker.patch("web.audit_weekly.engine_limits.background_hold", return_value=LIMIT_REACHED)
     mocker.patch("web.audit_weekly.redis.Redis.from_url", side_effect=redis.ConnectionError("down"))
     posted = mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
 
