@@ -152,13 +152,18 @@ def test_a_turn_stopped_while_its_model_is_chosen_starts_no_engine_and_shows_no_
     assert thread(conv_id) == [("user", "q0"), ("assistant", "*Interrompu.*")]
 
 
-def test_a_first_turn_that_moves_to_the_fallback_says_who_answers_then_who_will(mocker, sends):
-    use(mocker, 0.99)
+@pytest.fixture
+def limited(mocker, sends):
+    """Le moteur principal refuse chaque tour à sa limite d'usage ; rend les tours joués par le secours."""
     engines = {"cli": FakeBackend(), "cli-ollama": FakeBackend()}
     mocker.patch("web.runner.get_agent", side_effect=engines.get)
     refuse = engines["cli"].send_message
     mocker.patch.object(engines["cli"], "send_message", lambda **turn: refuse(**{**turn, "message": "[limit]"}))
-    plays = mocker.spy(engines["cli-ollama"], "send_message")
+    return mocker.spy(engines["cli-ollama"], "send_message")
+
+
+def test_a_first_turn_that_moves_to_the_fallback_says_who_answers_then_who_will(mocker, limited):
+    use(mocker, 0.99)
 
     conv_id = ask("q0")
 
@@ -167,5 +172,59 @@ def test_a_first_turn_that_moves_to_the_fallback_says_who_answers_then_who_will(
         ("model_notice", REROUTED_BUSY_MODEL_NOTICE),
         ("assistant", "Réponse factice : q0"),
     ]
-    assert models(plays) == [None]
+    assert models(limited) == [None]
     assert store.get_engine_state(conv_id, "cli")["model"] == "sonnet"
+
+
+@pytest.mark.parametrize("step", ["prepare_turn", "store.rewrite_model_notice"])
+def test_a_turn_stopped_on_its_way_to_the_fallback_starts_no_engine_and_tells_the_limit(mocker, limited, step):
+    use(mocker, 0.99)
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    store.submit_turn(conv_id, store.start_turn(conv_id, "q0").id, "q0")
+    running = Running(store.take_turn("w"))
+    real = {"prepare_turn": prepare_turn, "store.rewrite_model_notice": store.rewrite_model_notice}[step]
+
+    def stopped_meanwhile(*args):
+        if step != "prepare_turn" or args[1] == "cli-ollama":
+            store.close_turn(conv_id, "stopped", note="*Interrompu.*")
+            running.revoked = True
+        return real(*args)
+
+    mocker.patch(f"web.runner.{step}", side_effect=stopped_meanwhile)
+
+    asyncio.run(TaskRunner()._run_turn(running))
+
+    limited.assert_not_called()
+    assert thread(conv_id) == [
+        ("user", "q0"),
+        ("model_notice", REROUTED_BUSY_MODEL_NOTICE),
+        ("assistant", "*Interrompu.*"),
+    ]
+
+
+def test_a_first_turn_played_again_that_reaches_the_limit_says_so_in_its_notice(mocker, limited):
+    use(mocker, 0.90)
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0").id
+    open_on_busy_model(conv_id, prepare_turn(conv_id, "cli", question))
+    store.close_turn(conv_id, "shutdown")
+    store.restart_turn(conv_id, question, "alice@example.com")
+    store.submit_turn(conv_id, question, "q0")
+
+    asyncio.run(TaskRunner()._run_turn(Running(store.take_turn("w"))))
+
+    assert thread(conv_id)[1] == ("model_notice", REROUTED_BUSY_MODEL_NOTICE)
+    assert limited.call_count == 1
+
+
+def test_a_later_turn_that_reaches_the_limit_leaves_the_notice_as_it_was(mocker, limited):
+    use(mocker, 0.90)
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    question = store.start_turn(conv_id, "q0").id
+    open_on_busy_model(conv_id, prepare_turn(conv_id, "cli", question))
+    store.close_turn(conv_id, "stopped")
+
+    ask("q1", conv_id)
+
+    assert ("model_notice", BUSY_MODEL_NOTICE) in thread(conv_id)
+    assert limited.call_count == 1

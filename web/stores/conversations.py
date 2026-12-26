@@ -704,6 +704,15 @@ class ConversationsMixin:
             c.engine_state = {backend: {"session_id": session_id, "model": model}}
             return insert_message(session, c, "model_notice", notice).id
 
+    def rewrite_model_notice(self, conv_id: str, question_id: int, notice: str) -> None:
+        """Réécrit l'avis de modèle écrit sous cette question ; celui d'une question plus ancienne ne change pas."""
+        with get_db() as session:
+            session.execute(
+                update(MsgModel)
+                .where(MsgModel.conversation_id == conv_id, MsgModel.id > question_id, MsgModel.type == "model_notice")
+                .values(content=notice)
+            )
+
     def set_engine_state(
         self,
         conv_id: str,
