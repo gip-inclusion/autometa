@@ -8,6 +8,7 @@ import time
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
+from web.alerts import notify_alert_channel
 from web.db import get_engine
 
 logger = logging.getLogger(__name__)
@@ -36,10 +37,12 @@ def wait_for_database(timeout: float = DATABASE_WAIT_SECONDS) -> bool:
 def main() -> int:
     if not wait_for_database():
         logger.error("Deploy migration aborted: database never became reachable")
+        notify_alert_channel(":x: Migration de déploiement abandonnée : la base n'a jamais répondu.")
         return 1
     result = subprocess.run(["alembic", "upgrade", "head"])
     if result.returncode != 0:
         logger.error("alembic upgrade head failed (exit code %s)", result.returncode)
+        notify_alert_channel(f":x: Migration de déploiement en échec : alembic est sorti en code {result.returncode}.")
     return result.returncode
 
 

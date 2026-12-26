@@ -36,20 +36,31 @@ def test_wait_for_database_gives_up_at_the_deadline(mocker):
 def test_main_aborts_without_running_alembic_when_the_database_never_comes_up(mocker):
     mocker.patch("lib.migrate.wait_for_database", return_value=False)
     run = mocker.patch("lib.migrate.subprocess.run")
-    error = mocker.patch("lib.migrate.logger.error")
+    notify = mocker.patch("lib.migrate.notify_alert_channel")
 
     assert migrate.main() == 1
     run.assert_not_called()
-    error.assert_called_once()
+    notify.assert_called_once()
+
+
+def test_main_alerts_and_returns_the_exit_code_when_alembic_fails(mocker):
+    mocker.patch("lib.migrate.wait_for_database", return_value=True)
+    mocker.patch("lib.migrate.subprocess.run").return_value.returncode = 1
+    notify = mocker.patch("lib.migrate.notify_alert_channel")
+
+    assert migrate.main() == 1
+    notify.assert_called_once()
 
 
 def test_main_runs_upgrade_head(mocker):
     mocker.patch("lib.migrate.wait_for_database", return_value=True)
     run = mocker.patch("lib.migrate.subprocess.run")
     run.return_value.returncode = 0
+    notify = mocker.patch("lib.migrate.notify_alert_channel")
 
     assert migrate.main() == 0
     assert [c.args[0] for c in run.call_args_list] == [["alembic", "upgrade", "head"]]
+    notify.assert_not_called()
 
 
 def test_the_migrations_form_one_chain_with_a_single_head():

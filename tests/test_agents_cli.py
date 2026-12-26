@@ -598,11 +598,11 @@ def test_a_quoted_limit_is_not_a_limit_when_the_agent_goes_on_or_is_cancelled(st
 
 
 def test_last_events_ring_buffer_caps_at_ten(stub_config, mocker):
-    error = mocker.patch("web.agents.cli.logger.error")
+    log = mocker.patch("web.agents.cli.logger.log")
     body = "\n".join(_emit_assistant(f"chunk {i}") for i in range(12)) + "\nexit 1"
     stub_config(body)
     collect_messages(make_backend())
-    assert len(error.call_args.args[-1]) == 10
+    assert len(log.call_args.args[-1]) == 10
 
 
 KEY = "sk-ant-" + "Zq9" * 10
@@ -618,10 +618,39 @@ KEY = "sk-ant-" + "Zq9" * 10
 )
 def test_a_failed_run_logs_its_stderr_and_events_without_secrets(stub_config, mocker, body, leak):
     """Le masquage précède la coupe : un secret à cheval sur la limite ne sort pas en morceau."""
-    error = mocker.patch("web.agents.cli.logger.error")
+    log = mocker.patch("web.agents.cli.logger.log")
     stub_config(f"{body}\nexit 1")
     collect_messages(make_backend())
-    assert leak not in str(error.call_args.args)
+    assert leak not in str(log.call_args.args)
+
+
+def test_a_non_json_line_is_logged_without_secrets(stub_config, caplog):
+    stub_config(f"echo 'Bearer {KEY}'")
+    collect_messages(make_backend())
+    assert "Non-JSON line" in caplog.text
+    assert KEY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("body", "cancelled", "errors"),
+    [
+        ("exit 1", False, ["CLI process error"]),
+        ("kill -TERM $$", True, []),
+        (f"{_emit_assistant('hit your limit · resets 9am (UTC)')}\nexit 1", False, []),
+        (f"{_emit_assistant('API Error: 529 overloaded_error')}\nexit 1", False, ["Anthropic API still failing"]),
+    ],
+)
+def test_only_unexpected_exits_are_logged_as_errors(stub_config, mocker, caplog, body, cancelled, errors):
+    mocker.patch("web.agents.cli.asyncio.sleep", mocker.AsyncMock())
+    stub_config(body)
+    backend = make_backend()
+    if cancelled:
+        backend._cancelled.add("c1")
+    collect_messages(backend)
+    logged = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(logged) == len(errors)
+    assert all(message.startswith(start) for message, start in zip(logged, errors))
+    assert "CLI process error" in caplog.text
 
 
 def test_limit_message_uses_the_backend_model_label(stub_config):

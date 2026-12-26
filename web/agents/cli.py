@@ -258,6 +258,8 @@ class CLIBackend(AgentBackend):
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 continue
 
+            if outcome["transient_error"]:
+                logger.error("Anthropic API still failing for %s after %d attempt(s)", conversation_id, attempt)
             yield self._failure_message(outcome)
             return
 
@@ -436,7 +438,7 @@ class CLIBackend(AgentBackend):
                                 outcome["had_real_output"] = True
                             yield agent_msg
                     except json.JSONDecodeError:
-                        logger.warning("Non-JSON line: %s", line_str)
+                        logger.warning("Non-JSON line: %s", mask(line_str, known_secrets()))
                         yield AgentMessage(
                             type="system",
                             content=line_str,
@@ -495,6 +497,9 @@ class CLIBackend(AgentBackend):
                     -process.returncode,
                     outcome["killed"]["memory"],
                 )
+            # Why: ERROR déclenche l'alerte Datadog ; un tour arrêté par la personne, une limite d'usage ou une
+            # tentative qui sera rejouée sont attendus.
+            expected = conversation_id in self._cancelled or outcome["usage_limit_reset"] or outcome["transient_error"]
             self._cancelled.discard(conversation_id)
 
             if process.returncode != 0:
@@ -505,7 +510,8 @@ class CLIBackend(AgentBackend):
                 span.set_status(Status(StatusCode.ERROR))
                 span.set_attribute("stderr", stderr_tail)
                 span.set_attribute("last_events", events)
-                logger.error(
+                logger.log(
+                    logging.WARNING if expected else logging.ERROR,
                     "CLI process error: conversation=%s exit_code=%s api_error=%s stderr=%s last_events=%s",
                     conversation_id,
                     process.returncode,
