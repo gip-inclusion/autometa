@@ -221,11 +221,21 @@ def test_held_work_is_told_what_it_waits_for(mocker, usage, said):
         ({"utilization": 0.5}, 0.9),
         ({"utilization": 0.95}, 0.95),
         ({"utilization": 0.05, "resetsAt": FIVE_HOUR["resetsAt"] + 18000}, 0.05),
+        ({"utilization": 0.95, "resetsAt": FIVE_HOUR["resetsAt"] - 18000}, 0.9),
+        ({"utilization": 0.5, "resetsAt": FIVE_HOUR["resetsAt"] + 1}, 0.9),
+        ({"utilization": 0.95, "resetsAt": FIVE_HOUR["resetsAt"] - 1}, 0.95),
     ],
-    ids=["a late, lower one", "a higher one", "the next window"],
+    ids=[
+        "a late, lower one",
+        "a higher one",
+        "the next window",
+        "a late one of the previous window",
+        "a lower one, a second later",
+        "a higher one, a second earlier",
+    ],
 )
 @pytest.mark.parametrize("window", ["five_hour", "seven_day"])
-def test_a_reading_never_lowers_the_same_window(fake_redis, window, later, kept):
+def test_a_reading_never_lowers_a_window_nor_brings_the_previous_one_back(fake_redis, window, later, kept):
     engine_limits.record_usage(_event(**{window: {**FIVE_HOUR, "utilization": 0.9}}))
 
     engine_limits.record_usage(_event(**{window: {**FIVE_HOUR, **later}}))
