@@ -18,7 +18,8 @@ from web import config
 logger = logging.getLogger(__name__)
 
 # Why: le tag manager du gabarit compterait chaque vérification comme une visite réelle.
-TRACKING_HOST = "matomo.inclusion.beta.gouv.fr"
+# L'ancienne adresse sert encore aux TDB qui n'ont pas été repris.
+TRACKING_HOSTS = {"matomo.inclusion.gouv.fr", "matomo.inclusion.beta.gouv.fr"}
 
 BROKEN_VALUES = re.compile(r"\b(?:NaN|undefined|null)\b|\[object Object\]")
 
@@ -46,9 +47,13 @@ MIN_SCALE_USE = 0.25
 # Échelles, Chart.js seulement : des barres flottantes ou dotées d'une `base` ne partent pas de zéro par nature, et des
 # axes empilés (`stack`) sont des panneaux séparés, pas un double axe. Un axe est un taux si ses graduations ou son
 # titre portent « % ». L'effectif d'un taux ne se déduit pas du rendu : le TDB le déclare, par `counts` sur la série ou
-# `data-count` sur l'élément.
+# `data-count` sur l'élément, parfois en texte (« 1 204 ») ; illisible, il vaut non déclaré.
 OBSERVE_JS = """() => {
   const shown = el => el !== null && el.checkVisibility() ? el.innerText.trim() : '';
+  const toCount = value => {
+    const text = String(value ?? '').replace(/\\s/g, '');
+    return text && Number.isFinite(Number(text)) ? Number(text) : null;
+  };
   const seriesDrawn = (chart, i) => {
     const meta = chart.getDatasetMeta(i);
     return meta.data.some((point, j) => {
@@ -70,10 +75,11 @@ OBSERVE_JS = """() => {
         low: Math.min(...ranges.map(r => r.min)),
         high: Math.max(...ranges.map(r => r.max)),
         panel: Boolean(scale.options.stack),
+        hidden: scale.options.display === false,
         zero_based_bars: points.some(({meta, parsed}) =>
-          meta.type === 'bar' && !parsed._custom && chart.data.datasets[meta.index].base === undefined),
+          meta.type === 'bar' && !parsed._custom && meta.controller.options.base === undefined),
         percent: [...scale.ticks.map(tick => tick.label), scale.options.title?.text].join(' ').includes('%'),
-        counts: points.map(({meta, j}) => chart.data.datasets[meta.index].counts?.[j] ?? null),
+        counts: points.map(({meta, j}) => toCount(chart.data.datasets[meta.index].counts?.[j])),
       };
     }).filter(axis => Number.isFinite(axis.low));
   };
@@ -84,7 +90,7 @@ OBSERVE_JS = """() => {
   const rates = [...document.querySelectorAll('body *')]
     .filter(el => !el.childElementCount && !el.closest('table, svg, select, script, style') && el.checkVisibility())
     .filter(el => /^[\\d\\s.,]+%$/.test(el.textContent.trim()))
-    .map(el => ({text: el.textContent.trim(), count: el.dataset.count ? Number(el.dataset.count) : null}));
+    .map(el => ({text: el.textContent.trim(), count: toCount(el.dataset.count)}));
   const painted = el => {
     if (el.tagName === 'svg' && [...el.classList].some(c => c.startsWith('plot'))) {
       return [...el.querySelectorAll('g[aria-label]')]
@@ -182,14 +188,14 @@ def on_response(failed: list[dict], response) -> None:
 
 
 def on_request_failed(failed: list[dict], request) -> None:
-    if urlsplit(request.url).hostname != TRACKING_HOST:
+    if urlsplit(request.url).hostname not in TRACKING_HOSTS:
         failed.append({"url": request.url, "reason": request.failure, "type": request.resource_type})
 
 
 def observe(page: Page, url: str) -> dict:
     """Rend `url` dans `page` et relève ce qu'un utilisateur verrait."""
     observation = {"errors": [], "failed_requests": [], "timed_out": False}
-    page.route(f"**://{TRACKING_HOST}/**", lambda route: route.abort())
+    page.route(lambda url: urlsplit(url).hostname in TRACKING_HOSTS, lambda route: route.abort())
     page.on("console", lambda message: on_console(observation["errors"], message))
     page.on("pageerror", lambda error: observation["errors"].append(str(error)))
     page.on("response", lambda response: on_response(observation["failed_requests"], response))
@@ -205,21 +211,37 @@ def issue(message: str, severity: str = "error") -> dict:
     return {"severity": severity, "message": message}
 
 
-def judge_count(subject: str, counts: list[float | None], declaration: str) -> list[dict]:
-    """Avertit d'un taux dont l'effectif n'est pas déclaré, ou trop faible pour un pourcentage."""
+def judge_axis_counts(name: str, counts: list[float | None]) -> list[dict]:
+    """Avertit d'un axe de taux dont un effectif n'est pas déclaré, ou trop faible pour un pourcentage."""
     if None in counts:
-        return [issue(f"{subject} : taux sans effectif déclaré ({declaration})", "warning")]
+        return [issue(f"{name} : taux sans effectif déclaré (`counts` sur la série)", "warning")]
     if counts and min(counts) < MIN_COUNT:
-        return [issue(f"{subject} : taux calculé sur un effectif de {min(counts):g}, sous {MIN_COUNT}", "warning")]
+        return [issue(f"{name} : taux calculé sur un effectif de {min(counts):g}, sous {MIN_COUNT}", "warning")]
     return []
+
+
+def judge_rates(rates: list[dict]) -> list[dict]:
+    """Un avertissement par défaut d'effectif, quel que soit le nombre de taux affichés dans la page."""
+    undeclared = [f"« {r['text']} »" for r in rates if r["count"] is None]
+    small = [f"« {r['text']} » ({r['count']:g})" for r in rates if r["count"] is not None and r["count"] < MIN_COUNT]
+    return [
+        issue(f"{len(found)} taux {problem} : {', '.join(found[:3])}{', …' if len(found) > 3 else ''}", "warning")
+        for problem, found in (
+            ("sans effectif déclaré (`data-count` sur l'élément)", undeclared),
+            (f"sur un effectif sous {MIN_COUNT}", small),
+        )
+        if found
+    ]
 
 
 def judge_scales(chart: dict) -> list[dict]:
     """Échelles qui déforment la lecture d'un graphique Chart.js."""
     name, issues = f"graphique {chart['name']}", []
-    overlaid = {(axis["min"], axis["max"]) for axis in chart["axes"] if not axis["panel"]}
-    if len(overlaid) > 1:
+    overlaid = [axis for axis in chart["axes"] if not axis["panel"]]
+    if len({(axis["min"], axis["max"], axis["percent"]) for axis in overlaid if not axis["hidden"]}) > 1:
         issues.append(issue(f"{name} : double axe, deux échelles différentes superposées"))
+    elif len({(axis["min"], axis["max"]) for axis in overlaid}) > 1:
+        issues.append(issue(f"{name} : série tracée sur un axe caché, à une autre échelle", "warning"))
     for axis in chart["axes"]:
         low, high = axis["low"], axis["high"]
         if axis["zero_based_bars"] and not axis["min"] <= 0 <= axis["max"]:
@@ -232,7 +254,7 @@ def judge_scales(chart: dict) -> list[dict]:
         if high > low and span > 0 and (used := (high - low) / span) < MIN_SCALE_USE:
             issues.append(issue(f"{name} : les données n'occupent que {used:.0%} de l'axe {axis['id']}", "warning"))
         if axis["percent"]:
-            issues += judge_count(name, axis["counts"], "`counts` sur la série")
+            issues += judge_axis_counts(name, axis["counts"])
     if chart["colours"] > MAX_COLOURS:
         issues.append(
             issue(f"{name} : {chart['colours']} couleurs, {MAX_COLOURS} au plus restent distinctes", "warning")
@@ -260,8 +282,7 @@ def judge(observation: dict, expected_charts: int = 0) -> list[dict]:
             for value in sorted(set(BROKEN_VALUES.findall("\n".join(c["labels"]))))
         ]
         issues += judge_scales(c)
-    for rate in observation["rates"]:
-        issues += judge_count(f"« {rate['text']} »", [rate["count"]], "`data-count` sur l'élément")
+    issues += judge_rates(observation["rates"])
     if len(charts) < expected_charts:
         issues.append(issue(f"{len(charts)} graphique(s) dans la page, {expected_charts} attendu(s)"))
     for value, count in Counter(BROKEN_VALUES.findall(observation["text"])).items():

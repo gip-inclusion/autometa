@@ -36,6 +36,7 @@ def make_axis(**overrides) -> dict:
         "low": 120,
         "high": 180,
         "panel": False,
+        "hidden": False,
         "zero_based_bars": True,
         "percent": False,
         "counts": [None, None],
@@ -186,6 +187,14 @@ def test_dod_5_a_chartjs_series_or_label_drawn_in_the_canvas_is_judged(chart, ex
             [("error", "double axe, deux échelles différentes superposées")],
         ),
         (make_chart(axes=[make_axis(), make_axis(id="y1")]), []),
+        (
+            make_chart(axes=[make_axis(), make_axis(id="y1", percent=True, counts=[40, 40])]),
+            [("error", "double axe, deux échelles différentes superposées")],
+        ),
+        (
+            make_chart(axes=[make_axis(), make_axis(id="y1", max=1, low=0.2, high=0.8, hidden=True)]),
+            [("warning", "série tracée sur un axe caché, à une autre échelle")],
+        ),
         (make_chart(axes=[make_axis(panel=True), make_axis(id="y1", max=1, low=0.2, high=0.8, panel=True)]), []),
         (make_chart(axes=[make_axis(max=1000)]), [("warning", "les données n'occupent que 18% de l'axe y")]),
         (make_chart(axes=[make_axis(max=720)]), []),
@@ -210,6 +219,8 @@ def test_dod_5_a_chartjs_series_or_label_drawn_in_the_canvas_is_judged(chart, ex
         "negative-bars",
         "double-axis",
         "mirrored-axis",
+        "rate-over-a-volume-on-the-same-bounds",
+        "hidden-axis",
         "stacked-panels",
         "squashed-data",
         "quarter-of-the-scale",
@@ -232,15 +243,23 @@ def test_a_chart_scale_or_rate_that_misleads_is_reported(chart, expected):
 
 
 @pytest.mark.parametrize(
-    ("count", "expected"),
+    ("counts", "expected"),
     [
-        (None, ["« 42 % » : taux sans effectif déclaré (`data-count` sur l'élément)"]),
-        (7, ["« 42 % » : taux calculé sur un effectif de 7, sous 10"]),
-        (250, []),
+        ([None], ["1 taux sans effectif déclaré (`data-count` sur l'élément) : « 0 % »"]),
+        ([250, 7], ["1 taux sur un effectif sous 10 : « 1 % » (7)"]),
+        ([250, 10], []),
+        (
+            [None] * 159 + [7],
+            [
+                "159 taux sans effectif déclaré (`data-count` sur l'élément) : « 0 % », « 1 % », « 2 % », …",
+                "1 taux sur un effectif sous 10 : « 159 % » (7)",
+            ],
+        ),
     ],
+    ids=["undeclared", "small", "ten-people", "many-rates-one-warning"],
 )
-def test_a_displayed_rate_is_judged_on_its_count_without_failing(count, expected):
-    issues = judge(make_observation(rates=[{"text": "42 %", "count": count}]))
+def test_displayed_rates_are_judged_together_on_their_counts_without_failing(counts, expected):
+    issues = judge(make_observation(rates=[{"text": f"{i} %", "count": count} for i, count in enumerate(counts)]))
 
     assert [i["message"] for i in issues] == expected
     assert errors(issues) == []
@@ -265,11 +284,12 @@ def test_dod_6_a_page_without_text_fails():
     assert any("aucun texte" in m for m in errors(judge(make_observation(text="  \n "))))
 
 
-def test_dod_8_the_tracking_script_is_never_a_problem(mocker):
+@pytest.mark.parametrize("host", ["matomo.inclusion.gouv.fr", "matomo.inclusion.beta.gouv.fr"])
+def test_dod_8_the_tracking_script_is_never_a_problem(mocker, host):
     failed = []
 
     dashboard_quality.on_request_failed(
-        failed, mocker.Mock(url="https://matomo.inclusion.beta.gouv.fr/js/container.js", failure="net::ERR_FAILED")
+        failed, mocker.Mock(url=f"https://{host}/js/container.js", failure="net::ERR_FAILED")
     )
 
     assert failed == []

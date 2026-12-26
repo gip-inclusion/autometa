@@ -620,6 +620,8 @@ searchInput.addEventListener('input', debounce(async (e) => {
 
 **Volumes** — La page ne charge que ce qu'elle affiche : agréger le reste dans `cron.py`.
 
+**TDB plus ancien** — Son `style.css` n'a ni les couleurs `--series-1` à `--series-8` ni les styles des composants : reprendre aussi ceux du gabarit en même temps que `components.js`.
+
 **Multi-sources** — `components.js` est chargé par ce gabarit aussi ; y ajouter la balise Chart.js ci-dessous et le plan de page si besoin.
 
 ## Mise en forme
@@ -637,12 +639,12 @@ Ces règles disent le résultat à atteindre, pas la manière. Un cas particulie
 
 ### Ce que le lecteur doit pouvoir croire
 
-Aucun outil ne vérifie ces points : ils demandent de connaître les données.
+Ces points demandent de connaître les données : `verify_dashboard` n'en contrôle qu'un, en partie, l'effectif des taux.
 
 - **Période en cours** — Un mois entamé ne doit pas se lire comme une chute : l'exclure ou le distinguer.
 - **Donnée manquante** — Une panne de collecte n'est pas un zéro : passer `null`, la courbe s'interrompt. Le cron du gabarit écrit `metadata.last_month`, le dernier mois attendu, tiré du calendrier : sans lui, une panne des derniers mois ne se voit pas.
 - **Petits effectifs** — L'effectif se lit à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
-- **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total.
+- **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total. Regrouper les petites cases dans `cron.py` plutôt que les masquer par `null` : une catégorie masquée n'est pas tracée et empêche toute comparaison.
 - **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes, même échelle entre graphiques à comparer. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
 - **Entonnoirs** — Préciser le dénominateur de chaque taux et suivre la même population d'une étape à l'autre.
 - **Contrôle** — Avant de livrer, comparer quelques valeurs affichées à la source.
@@ -650,7 +652,7 @@ Aucun outil ne vérifie ces points : ils demandent de connaître les données.
 ### Ce que le lecteur doit comprendre
 
 - **La réponse à sa question** — Partir de la question posée, pas du type de graphique. Un chiffre seul ou quelques valeurs à lire une à une n'ont pas besoin d'un graphique. Ne demander à l'utilisateur que ce que sa demande ne dit pas.
-- **L'ordre** — Par valeur, sauf ordre naturel (mois, tranches d'âge, étapes).
+- **L'ordre** — Par valeur, « Autres » en dernier, sauf ordre naturel (mois, tranches d'âge, étapes).
 - **Qui est qui** — Une couleur suit son entité : un filtre ne recolore pas les séries restantes. Ne jamais distinguer par la couleur seule.
 - **La valeur exacte et son unité** — Accessibles sans l'infobulle : tableau de données ou texte alternatif.
 - **Le contexte** — Une période, une référence ou un total ; les événements qui expliquent une variation ; un seuil nommé avec sa valeur.
@@ -664,6 +666,7 @@ Toute donnée externe est échappée avant affichage (`textContent`, pas `innerH
 |---|---|
 | Barres qui ne partent pas de zéro | Échec |
 | Double axe : deux échelles différentes superposées. Faire deux graphiques, ou mettre les séries en base 100 | Échec |
+| Série tracée sur un axe caché, à une autre échelle | Avertissement |
 | Données qui occupent moins du quart de l'axe | Avertissement |
 | Plus de 8 couleurs dans un graphique | Avertissement |
 | Taux sans effectif déclaré, ou calculé sur moins de 10 personnes | Avertissement |

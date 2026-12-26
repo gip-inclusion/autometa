@@ -230,6 +230,19 @@ SECOND_AXIS = ", {type: 'line', label: 'B', data: [0.2, 0.8], yAxisID: 'y1'}"
         (chartjs("{type: 'line', data: {labels: ['a', 'b'], datasets: [{label: 'A', data: [120, 150]}]}}"), []),
         (bars("[120, 150]", extra=SECOND_AXIS), ["double axe, deux échelles différentes superposées"]),
         (bars("[120, 150]", extra=SECOND_AXIS.replace("{type", "{hidden: true, type")), []),
+        (
+            bars("[120, 150]", "{scales: {y: {}, y1: {display: false}}}", SECOND_AXIS),
+            ["série tracée sur un axe caché, à une autre échelle"],
+        ),
+        (
+            bars(
+                "[40, 60]",
+                "{scales: {y: {min: 0, max: 100}, y1: {min: 0, max: 100, ticks: {callback: v => v + ' %'}}}}",
+                ", {type: 'line', label: 'B', data: [20, 80], counts: [50, 50], yAxisID: 'y1'}",
+            ),
+            ["double axe, deux échelles différentes superposées"],
+        ),
+        (bars("[95, 110]", "{datasets: {bar: {base: 100}}, scales: {y: {min: 90}}}"), []),
         (bars("[120, 150]", "{scales: {y: {stack: 'p'}, y1: {stack: 'p'}}}", SECOND_AXIS), []),
         (
             bars("[120, 150], backgroundColor: ['#1', '#2', '#3', '#4', '#5', '#6', '#7', '#8', '#9']"),
@@ -252,6 +265,11 @@ SECOND_AXIS = ", {type: 'line', label: 'B', data: [0.2, 0.8], yAxisID: 'y1'}"
         (bars("[0, 0]", "{scales: {y: {beginAtZero: true, max: 0}}}"), []),
         (bars("[0.4, 0.6], counts: [50, 8]", PERCENT_AXIS), ["taux calculé sur un effectif de 8, sous 10"]),
         (bars("[0.4, null], counts: [50, null]", PERCENT_AXIS), []),
+        (bars("[0.4, 0.6], counts: ['50', '1 204']", PERCENT_AXIS), []),
+        (
+            bars("[0.4, 0.6], counts: ['50', 'n/a']", PERCENT_AXIS),
+            ["taux sans effectif déclaré (`counts` sur la série)"],
+        ),
         (chartjs("{type: 'pie', data: {labels: ['a', 'b'], datasets: [{data: [3, 5]}]}}"), []),
     ],
     ids=[
@@ -261,7 +279,10 @@ SECOND_AXIS = ", {type: 'line', label: 'B', data: [0.2, 0.8], yAxisID: 'y1'}"
         "bars-around-base-100",
         "line",
         "double-axis",
+        "hidden-second-series",
         "hidden-second-axis",
+        "rate-over-a-volume-on-the-same-bounds",
+        "base-set-for-every-bar",
         "stacked-panels",
         "nine-colours",
         "squashed-data",
@@ -271,6 +292,8 @@ SECOND_AXIS = ", {type: 'line', label: 'B', data: [0.2, 0.8], yAxisID: 'y1'}"
         "all-zero-on-a-flat-axis",
         "small-count",
         "missing-rate-needs-no-count",
+        "counts-written-as-text",
+        "unreadable-count",
         "pie",
     ],
 )
@@ -285,7 +308,7 @@ def test_a_misleading_scale_is_read_from_the_real_chart(offline_libraries: Page,
 
 def test_a_displayed_rate_is_read_with_its_count_outside_tables(page: Page, tmp_path):
     rates = """document.body.insertAdjacentHTML('beforeend', `<p>42,5 %</p><p data-count="7">30 %</p>
-<p data-count="80">12 %</p><p>en hausse de 12 %</p><p hidden>99 %</p><table><tr><td>50 %</td></tr></table>`);"""
+<p data-count="1 204">12 %</p><p data-count="n/a">8 %</p><p data-count="">9 %</p><p>en hausse de 12 %</p><p hidden>99 %</p><table><tr><td>50 %</td></tr></table>`);"""
     directory = make_dashboard(tmp_path, app_js=APP_JS + rates)
 
     with serve(directory) as url:
@@ -294,7 +317,9 @@ def test_a_displayed_rate_is_read_with_its_count_outside_tables(page: Page, tmp_
     assert observation["rates"] == [
         {"text": "42,5 %", "count": None},
         {"text": "30 %", "count": 7},
-        {"text": "12 %", "count": 80},
+        {"text": "12 %", "count": 1204},
+        {"text": "8 %", "count": None},
+        {"text": "9 %", "count": None},
     ]
 
 
@@ -332,10 +357,11 @@ def test_dod_13_a_chart_in_an_inactive_tab_is_counted_and_its_series_judged(
     assert errors_seen(offline_libraries, directory, expected_charts=3) == errors
 
 
-def test_dod_8_the_tracking_script_is_blocked_and_not_reported(page: Page, tmp_path):
-    directory = make_dashboard(tmp_path)
+@pytest.mark.parametrize("host", ["matomo.inclusion.gouv.fr", "matomo.inclusion.beta.gouv.fr"])
+def test_dod_8_the_tracking_script_is_blocked_and_not_reported(page: Page, tmp_path, host):
+    directory = make_dashboard(tmp_path, index=INDEX.replace("matomo.inclusion.beta.gouv.fr", host))
     blocked = []
     page.on("requestfailed", lambda request: blocked.append(request.url))
 
     assert errors_seen(page, directory, expected_charts=1) == []
-    assert blocked == ["https://matomo.inclusion.beta.gouv.fr/js/container_TvNd7LvK.js"]
+    assert blocked == [f"https://{host}/js/container_TvNd7LvK.js"]

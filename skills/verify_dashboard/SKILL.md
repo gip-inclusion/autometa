@@ -65,7 +65,9 @@ vérifiées ».
 
 - des données qui occupent moins du quart de l'axe ;
 - plus de 8 couleurs dans un graphique ;
-- un taux sans effectif déclaré, ou calculé sur moins de 10 personnes. Déclarer l'effectif par `counts` sur
+- une série tracée sur un axe caché, à une autre échelle que les autres ;
+- un taux sans effectif déclaré, ou calculé sur moins de 10 personnes : un seul avertissement de chaque pour
+  tous les taux écrits dans la page. Déclarer l'effectif par `counts` sur
   la série Chart.js ou `data-count` sur l'élément HTML — voir `docs/interactive-dashboards.md`,
   « Ce que `verify_dashboard` mesure ».
 
@@ -79,6 +81,9 @@ graduations ou son titre portent « % » : un taux écrit sans « % » (« Taux 
 - **Échoué** (code `1`) : corriger chaque problème de sévérité `error`, puis relancer — **trois
   tentatives au plus**. Si des problèmes restent, donner le lien **en les listant** à l'utilisateur ;
   ne jamais présenter le TDB comme vérifié.
+- **Double axe ou barres tronquées déjà présents avant la modification** : c'est le choix de l'auteur du
+  TDB. Les signaler à l'utilisateur, ne pas les refaire sans son accord et ne pas consommer de tentative
+  dessus.
 - **Audit impossible** (code `2`, aucun JSON, raison sur stderr) : le navigateur n'a pas pu tourner.
   Ne pas toucher au TDB ni consommer de tentative ; donner le lien en disant qu'il n'a **pas** été
   vérifié. Sur Scalingo, le navigateur est installé au build par `bin/post_compile` : son absence

@@ -154,6 +154,53 @@ def test_a_total_says_how_many_months_were_measured(page: Page, open_template):
     expect(page.locator("#breakdown-title")).to_have_text("Visites par appareil sur 8 mois mesurés sur 12")
 
 
+def hide(rows: list[dict], devices: tuple[str, ...], months: list[str] = MONTHS) -> list[dict]:
+    return [{**r, "visits": None} if r["device"] in devices and r["month"] in months else r for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("devices", "label"),
+    [
+        (("Ordinateur", "Smartphone", "Tablette"), "Visites sur 8 mois mesurés sur 12"),
+        (("Tablette",), "Visites sur 12 mois (données partielles)"),
+    ],
+    ids=["whole-months", "one-category"],
+)
+def test_a_total_says_when_values_are_null(page: Page, open_template, devices, label):
+    open_template(hide(make_rows(), devices, ["2025-03", "2025-04", "2025-05", "2025-06"]))
+
+    expect(page.locator(".kpi h2").first).to_have_text(label)
+
+
+def test_a_category_hidden_all_along_is_named_instead_of_drawn_empty(page: Page, open_template):
+    observation = open_template(hide(make_rows(), ("Tablette",)))
+
+    assert errors(observation) == []
+    assert [d["label"] for d in datasets(page, "evolution")] == ["Ordinateur", "Smartphone"]
+    assert None not in datasets(page, "breakdown")[0]["data"]
+    expect(page.locator("#evolution-undrawn")).to_have_text("Non tracé, valeurs manquantes : Tablette")
+
+
+def test_nothing_is_said_about_undrawn_series_when_all_are_drawn(page: Page, open_template):
+    open_template(make_rows())
+
+    expect(page.locator("#evolution-undrawn")).to_be_hidden()
+
+
+@pytest.mark.parametrize(
+    ("period", "previous_period", "year_before"),
+    [("12", "▲ +5,8", "▲ +5,7"), ("3", "▲ +1,4", "▲ +5,7")],
+)
+def test_each_figure_is_compared_to_the_period_it_names(
+    page: Page, open_template, period, previous_period, year_before
+):
+    open_template(make_rows())
+    page.get_by_label("Période").select_option(period)
+
+    expect(page.locator(".kpi-trend").nth(0)).to_contain_text(previous_period)
+    expect(page.locator(".kpi-trend").nth(1)).to_contain_text(year_before)
+
+
 def test_data_without_a_last_month_fails_loudly(page: Page, open_template):
     observation = open_template(make_rows(), last_month=None)
 
@@ -210,6 +257,14 @@ def test_beyond_the_limit_the_smallest_categories_merge(page: Page, open_templat
     assert len(merged) == 15
     assert merged[0] == {"nom": "n19", "total": 19}
     assert merged[-1] == {"nom": "Autres", "total": sum(range(6))}
+
+
+def test_autres_comes_last_even_when_it_is_the_largest(page: Page, open_template):
+    open_template(make_rows(devices=("Autres", "Smartphone", "Tablette")))
+
+    labels = page.evaluate("Chart.getChart('breakdown').data.labels")
+    assert labels == ["Smartphone", "Tablette", "Autres"]
+    assert [d["label"] for d in datasets(page, "evolution")] == labels
 
 
 def test_print_writes_the_active_filters(page: Page, open_template):

@@ -43,12 +43,13 @@ function seriesStyles(entities) {
     return new Map(entities.map((entity, i) => [entity, { color: cssColor(`series-${i + 1}`), shape: shapes[i] }]));
 }
 
-/** Trie par valeur décroissante et regroupe la fin sous « Autres », pour des valeurs qui s'additionnent. */
+/** Trie par valeur décroissante, « Autres » en dernier, et y regroupe la fin, pour des valeurs qui s'additionnent. */
 function topAndOthers(items, value, label, max = 15) {
-    const sorted = items.toSorted((a, b) => b[value] - a[value]);
+    const isOthers = item => item[label] === 'Autres';
+    const sorted = items.toSorted((a, b) => isOthers(a) - isOthers(b) || b[value] - a[value]);
     if (sorted.length <= max) return sorted;
     // Why: les données peuvent déjà contenir une catégorie « Autres », à fondre dans le regroupement.
-    const kept = sorted.filter(item => item[label] !== 'Autres').slice(0, max - 1);
+    const kept = sorted.filter(item => !isOthers(item)).slice(0, max - 1);
     const others = sum(sorted.filter(item => !kept.includes(item)), value);
     return [...kept, { [label]: 'Autres', [value]: others }];
 }

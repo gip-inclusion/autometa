@@ -57,9 +57,15 @@ function build(rawRows, lastMonth) {
         const selection = grouped.filter(row => !device || row.group === device);
         const visible = selection.filter(row => current.includes(row.month));
         const visits = sum(visible, 'visits');
-        const measured = current.filter(month => presentMonths.has(month)).length;
-        // Why: un total sur 8 mois mesurés ne se lit pas comme un total sur 12.
-        const span = measured === count ? `${count} mois` : `${measured} mois mesurés sur ${count}`;
+        // Why: un total sur 8 mois mesurés, ou auquel il manque une catégorie, ne se lit pas comme un total complet.
+        const measured = current.filter(month => {
+            const monthRows = visible.filter(row => row.month === month);
+            return presentMonths.has(month) && (!monthRows.length || sum(monthRows, 'visits') !== null);
+        });
+        const partial = visible.some(row => measured.includes(row.month) && isMissing(row.visits));
+        const span =
+            (measured.length === count ? `${count} mois` : `${measured.length} mois mesurés sur ${count}`) +
+            (partial ? ' (données partielles)' : '');
 
         showResults(visits !== null);
         if (visits === null) return;
@@ -83,17 +89,22 @@ function build(rawRows, lastMonth) {
 
         const shown = devices.filter(name => visible.some(row => row.group === name));
         const byDevice = name => visible.filter(row => row.group === name);
-        updateChart(
-            evolution,
-            current.map(formatMonth),
-            shown.map(name => ({
-                label: name,
-                ...styles.get(name),
-                data: current.map(month => total(byDevice(name), [month])),
-            })),
-        );
+        const series = shown.map(name => ({
+            label: name,
+            ...styles.get(name),
+            data: current.map(month => total(byDevice(name), [month])),
+        }));
+        // Why: une catégorie masquée sur toute la période laisserait une légende sans courbe ; la page la nomme à part.
+        const isDrawn = ({ data }) => data.some(value => !isMissing(value));
+        updateChart(evolution, current.map(formatMonth), series.filter(isDrawn));
+        const undrawn = series.filter(item => !isDrawn(item)).map(item => item.label);
+        const note = document.getElementById('evolution-undrawn');
+        note.textContent = `Non tracé, valeurs manquantes : ${undrawn.join(', ')}`;
+        note.hidden = !undrawn.length;
         const ranked = topAndOthers(
-            shown.map(name => ({ device: name, visits: sum(byDevice(name), 'visits') })),
+            shown
+                .map(name => ({ device: name, visits: sum(byDevice(name), 'visits') }))
+                .filter(item => !isMissing(item.visits)),
             'visits',
             'device',
         );
