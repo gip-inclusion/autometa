@@ -7,12 +7,12 @@
 {% set views = [("issues", "/audit", "ri-stack-line", "Problèmes"), ("findings", default_view, "ri-error-warning-line", "Incidents"), ("runs", "/audit/runs", "ri-history-line", "Runs"), ("criteria", "/audit/criteria", "ri-list-check-2", "Critères")] %}
 {% set periods = [(7, "7 jours"), (30, "30 jours"), (90, "90 jours"), (0, "Tout")] %}
 
-{% macro severity_counts(counts) %}
+{% macro severity_counts(counts, waiting=false) %}
 <span class="audit-counts">
   {% for s in severities if counts.get(s) %}
   <span class="audit-pill audit-pill-{{ s | lower }}" title="{{ s }}">{{ counts[s] }} {{ s | lower }}</span>
   {% else %}
-  <span class="text-muted">aucun incident</span>
+  <span class="text-muted">aucun incident{% if waiting %} pour l'instant{% endif %}</span>
   {% endfor %}
 </span>
 {% endmacro %}
@@ -367,7 +367,8 @@
               {% if look.get("failed") %}<span>second regard en échec</span>
               {% elif look %}<span title="Part tirée au hasard : c'est elle qui mesure le taux d'oubli">second regard : {{ look.random | length + look.aimed | length }} conversations relues, {{ look.random_with_a_serious_miss }} sur {{ look.random | length }} tirées au hasard avec un incident grave manqué{% if look.raised %}, {{ look.raised }} incident{{ "s" if look.raised != 1 }} connu{{ "s" if look.raised != 1 }} relevé{{ "s" if look.raised != 1 }}{% endif %}</span>{% endif %}
               {% endif %}
-              {{ severity_counts(r.counts) }}
+              {{ severity_counts(r.counts, r.stats.limited) }}
+              {% if r.stats.limited %}<span>en attente : {{ r.stats.limited }}</span>{% endif %}
               {% if r.stats.resumes %}<span>repris {{ r.stats.resumes }} fois</span>{% endif %}
               {% set abandoned = r.batches | selectattr("status", "equalto", "abandoned") | list | length %}
               {% if abandoned %}<span>{{ abandoned }} lot{{ "s" if abandoned > 1 }} abandonné{{ "s" if abandoned > 1 }}</span>{% endif %}

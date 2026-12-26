@@ -6,6 +6,8 @@
   <p class="accueil-usage-limit">
     <i class="ri-error-warning-line me-1"></i>Limite atteinte : Claude reprend {{ format_future_date(claude_usage.limited_until) }}.
   </p>
+  {% elif claude_usage.holds_background %}
+  <p class="accueil-usage-limit">Mode économe ({{ claude_usage.holds_background }}) : les audits attendent.</p>
   {% endif %}
   {% if claude_usage.taken_at %}
   <div class="accueil-usage-windows">
@@ -13,7 +15,7 @@
     <div>
       <div class="accueil-usage-row">
         <span>{{ label }}</span>
-        {% if window and not window.is_over %}<strong>{{ [(window.utilization * 100) | round | int, 100] | min }}&nbsp;%</strong>{% endif %}
+        {% if window and not window.is_over %}<strong>{{ window.percent }}&nbsp;%</strong>{% endif %}
       </div>
       {% if not window %}
       <small>Pas de relevé.</small>
@@ -21,7 +23,7 @@
       <small>Remise à zéro depuis le relevé : usage actuel inconnu.</small>
       {% else %}
       <progress max="1" value="{{ window.utilization }}" aria-label="{{ label }}"></progress>
-      <small>Remise à zéro {{ format_future_date(window.resets_at) }}</small>
+      <small>{% if label == "Semaine" and claude_usage.week_on_time %}Dans les temps. {% endif %}Remise à zéro {{ format_future_date(window.resets_at) }}</small>
       {% endif %}
     </div>
     {% endfor %}
