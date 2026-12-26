@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import fakeredis
 import pytest
+import redis
 from sqlalchemy import select
 
 from web import audit_run, audit_weekly
@@ -466,6 +467,18 @@ def test_a_week_refused_at_the_usage_limit_is_closed_and_says_what_was_skipped(m
                 "criteria": {"observations": 1, "failed": True},
             },
         )
+
+
+def test_a_hold_that_redis_cannot_announce_stays_a_hold(mocker, caplog):
+    make_week({"aaa": WORK})
+    mocker.patch("web.audit_weekly.engine_limits.background_hold", return_value="limite d'usage de Claude atteinte")
+    mocker.patch("web.audit_weekly.redis.Redis.from_url", side_effect=redis.ConnectionError("down"))
+    posted = mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+
+    assert audit_weekly.weekly(seed=1) is None
+
+    posted.assert_not_called()
+    assert "the held weekly pass is not announced" in caplog.text
 
 
 def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_found(client, mocker):
