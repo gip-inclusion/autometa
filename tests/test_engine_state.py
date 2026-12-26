@@ -126,7 +126,9 @@ def test_a_new_conversation_opens_on_a_model_says_so_and_keeps_it(app):
     }
 
 
-@pytest.mark.parametrize("before", ["asked before", "played", "played by the fallback", "stopped"])
+@pytest.mark.parametrize(
+    "before", ["asked before", "played", "played by the fallback", "stopped", "answered", "at work"]
+)
 def test_a_conversation_already_open_or_stopped_keeps_its_model_and_says_nothing(app, before):
     conv_id = make_conversation()
     question = asked(conv_id)
@@ -134,6 +136,8 @@ def test_a_conversation_already_open_or_stopped_keeps_its_model_and_says_nothing
         store.close_turn(conv_id, "stopped")
     if before == "asked before":
         question = asked(conv_id)
+    if before in ("answered", "at work"):
+        store.add_message(conv_id, "assistant" if before == "answered" else "tool_use", "Je compte les SIAE.")
     if before.startswith("played"):
         engine = "cli" if before == "played" else "cli-ollama"
         store.set_engine_state(conv_id, engine, session_id="sess-1", seen_through=question)

@@ -693,12 +693,13 @@ class ConversationsMixin:
             c = lock_conversation(session, conv_id)
             # Why: Arrêter clôt le tour sous le même verrou ; l'avis ne s'écrit donc jamais sous « Interrompu ».
             turn = open_turn(session, conv_id) if c else None
-            earlier = select(MsgModel.id).where(
+            # Why: un premier tour tué net laisse sa réponse dans le fil sans avoir gardé d'état du moteur.
+            begun = select(MsgModel.id).where(
                 MsgModel.conversation_id == conv_id,
-                MsgModel.id < question_id,
-                func.coalesce(MsgModel.type, MsgModel.role) == "user",
+                MsgModel.id != question_id,
+                func.coalesce(MsgModel.type, MsgModel.role).in_(("user", "assistant", "tool_use", "tool_result")),
             )
-            if not turn or turn.question_id != question_id or c.engine_state or session.scalar(earlier.limit(1)):
+            if not turn or turn.question_id != question_id or c.engine_state or session.scalar(begun.limit(1)):
                 return None
             c.engine_state = {backend: {"session_id": session_id, "model": model}}
             return insert_message(session, c, "model_notice", notice).id
