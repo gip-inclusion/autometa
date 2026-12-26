@@ -14,7 +14,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import AsyncIterator
 
-import sentry_sdk
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from web import config, memory_introspect, process_tree, session_sync
 from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
+from web.redaction import known_secrets, mask
 
 from .base import AgentBackend, AgentMessage, build_system_prompt
 
@@ -231,8 +231,6 @@ class CLIBackend(AgentBackend):
                 "transient_error": None,
                 "usage_limit_reset": None,
                 "had_real_output": False,
-                "last_events": [],
-                "prompt": "",
                 "killed": None,
                 "memory_kill": None,
             }
@@ -260,8 +258,8 @@ class CLIBackend(AgentBackend):
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 continue
 
-            if not outcome["usage_limit_reset"]:
-                self._capture_failure(conversation_id, outcome, attempt)
+            if outcome["transient_error"]:
+                logger.error("Anthropic API still failing for %s after %d attempt(s)", conversation_id, attempt)
             yield self._failure_message(outcome)
             return
 
@@ -278,7 +276,6 @@ class CLIBackend(AgentBackend):
         # Why: _build_prompt rend le message seul quand l'historique est vide — le cas « reprise
         # sans rattrapage » est donc déjà couvert, sans branche dédiée.
         prompt = self._build_prompt(message, history)
-        outcome["prompt"] = prompt
 
         cmd = [
             config.CLAUDE_CLI,
@@ -415,7 +412,8 @@ class CLIBackend(AgentBackend):
 
                         for agent_msg in self._parse_events(event):
                             logger.debug("Parsed event: %s", agent_msg.type)
-                            last_events.append(f"{agent_msg.type}: {str(agent_msg.content)[:200]}")
+                            # Why: une marge au-delà des 200 caractères affichés, pour qu'un secret coupé soit masqué entier.
+                            last_events.append(f"{agent_msg.type}: {str(agent_msg.content)[:1000]}")
                             if len(last_events) > 10:
                                 last_events.pop(0)
                             # Why: une vraie limite termine le processus. Si l'agent continue après
@@ -440,7 +438,7 @@ class CLIBackend(AgentBackend):
                                 outcome["had_real_output"] = True
                             yield agent_msg
                     except json.JSONDecodeError:
-                        logger.warning("Non-JSON line: %s", line_str)
+                        logger.warning("Non-JSON line: %s", mask(line_str, known_secrets()))
                         yield AgentMessage(
                             type="system",
                             content=line_str,
@@ -466,7 +464,7 @@ class CLIBackend(AgentBackend):
                     logger.warning("stderr of the CLI still open after it exited, left unread")
                     stderr_bytes = b""
                 except Exception:
-                    # Why: cleanup must complete so span.finish() and the error capture below still run.
+                    # Why: cleanup must complete so span.finish() and the error log below still run.
                     logger.exception("stderr drain failed during cleanup")
                     stderr_bytes = b""
                 if session_id:
@@ -475,7 +473,7 @@ class CLIBackend(AgentBackend):
                         # processus. Attendu : le tour suivant repart de la session sur S3.
                         await asyncio.to_thread(session_sync.upload_session, session_id)
                     except Exception:
-                        # Why: cleanup must complete so span.finish() and the error capture below still run.
+                        # Why: cleanup must complete so span.finish() and the error log below still run.
                         logger.exception("session upload failed during cleanup")
                 logger.info("Cleaned up conversation %s", conversation_id)
 
@@ -483,7 +481,6 @@ class CLIBackend(AgentBackend):
             span.set_attribute("exit_code", process.returncode)
             outcome["exit_code"] = process.returncode
             outcome["stderr"] = stderr_str
-            outcome["last_events"] = list(last_events)
 
             # Why: code 0, l'agent a fini normalement ; code négatif, c'est notre SIGTERM (annulation).
             # Dans les deux cas la phrase n'était pas la limite du CLI, qui sort en code positif.
@@ -500,20 +497,27 @@ class CLIBackend(AgentBackend):
                     -process.returncode,
                     outcome["killed"]["memory"],
                 )
+            # Why: ERROR déclenche l'alerte Datadog ; un tour arrêté par la personne, une limite d'usage ou une
+            # tentative qui sera rejouée sont attendus.
+            expected = conversation_id in self._cancelled or outcome["usage_limit_reset"] or outcome["transient_error"]
             self._cancelled.discard(conversation_id)
 
             if process.returncode != 0:
-                stderr_tail = stderr_str[-2000:] if len(stderr_str) > 2000 else stderr_str
+                # Why: la sortie d'erreur et les événements peuvent citer un secret lu par un outil ; ils partent dans Datadog.
+                secrets = known_secrets()
+                stderr_tail = mask(stderr_str, secrets)[-2000:]
+                events = [mask(event, secrets)[:200] for event in last_events]
                 span.set_status(Status(StatusCode.ERROR))
                 span.set_attribute("stderr", stderr_tail)
-                span.set_attribute("last_events", last_events)
-                logger.error(
+                span.set_attribute("last_events", events)
+                logger.log(
+                    logging.WARNING if expected else logging.ERROR,
                     "CLI process error: conversation=%s exit_code=%s api_error=%s stderr=%s last_events=%s",
                     conversation_id,
                     process.returncode,
                     outcome["transient_error"],
                     stderr_tail,
-                    last_events,
+                    events,
                 )
 
     def _usage_limit_reset(self, text: str) -> datetime | None:
@@ -563,21 +567,6 @@ class CLIBackend(AgentBackend):
             content=f"Process exited with code {outcome['exit_code']}: {stderr}",
             raw={"stderr": stderr, "code": outcome["exit_code"]},
         )
-
-    def _capture_failure(self, conversation_id: str, outcome: dict, attempt: int) -> None:
-        with sentry_sdk.push_scope() as scope:
-            scope.set_extra("conversation_id", conversation_id)
-            scope.set_extra("exit_code", outcome["exit_code"])
-            scope.set_extra("stderr", outcome["stderr"][-2000:])
-            scope.set_extra("attempts", attempt)
-            scope.set_extra("api_error", outcome["transient_error"])
-            scope.set_extra("prompt_snippet", outcome["prompt"][:500])
-            scope.set_extra("last_events", outcome["last_events"])
-            sentry_sdk.capture_message(
-                f"CLI process error (exit {outcome['exit_code']})",
-                level="error",
-                scope=scope,
-            )
 
     @staticmethod
     async def _drain_stderr(stream: asyncio.StreamReader, max_bytes: int = 10 * 1024) -> bytes:

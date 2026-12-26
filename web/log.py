@@ -101,7 +101,7 @@ class OTLPJSONFormatter(logging.Formatter):
             "instrumentation_scope": {"name": record.name},
             "resource": {
                 "service.name": "autometa",
-                "deployment.environment": config.SENTRY_ENVIRONMENT,
+                "deployment.environment": config.ENV.value,
             },
         }
         trace_id = getattr(record, "trace_id", None)

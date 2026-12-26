@@ -159,7 +159,7 @@ et n'a pas pu être lu ; si un déclenchement sur horaire y existe, il pourra re
 générique, `run-agents`, dans le lot existant `maintenance` (une fois par jour, comme tous les
 lots de `cron.json`) : pour chaque agent actif, il livre ses runs terminés, puis, si sa
 `cadence` tombe, enchaîne préparations, run, et au passage suivant sous-agents et livraison.
-Il hérite de `cron_runs`, de Sentry et des alertes Slack des crons.
+Il hérite de `cron_runs` et des alertes Slack des crons.
 
 ## Grille d'actions
 
