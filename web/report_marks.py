@@ -177,3 +177,39 @@ def with_note(content: str, mark: Mark) -> str:
     header = re.match(r"---\r?\n.*?\n---\r?\n", content, re.DOTALL)
     start = header.end() if header else 0
     return f"{content[:start]}{note}\n\n---\n\n{content[start:].lstrip()}"
+
+
+def agent_label(mark: Mark) -> str:
+    """The mark of a report in a list the agent reads; empty for a report with no serious finding."""
+    # Why: told that a report was not audited, the agent drops right results; only what the audit found is said.
+    if mark.errors:
+        return "erreur relevée par l'audit, texte non corrigé : lire avec --show avant de reprendre"
+    return "point signalé par l'audit, non vérifié : revérifier la méthode avant de reprendre" if mark.warnings else ""
+
+
+def agent_note(mark: Mark) -> str:
+    """What the agent reads before a report the audit found something in, corrections approved by an admin included."""
+    lines = []
+    if mark.errors:
+        found = "une erreur" if mark.errors == 1 else f"{mark.errors} erreurs"
+        lines += [f"L'audit a relevé {found} dans ce rapport ; le texte n'est pas corrigé."]
+        lines += [f"Correction de l'audit : {one_line(correction)}" for correction in mark.corrections]
+        if waiting := mark.errors - len(mark.corrections):
+            which = "Erreur" if waiting == 1 else f"{waiting} erreurs"
+            lines += [
+                f"{which} sans correction validée : recalculer les chiffres sur la source avant de les reprendre."
+            ]
+    if mark.warnings:
+        points = "un point" if mark.warnings == 1 else f"{mark.warnings} points"
+        lines += [
+            f"L'audit a signalé {points}, sans vérification : revérifier la méthode avant de reprendre le rapport."
+        ]
+    if mark.lesser:
+        lines += [f"L'audit a noté {mark.lesser} point{'s' if mark.lesser > 1 else ''} de moindre importance."]
+    if mark.untraced:
+        s = "s" if len(mark.untraced) > 1 else ""
+        lines += [
+            f"{len(mark.untraced)} chiffre{s} non retrouvé{s} dans la conversation d'origine{mark.quoted}. "
+            "Recalculer avant de reprendre."
+        ]
+    return "\n".join(lines)

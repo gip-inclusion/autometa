@@ -1,9 +1,11 @@
-"""What the audit says of a report: on its page, in the list and in the copies that leave Autometa."""
+"""What the audit says of a report: on its page, in the list, in the copies that leave Autometa and to the agent."""
 
+import runpy
 from datetime import UTC, datetime
 
 import pytest
 
+from skills.save_report.scripts import save_report as cli
 from web import config
 from web.database import store
 from web.db import get_db
@@ -285,3 +287,82 @@ def test_the_notion_page_carries_the_same_note(client, mocker):
 
     assert publish.call_args.kwargs["content"] == client.get(f"/rapports/{report.id}.md").text
     assert APPROVED in publish.call_args.kwargs["content"]
+
+
+def run(monkeypatch, capsys, *argv) -> str:
+    monkeypatch.setattr("sys.argv", ["save_report.py", *argv])
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(cli.__file__, run_name="__main__")
+    assert exc.value.code == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("findings", "said"),
+    [
+        ([(TOLD, {})], ["une erreur", f"Correction de l'audit : {APPROVED}"]),
+        ([(UNTOLD, {})], ["une erreur", "recalculer les chiffres"]),
+        ([(TOLD, {}), (UNTOLD, {}), (UNTOLD, {})], ["3 erreurs", APPROVED, "2 erreurs sans correction validée"]),
+        ([(UNTOLD, UNCHECKED)], ["a signalé un point", "revérifier la méthode"]),
+        ([(UNTOLD, {"correction": ""})], ["une erreur", "recalculer les chiffres"]),
+        ([(UNTOLD, MINOR), (UNTOLD, MODERATE)], ["2 points de moindre importance"]),
+    ],
+    ids=["approved", "not approved", "both", "unchecked", "no correction proposed", "lesser points"],
+)
+def test_the_agent_reads_what_the_audit_found_before_the_report(monkeypatch, capsys, findings, said):
+    report = make_report(*findings)
+
+    before, _, after = run(monkeypatch, capsys, "--show", str(report.id)).partition("96 comptes.")
+
+    assert after == "\n"
+    assert [part for part in said if part not in before] == []
+    assert PROPOSED not in before
+
+
+@pytest.mark.parametrize(
+    "report",
+    [{}, {"read": ()}, {"version": 2, "findings": [(TOLD, {"report_version": 1})]}],
+    ids=["clean", "not read", "error in the previous version"],
+)
+@pytest.mark.parametrize("command", ["--show", "--list", "--search"])
+def test_the_agent_is_never_told_whether_a_report_was_audited(monkeypatch, capsys, report, command):
+    findings = report.get("findings", [])
+    stored = make_report(*findings, **{key: value for key, value in report.items() if key != "findings"})
+    argv = {"--show": [str(stored.id)], "--search": ["comptes"]}.get(command, [])
+
+    out = run(monkeypatch, capsys, command, *argv)
+
+    assert "Comptes actifs" in out
+    assert "audit" not in out
+
+
+@pytest.mark.parametrize(
+    ("untraced", "said"),
+    [
+        (["96"], "1 chiffre non retrouvé dans la conversation d'origine : «\u00a096\u00a0». Recalculer"),
+        ([None], "1 chiffre non retrouvé dans la conversation d'origine. Recalculer"),
+    ],
+    ids=["quoted", "without its text"],
+)
+def test_the_agent_reads_which_figures_to_compute_again(monkeypatch, capsys, untraced, said):
+    report = make_report(untraced=untraced)
+
+    before, _, _ = run(monkeypatch, capsys, "--show", str(report.id)).partition("96 comptes.")
+
+    assert said in before
+
+
+@pytest.mark.parametrize("argv", [("--list",), ("--search", "comptes")], ids=["list", "search"])
+@pytest.mark.parametrize(
+    ("changes", "label"), [({}, "erreur relevée par l'audit"), (UNCHECKED, "point signalé par l'audit, non vérifié")]
+)
+def test_the_agent_sees_in_a_list_which_reports_to_check(monkeypatch, capsys, argv, changes, label):
+    make_report((UNTOLD, changes), title="Comptes faux")
+    make_report((UNTOLD, MINOR), title="Comptes justes", untraced=["96"])
+
+    lines = run(monkeypatch, capsys, *argv).splitlines()
+
+    assert [("Comptes faux" in line, label in line) for line in lines if "Comptes" in line] == [
+        (False, False),
+        (True, True),
+    ]

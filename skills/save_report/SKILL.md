@@ -53,6 +53,8 @@ python skills/save_report/scripts/save_report.py --show 42
 python skills/save_report/scripts/save_report.py --search "orientations prescripteurs"
 ```
 
+`--list` et `--search` signalent les rapports où l'audit a relevé une erreur ou un point à vérifier ; lire alors `--show`, qui donne la correction validée. Citer la correction, jamais le chiffre faux ; sans correction validée, recalculer.
+
 Un nouveau rapport est enregistré au nom de l'utilisateur et rattaché à la conversation en cours, d'après l'environnement : jamais à une conversation citée par lien.
 
 ## CLI Options
