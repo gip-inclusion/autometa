@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
-from web import audit_notify, audit_reports, audit_run
+from web import audit_notify, audit_reports, audit_run, report_marks
 from web.audit_run import Policy
 from web.database import store
 from web.db import get_db
@@ -159,6 +159,10 @@ def links(*names) -> list[tuple]:
             .order_by(AuditFinding.id, AuditFindingReport.report_id, AuditFindingReport.report_version)
         ).all()
         return [(*(getattr(f, name) for name in names), link.report_id, link.report_version) for f, link in rows]
+
+
+def mark(report_id: int) -> report_marks.Mark:
+    return report_marks.marks([store.get_report(report_id)])[report_id]
 
 
 def untraced(report_id: int, version: int = 1) -> list[str]:
@@ -388,6 +392,7 @@ def test_a_recognised_defect_takes_the_report_and_is_told_once(mocker):
     assert findings("id") == [(known,)]
     assert links("id") == [(known, report, 1)]
     assert run.stats["known"] == 1
+    assert mark(report).corrections == ("Il y a 98 comptes.",)
     with get_db() as session:
         assert audit_notify.untold(session, conversation) == []
 
@@ -443,6 +448,7 @@ def test_a_confirmed_defect_is_not_checked_again_and_a_doubt_does_not_erase_it(m
     assert models.checked == ["Le rapport annonce +21 %."]
     assert links("id") == [(known, report, 1)]
     assert findings("severity", "verification") == [("GRAVE", "confirmed")]
+    assert mark(report).errors == 1
 
 
 def test_only_the_first_of_two_findings_that_name_the_same_defect_takes_it(mocker):
@@ -515,6 +521,7 @@ def test_an_ignored_defect_the_auditor_recognises_marks_nothing(mocker):
     audit_reports.nightly(POLICY)
 
     assert links("id", "status") == [(known, "ignored", report, 1)]
+    assert (mark(report).errors, mark(report).warnings, mark(report).lesser) == (0, 0, 0)
 
 
 def test_a_defect_two_reports_carry_is_one_finding_told_once_that_marks_both(mocker):
@@ -697,6 +704,15 @@ def test_a_figure_is_found_whatever_the_marks_around_it(mocker, content, quote, 
     assert untraced(report) == [kept]
 
 
+def test_a_figure_quoted_otherwise_than_the_report_writes_it_is_counted_without_its_text(mocker):
+    report = make_report(make_conversation()[0])
+    Models(mocker, untraced={report: ["quatre-vingt-seize comptes"]})
+
+    audit_reports.nightly(POLICY)
+
+    assert mark(report).reading.endswith(f"{CLEAN} 1 chiffre n'a pas été retrouvé dans les données de la conversation.")
+
+
 @pytest.mark.parametrize("stranger", [True, False], ids=["report outside the batch", "report not finished"])
 def test_untraced_figures_are_only_those_of_a_report_that_was_read(mocker, stranger):
     report = make_report(make_conversation()[0])
@@ -708,6 +724,30 @@ def test_untraced_figures_are_only_those_of_a_report_that_was_read(mocker, stran
     assert untraced(report) == []
 
 
+CLEAN = "aucune erreur relevée dans le contenu."
+
+
+@pytest.mark.parametrize(
+    ("severity", "status", "told"),
+    [
+        ("GRAVE", "confirmé", "L'audit a relevé une erreur"),
+        ("CRITIQUE", None, "sans l'avoir vérifié"),
+        ("MOYEN", None, "aucune erreur grave relevée. 1 point de moindre importance a été noté."),
+        ("MINEUR", None, "aucune erreur grave relevée. 1 point de moindre importance a été noté."),
+    ],
+)
+def test_a_report_with_a_finding_never_passes_for_clean(mocker, severity, status, told):
+    conversation, (message,) = make_conversation()
+    report = make_report(conversation)
+    Models(mocker, found=[error(message, report, severity=severity)], status=status)
+
+    audit_reports.nightly(POLICY)
+
+    said = " ".join([mark(report).headline, mark(report).warning, mark(report).reading])
+    assert told in said
+    assert CLEAN not in said
+
+
 def test_a_serious_error_nobody_could_check_is_not_hidden_behind_the_minor_one_it_recognises(mocker):
     conversation, (message,) = make_conversation()
     known = known_finding(conversation, message, severity="MINEUR", verification="unverified")
@@ -716,6 +756,7 @@ def test_a_serious_error_nobody_could_check_is_not_hidden_behind_the_minor_one_i
 
     audit_reports.nightly(POLICY)
 
+    assert mark(report).warnings == 1
     assert findings("severity") == [("MINEUR",), ("GRAVE",)]
 
 
@@ -728,6 +769,18 @@ def test_a_known_minor_error_checked_as_serious_is_raised(mocker):
     audit_reports.nightly(POLICY)
 
     assert findings("id", "severity", "verification") == [(known, "GRAVE", "confirmed")]
+    assert mark(report).errors == 1
+
+
+def test_untraced_figures_never_pass_for_nothing(mocker):
+    report = make_report(make_conversation()[0])
+    Models(mocker, untraced={report: ["96 comptes"]})
+
+    audit_reports.nightly(POLICY)
+
+    assert mark(report).reading.endswith(
+        f"{CLEAN} 1 chiffre n'a pas été retrouvé dans les données de la conversation : «\u00a096 comptes\u00a0»."
+    )
 
 
 def test_an_answer_that_cannot_be_written_leaves_its_reports_due_and_the_night_goes_on(mocker):
@@ -747,11 +800,13 @@ def test_an_answer_that_cannot_be_written_leaves_its_reports_due_and_the_night_g
 
     assert (run.status, run.stats["read"], run.stats["failed"]) == ("closed", 1, 1)
     assert reads() == {(bad, 1): (2, False), (fine, 1): (1, True)}
+    assert mark(bad).reading == "Non audité."
 
     mocker.patch("web.audit_reports.record", record)
     audit_reports.nightly(POLICY)
 
     assert models.batches[-1] == [bad]
+    assert mark(bad).errors == 1
 
 
 def test_a_nul_character_in_an_answer_does_not_lose_the_finding(mocker):
@@ -844,6 +899,7 @@ def test_an_answer_that_points_nowhere_never_passes_for_a_clean_report(mocker, c
     audit_reports.nightly(POLICY)
 
     assert (findings(), reads()) == ([], {(report, 1): (2, False)})
+    assert mark(report).reading == "Non audité."
 
 
 def test_an_error_anchored_in_another_conversation_is_no_answer(mocker):

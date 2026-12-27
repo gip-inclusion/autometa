@@ -35,6 +35,17 @@
     <div class="container" style="padding: 1.5rem; height: 100%; overflow-y: auto;">
     <!-- Report detail view (server-side rendered) -->
     <div class="report-content" id="reportContent">
+      {% if audit_mark.errors or audit_mark.warnings %}
+      <div class="audit-banner audit-banner-report">
+        {% if audit_mark.errors %}<p><i class="ri-shield-check-line" aria-hidden="true"></i> <strong>{{ audit_mark.headline }}</strong></p>{% endif %}
+        {% if audit_mark.corrections %}<ul>{% for correction in audit_mark.corrections %}<li>{{ correction }}</li>{% endfor %}</ul>{% endif %}
+        {% if audit_mark.pending %}<p>{{ audit_mark.pending }}</p>{% endif %}
+        {% if audit_mark.warnings %}<p>{% if not audit_mark.errors %}<i class="ri-shield-check-line" aria-hidden="true"></i> {% endif %}{{ audit_mark.warning }}</p>{% endif %}
+      </div>
+      {% endif %}
+      {% if audit_mark.reading %}
+      <p class="audit-reading"><i class="{{ 'ri-shield-check-line' if audit_mark.read_at else 'ri-shield-line' }}" aria-hidden="true"></i> {{ audit_mark.reading }}</p>
+      {% endif %}
       <div class="event-block event-report">
         <div class="report-header" id="reportHeader">
           <div class="report-title">

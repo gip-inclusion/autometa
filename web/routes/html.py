@@ -15,7 +15,7 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import access, audit_notify, conversation_html, engine_limits, helpers, sharing, slack_ask
+from web import access, audit_notify, conversation_html, engine_limits, helpers, report_marks, sharing, slack_ask
 from web.can import can
 from web.database import store
 from web.deps import get_current_user, templates
@@ -403,11 +403,13 @@ def conversations(
     # Reports
     if show_reports:
         reports_with_tags = store.list_reports_with_tags(tag_names=active_tags or None, limit=100, query=q)
+        audit_marks = report_marks.marks(report for report, _ in reports_with_tags)
         for report, tags in reports_with_tags:
             report.tag_objects = tags
             items.append({
                 "type": "report",
                 "report": report,
+                "audit": audit_marks[report.id],
                 "tags": tags,
                 "icon": "ri-file-text-line",
                 "sort_date": report.updated_at,
