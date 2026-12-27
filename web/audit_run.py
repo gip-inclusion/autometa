@@ -72,6 +72,15 @@ class Policy:
     grouper_minutes: int = 30
     # Why: one batch a week is enough to see a miss rate build up over two months without doubling the consumption.
     second_look_conversations: int = 12
+    report_days: int = 90
+    # Why: the reports written before the audit read any are caught up over a few nights, within the shared usage.
+    reports_per_night: int = 15
+    # Why: a report is checked figure by figure; a batch holds few of them so that each gets its share of the reading.
+    reports_per_batch: int = 3
+    # Why: few reports may still make many batches, and the time limit of the task covers this many.
+    report_batches_per_night: int = 5
+    report_auditor_minutes: int = 20
+    report_verifier_minutes: int = 10
     source: str = "database"
 
 
@@ -322,19 +331,53 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
     return audit.checked(output.findings, {check.key: check for check in checks})
 
 
+def issues_by_code(session) -> dict[str, tuple[int, str]]:
+    return {
+        code: (issue_id, status)
+        for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
+    }
+
+
+def new_finding(
+    run: AuditRun, finding: audit.Finding, issue: tuple | None, author: str | None, said_at, origin: str = "audit"
+) -> AuditFinding:
+    """The row of a finding nobody had recorded, in the known issue its auditor put it in, if any."""
+    issue_id, issue_status = issue or (None, None)
+    return AuditFinding(
+        run_id=run.id,
+        conversation_id=finding.conversation_id,
+        message_id=finding.message_id,
+        message_at=said_at,
+        author_email=author,
+        criterion=finding.criterion,
+        cause=finding.cause,
+        severity=finding.severity,
+        verification=VERIFICATION[finding.verification],
+        description=finding.description,
+        evidence=finding.evidence,
+        action=finding.action,
+        correction=finding.correction,
+        origin=origin,
+        status=status_in(issue_status, finding.severity),
+        issue_id=issue_id,
+    )
+
+
 def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: dict, origin: str = "audit") -> dict:
     """Writes the findings that are new, in the window and on a known criterion; one already known may only be raised."""
     counts, attached = collections.Counter(), set()
     with get_db() as session:
         criteria = set(session.scalars(select(AuditCriterion.code)))
-        issues = {
-            code: (issue_id, status)
-            for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
-        }
+        issues = issues_by_code(session)
+        # Why: a run of reports puts several errors on one message and criterion, which this key would confuse.
         known = {
             f"{f.conversation_id}:{f.message_id}:{f.criterion}": f
             for f in session.scalars(
-                select(AuditFinding).where(AuditFinding.conversation_id.in_({f.conversation_id for f in findings}))
+                select(AuditFinding)
+                .join(AuditRun, AuditRun.id == AuditFinding.run_id)
+                .where(
+                    AuditFinding.conversation_id.in_({f.conversation_id for f in findings}), AuditRun.kind != "reports"
+                )
             )
         }
         for finding in map(audit.masked, findings):
@@ -345,25 +388,15 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
             if not in_window or finding.criterion not in criteria:
                 counts["rejected"] += 1
                 continue
-            issue_id, issue_status = issues.get(finding.issue, (None, None))
-            known[finding.key] = AuditFinding(
-                run_id=run.id,
-                conversation_id=finding.conversation_id,
-                message_id=finding.message_id,
-                message_at=dates.get(finding.message_id),
-                author_email=authors.get(finding.conversation_id),
-                criterion=finding.criterion,
-                cause=finding.cause,
-                severity=finding.severity,
-                verification=VERIFICATION[finding.verification],
-                description=finding.description,
-                evidence=finding.evidence,
-                action=finding.action,
-                correction=finding.correction,
-                origin=origin,
-                status=status_in(issue_status, finding.severity),
-                issue_id=issue_id,
+            known[finding.key] = new_finding(
+                run,
+                finding,
+                issues.get(finding.issue),
+                authors.get(finding.conversation_id),
+                dates.get(finding.message_id),
+                origin,
             )
+            issue_id = known[finding.key].issue_id
             session.add(known[finding.key])
             counts["recorded"] += 1
             counts["attached"] += issue_id is not None

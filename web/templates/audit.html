@@ -209,7 +209,7 @@
           </p>
           {% for f in findings %}
           <details class="audit-item" id="finding-{{ f.id }}"
-                   data-search="{{ [f.author_email or '', f.title or '', f.conversation_id, f.criterion, f.description, f.evidence, f.action, f.correction] | join(' ') | lower }}">
+                   data-search="{{ [f.author_email or '', f.title or '', f.conversation_id, f.criterion, f.description, f.evidence, f.action, f.correction, f.reports | map(attribute='title') | join(' ')] | join(' ') | lower }}">
             <summary>
               <div class="audit-item-head">
                 <span class="audit-pill audit-pill-{{ f.severity | lower }}">{{ f.severity }}</span>
@@ -221,6 +221,7 @@
               <div class="audit-item-meta">
                 <span><i class="ri-user-line"></i> {{ f.author_email.split("@")[0] if f.author_email else "auteur inconnu" }}</span>
                 <a href="/c/{{ f.conversation_id }}"><i class="ri-chat-3-line"></i> {{ (f.title or f.conversation_id) | truncate(70) }}</a>
+                {% for report in f.reports %}<a href="/rapports/{{ report.id }}"><i class="ri-file-text-line"></i> Rapport « {{ report.title | truncate(70) }} », version {{ report.version }}</a>{% endfor %}
                 <span>{{ verifications[f.verification] }}</span>
                 <span class="audit-pill audit-pill-{{ f.status }}">{{ statuses[f.status] }}</span>
                 {% if f.issue %}<a href="/audit?issue={{ f.issue }}#issue-{{ f.issue }}" title="{{ f.issue_title }}"><i class="ri-stack-line"></i> problème {{ f.issue }}</a>{% else %}<span title="Aucun problème ne regroupe encore cet incident">non regroupé</span>{% endif %}
@@ -351,7 +352,7 @@
           <div class="audit-item" data-search="{{ ['run ' ~ r.id, r.summary] | join(' ') | lower }}">
             <div class="audit-item-head">
               <strong><a href="/audit/findings?run={{ r.id }}" {{ boost }}>Run {{ r.id }}</a></strong>
-              <span class="audit-item-what">{{ {"daily": "quotidien", "weekly": "hebdomadaire"}[r.kind] }}</span>
+              <span class="audit-item-what">{{ {"daily": "quotidien", "weekly": "hebdomadaire", "reports": "rapports"}[r.kind] }}</span>
               {% if not r.audited %}<span class="audit-pill audit-pill-ignored">non audité</span>{% endif %}
               {% if r.status == "running" %}<span class="audit-pill audit-pill-watched">en cours</span>{% endif %}
               {% if r.status == "incomplete" %}<span class="audit-pill audit-pill-grave" title="{{ r.error or '' }}">incomplet, repris la nuit prochaine</span>{% endif %}
@@ -359,7 +360,15 @@
             </div>
             {% if r.summary %}<div class="audit-item-text">{{ r.summary }}</div>{% endif %}
             <div class="audit-item-meta mt-1">
+              {% if r.kind == "reports" %}
+              <span>{{ r.stats.read or 0 }} rapport{{ "s" if (r.stats.read or 0) > 1 }} lu{{ "s" if (r.stats.read or 0) > 1 }} sur {{ r.stats.reports or r.batches | sum(attribute="reports", start=[]) | length }}</span>
+              {% if r.stats.known %}<span>{{ r.stats.known }} incident{{ "s" if r.stats.known > 1 }} déjà connu{{ "s" if r.stats.known > 1 }}</span>{% endif %}
+              {% if r.stats.failed %}<span>{{ r.stats.failed }} en échec</span>{% endif %}
+              {% if r.stats.given_up %}<span>{{ r.stats.given_up }} abandonné{{ "s" if r.stats.given_up > 1 }}, non audité{{ "s" if r.stats.given_up > 1 }}</span>{% endif %}
+              {% if r.error %}<span>{{ r.error }}</span>{% endif %}
+              {% else %}
               <span>messages {{ r.after_message_id + 1 }} à {{ r.last_message_id }}</span>
+              {% endif %}
               {% if r.conversations is not none %}<span>{{ r.conversations }} conversations</span>{% endif %}
               {% if r.kind == "weekly" %}
               {% set grouping = r.stats.get("grouping", {}) %}{% set look = r.stats.get("second_look", {}) %}
@@ -486,7 +495,8 @@ async function auditNotice(button) {
   // Why: la marque que voient les lecteurs de la conversation est la correction que l'admin garde ici, pas celle du modèle.
   const corrections = draft.findings.map(finding => {
     const field = Object.assign(document.createElement('input'), { className: 'form-control form-control-sm', value: finding.correction });
-    const label = Object.assign(document.createElement('p'), { textContent: `Correction marquée dans la conversation pour « ${finding.description} »` });
+    const reports = finding.reports.length ? ` et montrée à tous sur ${finding.reports.length > 1 ? 'les rapports' : 'le rapport'} ${finding.reports.join(', ')}` : '';
+    const label = Object.assign(document.createElement('p'), { textContent: `Correction marquée dans la conversation${reports} pour « ${finding.description} »` });
     return { id: finding.id, label, field };
   });
   const send = Object.assign(document.createElement('button'), { className: 'btn btn-sm btn-primary', type: 'button', textContent: 'Envoyer' });

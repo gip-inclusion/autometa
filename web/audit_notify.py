@@ -1,13 +1,16 @@
 """Telling the author of a conversation what the audit found wrong in it: a Slack message, and a mark in the conversation."""
 
+from collections import defaultdict
+from collections.abc import Iterable
+
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from lib import slack
 from web import audit, config
 from web.db import get_db
-from web.models import AuditCriterion, AuditFinding, AuditSend, Conversation
+from web.models import AuditCriterion, AuditFinding, AuditFindingReport, AuditSend, Conversation, Report
 
 
 def personal_data(session) -> set[str]:
@@ -38,11 +41,33 @@ def untold(session, conversation_id: str) -> list[AuditFinding]:
     return [finding for finding in rows if correctable(finding, personal)]
 
 
-def wording(conversation_id: str, title: str, findings: list[AuditFinding]) -> str:
+def reports_of(session, finding_ids: Iterable[int]) -> dict[int, list]:
+    """The reports each finding is in: (id, title, last version read)."""
+    found = defaultdict(list)
+    rows = session.execute(
+        select(
+            AuditFindingReport.finding_id,
+            Report.id,
+            Report.title,
+            func.max(AuditFindingReport.report_version).label("version"),
+        )
+        .join(Report, Report.id == AuditFindingReport.report_id)
+        .where(AuditFindingReport.finding_id.in_(list(finding_ids)))
+        .group_by(AuditFindingReport.finding_id, Report.id)
+        .order_by(Report.id)
+    )
+    for row in rows:
+        found[row.finding_id].append(row)
+    return found
+
+
+def wording(conversation_id: str, title: str, findings: list[AuditFinding], reports: dict[int, list]) -> str:
     """Autometa says in the third person what it got wrong and what is right; never « je »."""
     lines = [f"Autometa s'est trompé dans la conversation « {title} » : {config.PROD_URL}/c/{conversation_id}", ""]
     for finding in findings:
-        lines += [f"• {finding.description}", f"  Ce qui est juste : {finding.correction}", ""]
+        lines += [f"• {finding.description}", f"  Ce qui est juste : {finding.correction}"]
+        lines += [f"  Dans le rapport : {config.PROD_URL}/rapports/{report.id}" for report in reports[finding.id]]
+        lines += [""]
     return "\n".join([*lines, f"Pour en discuter : {config.AUDIT_DISCUSSION_CHANNEL}."])
 
 
@@ -75,11 +100,20 @@ def notice(conversation_id: str) -> dict:
         author = conversation.user_id if conversation else findings[0].author_email
         kind, _ = destination(conversation, author)
         title = (conversation.title if conversation else None) or conversation_id
+        reports = reports_of(session, [f.id for f in findings])
         return {
             "kind": kind,
             "recipient": author,
-            "findings": [{"id": f.id, "description": f.description, "correction": f.correction} for f in findings],
-            "text": wording(conversation_id, title, findings),
+            "findings": [
+                {
+                    "id": f.id,
+                    "description": f.description,
+                    "correction": f.correction,
+                    "reports": [report.id for report in reports[f.id]],
+                }
+                for f in findings
+            ],
+            "text": wording(conversation_id, title, findings, reports),
         }
 
 
