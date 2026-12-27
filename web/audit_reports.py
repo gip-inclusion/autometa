@@ -191,11 +191,11 @@ def open_run(policy: Policy) -> AuditRun | None:
 def updates(call: str, report_id: str) -> bool:
     """Whether a tool call runs save_report to update this report, or one a shell variable names."""
     try:
-        command = json.loads(call)["input"]["command"]
-    except json.JSONDecodeError, KeyError, TypeError:
+        command = json.loads(call)["input"]["command"].replace("\\\n", " ")
+    except json.JSONDecodeError, KeyError, TypeError, AttributeError:
         logger.debug("audit: a tool call holds no command")
         return False
-    return bool({report_id, "$"} & set(UPDATE_CALL.findall(command.replace("\\\n", " "))))
+    return bool({report_id, "$"} & set(UPDATE_CALL.findall(command)))
 
 
 def updated_in(session, since: datetime, last: int) -> dict[int, list[str]]:

@@ -68,7 +68,7 @@ def make_report(conversation_id: str | None, days_ago: float = 1, content="96 co
 
 
 def make_update(
-    report_id: int, *before: str, version=2, command: str | None = None, linked=True, forked_from=None
+    report_id: int, *before: str, version=2, command: str | list | None = None, linked=True, forked_from=None
 ) -> tuple[str, list[int]]:
     """A conversation that ran `command`, by default the update of a report, and got the output of an update."""
     command = command or f"python skills/save_report/scripts/save_report.py --file /tmp/a.md --report-id {report_id}"
@@ -631,6 +631,14 @@ def test_only_the_output_of_an_update_ties_a_conversation_to_a_report(mocker, co
     audit_reports.nightly(POLICY)
 
     assert (f"tx/{other}.md" in models.files) is tied
+
+
+def test_a_call_whose_command_is_no_text_does_not_stop_the_night(mocker):
+    report = make_report(make_conversation()[0])
+    make_update(report, command=["save_report"])
+    Models(mocker)
+
+    assert audit_reports.nightly(POLICY).stats["read"] == 1
 
 
 def test_a_page_read_beside_an_update_that_failed_ties_nothing(mocker):
