@@ -41,7 +41,7 @@ from web.stores.turns import (
     Turn,
 )
 
-from . import complexity, config, memory_guard, session_sync, uploads
+from . import complexity, config, memory_guard, memory_introspect, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -315,13 +315,37 @@ class TaskRunner:
         await pubsub.subscribe(f"{PREFIX}:conv:{conv_id}")
         return pubsub
 
+    def has_room(self) -> bool:
+        """Vrai si un tour de plus peut partir : sous le plafond et, si un autre joue déjà, avec assez de mémoire."""
+        if len(self._running) >= config.MAX_CONCURRENT_AGENTS:
+            return False
+        pressure = memory_introspect.container_pressure() if self._running else None
+        if pressure is None:
+            return True
+        used, limit = pressure
+        guard = limit * config.MEMORY_GUARD_THRESHOLD
+        # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
+        # fixes que la mémoire remplace ; un de plus n'attend que si les 230 Mio que prend un agent à son démarrage
+        # menaient au seuil où le garde-fou tue le plus gros, donc le tour d'une autre personne.
+        if len(self._running) < 4 and limit > 1536 * memory_guard.MIB:
+            return used + 230 * memory_guard.MIB < guard
+        # Why: un agent prend jusqu'à 380 Mio (mesuré le 25/12/2026), par à-coups : son démarrage, puis chaque outil
+        # qu'il lance. Un tour garde donc la part que son agent n'occupe pas encore ; toute, si son moteur n'a pas de
+        # processus (en préparation, passage au secours, CLI relancé), sinon des agents légers grossiraient ensemble
+        # jusqu'au seuil où le garde-fou en tue un.
+        agent = 380 * memory_guard.MIB
+        taken = {conv: size for size, _, conv in memory_guard.agents([get_agent(name) for name in engines()])}
+        playing = [running.turn.conversation_id for running in self._running.values()]
+        expected = used + sum(max(0, agent - taken.get(conv, 0)) for conv in playing)
+        return expected < limit * 0.70 and expected + agent < guard
+
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
         while True:
             try:
                 self._wake.clear()
                 turn = None
-                if len(self._running) < config.MAX_CONCURRENT_AGENTS:
+                if self.has_room():
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
