@@ -5676,60 +5676,60 @@ body.no-sidebar .section-header .container-fluid {
 
   .menu-folded {
     --sidebar-width: 4rem;
+  }
 
-    .sidebar-header {
-      flex-direction: column;
-      gap: 0.75rem;
-      padding-inline: 0;
-    }
+  .menu-folded .sidebar-header {
+    flex-direction: column;
+    gap: 0.75rem;
+    padding-inline: 0;
+  }
 
-    .menu-fold i {
-      transform: scaleX(-1);
-    }
+  .menu-folded .menu-fold i {
+    transform: scaleX(-1);
+  }
 
-    .sidebar-conversations,
-    .sidebar-tools {
-      display: none;
-    }
+  .menu-folded .sidebar-conversations,
+  .menu-folded .sidebar-tools {
+    display: none;
+  }
 
-    .sidebar-nav .nav-link {
-      justify-content: center;
-      padding-inline: 0;
-      /* Why: evens out the border that marks the active link on the left. */
-      border-right: 3px solid transparent;
-    }
+  .menu-folded .sidebar-nav .nav-link {
+    justify-content: center;
+    padding-inline: 0;
+    /* Why: evens out the border that marks the active link on the left. */
+    border-right: 3px solid transparent;
+  }
 
-    .sidebar-nav .nav-link i {
-      font-size: 1.25rem;
-    }
+  .menu-folded .sidebar-nav .nav-link i {
+    font-size: 1.25rem;
+  }
 
-    /* Why: a link's words are its tooltip, for the pointer and the keyboard; fixed, they leave the rail, which clips
-       what it holds. */
-    .sidebar-brand span,
-    .sidebar-nav .nav-link span {
-      position: fixed;
-      left: calc(var(--sidebar-width) + 0.25rem);
-      padding: 0.25rem 0.5rem;
-      border-radius: 0.25rem;
-      background: var(--bs-gray-900);
-      color: white;
-      font-size: 0.8125rem;
-      font-weight: 500;
-      line-height: 1.4;
-      white-space: nowrap;
-      opacity: 0;
-      pointer-events: none;
-    }
+  /* Why: a link's words are its tooltip, for the pointer and the keyboard; fixed, they leave the rail, which clips
+     what it holds. */
+  .menu-folded .sidebar-brand span,
+  .menu-folded .sidebar-nav .nav-link span {
+    position: fixed;
+    left: calc(var(--sidebar-width) + 0.25rem);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+    background: var(--bs-gray-900);
+    color: white;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+  }
 
-    .sidebar-brand:is(:hover, :focus-visible) span,
-    .sidebar-nav .nav-link:is(:hover, :focus-visible) span {
-      opacity: 1;
-    }
+  .menu-folded .sidebar-brand:is(:hover, :focus-visible) span,
+  .menu-folded .sidebar-nav .nav-link:is(:hover, :focus-visible) span {
+    opacity: 1;
+  }
 
-    /* Why: what these titles head takes the whole width; a centred title would leave the edge as the page widens. */
-    :is(#section-explorations, #section-rechercher, #section-dashboards) .section-header .container {
-      max-width: none;
-    }
+  /* Why: what these titles head takes the whole width; a centred title would leave the edge as the page widens. */
+  .menu-folded :is(#section-explorations, #section-rechercher, #section-dashboards) .section-header .container {
+    max-width: none;
   }
 }
 
