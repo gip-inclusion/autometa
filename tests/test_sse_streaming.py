@@ -149,6 +149,30 @@ def test_the_stream_of_a_finished_conversation_brings_what_the_page_lacks_then_d
     assert (events[0]["data"]["settled"], events[0]["data"]["running"]) == (last, False)
 
 
+@pytest.mark.parametrize(
+    ("outcome", "reader", "from_slack", "retry"),
+    [
+        ("failed", "test@example.com", False, True),
+        ("failed", "other@example.com", False, False),
+        ("failed", "test@example.com", True, False),
+        ("stopped", "test@example.com", False, False),
+    ],
+    ids=["failed", "failed, for someone who only reads", "failed, from Slack", "stopped"],
+)
+def test_the_end_of_a_failed_turn_offers_to_ask_again_to_who_may_write(app, client, outcome, reader, from_slack, retry):
+    from web.database import store
+
+    conv = store.create_conversation(
+        user_id="test@example.com", slack_thread=("C0RETRY", "1.0") if from_slack else None
+    )
+    store.start_turn(conv.id, "Hello agent")
+    store.close_turn(conv.id, outcome)
+
+    response = client.get(f"/api/conversations/{conv.id}/stream", headers={"X-Forwarded-Email": reader})
+
+    assert _parse_sse_events(response.content)[-1]["data"]["retry"] is retry
+
+
 def test_sse_format_stream_ends_with_done(app, client, conversation):
     """SSE stream must end with a done event."""
     t = _simulate_pm(conversation.id, [("assistant", "Hello")])

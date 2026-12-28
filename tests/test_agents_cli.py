@@ -591,6 +591,7 @@ def test_send_message_restores_the_text_when_the_turn_actually_succeeded(stub_co
     "after_quote",
     [
         f"{_emit_assistant('Je continue mon analyse.')}\nexit 1",
+        "exit 143",
         "kill -TERM $$",
     ],
 )
@@ -769,6 +770,24 @@ def test_a_cli_killed_by_the_system_says_so_and_logs_the_container_memory(stub_c
     assert "'oom_kill': '1'" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("ending", "said"),
+    [
+        ("kill -TERM $$", "(signal 15, SIGTERM), probablement parce que le serveur redémarrait"),
+        ("exit 143", "(signal 15, SIGTERM), probablement parce que le serveur redémarrait"),
+        ("exit 137", "(signal 9, SIGKILL), probablement faute de mémoire"),
+    ],
+)
+def test_a_cli_stopped_from_outside_names_the_likely_cause_whatever_way_it_reports_the_signal(
+    stub_config, mocker, ending, said
+):
+    mocker.patch("web.agents.cli.memory_introspect.container_memory", return_value=MEMOIRE)
+    stub_config(ending)
+    messages = collect_messages(make_backend())
+    assert messages[-1].type == "error"
+    assert said in messages[-1].content
+
+
 def test_a_cli_we_cancelled_is_not_reported_as_killed_by_the_system(stub_config, mocker):
     container_memory = mocker.patch("web.agents.cli.memory_introspect.container_memory")
     stub_config("kill -TERM $$")
@@ -778,6 +797,23 @@ def test_a_cli_we_cancelled_is_not_reported_as_killed_by_the_system(stub_config,
     assert "Process exited with code -15" in messages[-1].content
     container_memory.assert_not_called()
     assert backend._cancelled == set()
+
+
+def test_a_system_kill_after_a_cancel_whose_stream_was_closed_early_is_still_reported(stub_config, mocker):
+    mocker.patch("web.agents.cli.memory_introspect.container_memory", return_value=MEMOIRE)
+    backend = make_backend()
+    stub_config(f"{ASSISTANT_LINE}\nsleep 30")
+
+    async def cancelled_then_closed():
+        stream = backend.send_message(conversation_id="c1", message="salut", history=[])
+        await anext(stream)
+        await backend.cancel("c1")
+        await stream.aclose()
+
+    asyncio.run(cancelled_then_closed())
+    stub_config("kill -KILL $$")
+
+    assert "tué par le système (signal 9" in collect_messages(backend)[-1].content
 
 
 def test_cancel_marks_the_conversation_as_cancelled_by_us(mocker):
