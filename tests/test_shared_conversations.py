@@ -203,6 +203,35 @@ def test_relaunch_no_relaunch_when_last_message_is_assistant(app, guest_client, 
     assert 'id="relaunchBtn"' not in response.text
 
 
+@pytest.mark.parametrize(
+    ("access", "from_slack", "outcome", "shown"),
+    [
+        ("shared", False, "failed", True),
+        ("shared", False, "clean", False),
+        ("shared", False, "stopped", False),
+        ("shared", True, "failed", False),
+        ("open", False, "failed", False),
+    ],
+    ids=["failed", "answered", "stopped", "from Slack", "the admin can write"],
+)
+def test_an_admin_who_cannot_write_may_relaunch_a_turn_closed_on_a_note(
+    app, guest_client, access, from_slack, outcome, shown
+):
+    from web.database import store
+
+    conv = store.create_conversation(
+        user_id="owner@example.com", slack_thread=("C0RELAUNCH", "1.0") if from_slack else None
+    )
+    store.start_turn(conv.id, "Do the thing please")
+    store.close_turn(conv.id, outcome, note="*Une note.*")
+    store.update_conversation(conv.id, access=access)
+
+    page = guest_client.get(f"/c/{conv.id}", headers={"X-Forwarded-Email": "admin@localhost"}).text
+
+    assert ('id="relaunchBtn"' in page) is shown
+    assert ('id="chatInput"' in page) is (access == "open")
+
+
 def test_relaunch_api_works_for_admin(app, guest_client, stuck_conversation):
     """Admin can relaunch via API."""
     response = guest_client.post(

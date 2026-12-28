@@ -89,6 +89,20 @@ def test_a_clean_end_sends_the_waiting_messages_in_one_more_turn(sends, redis):
     assert outcomes(conv_id) == ["clean", "clean"]
 
 
+def test_an_end_without_an_answer_says_so_and_still_sends_the_waiting_messages(sends, redis):
+    conv_id = start("[silent] q0", "q1")
+
+    asyncio.run(run_until_done(TaskRunner(), redis, conv_id, "[silent] q0"))
+
+    assert [(m.type, m.content.strip()) for m in store.get_conversation(conv_id).messages] == [
+        ("user", "[silent] q0"),
+        ("assistant", "*L'agent a terminé sans écrire de réponse.*"),
+        ("user", "q1"),
+        ("assistant", "Réponse factice : q1"),
+    ]
+    assert outcomes(conv_id) == ["empty", "clean"]
+
+
 @pytest.mark.parametrize(
     ("question", "outcome"),
     [("[error] q0", "failed"), ("[limit] q0", "limit"), ("[tools:3] q0", "budget")],
