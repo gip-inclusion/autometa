@@ -666,14 +666,13 @@ def test_a_model_call_records_the_usage_it_announces(mocker, tmp_path):
 
 def test_a_model_call_that_times_out_still_records_the_usage_it_announced(mocker, tmp_path):
     usage = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {}}}
-    cli = tmp_path / "claude"
-    cli.write_text(f"#!/bin/sh\nprintf '%s\\n\\303' '{json.dumps(usage)}'\nexec sleep 30\n")
-    cli.chmod(0o755)
-    mocker.patch("web.audit_run.config.CLAUDE_CLI", str(cli))
+    # Why: the output comes as bytes, here cut inside a character.
+    written = json.dumps(usage).encode() + b"\n\xc3"
+    mocker.patch("web.audit_run.subprocess.run", side_effect=subprocess.TimeoutExpired("claude", 300, output=written))
     record = mocker.patch("web.audit_run.engine_limits.record_usage")
 
     with pytest.raises(subprocess.TimeoutExpired):
-        audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 1 / 60)
+        audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
 
     record.assert_called_once_with(usage)
 
