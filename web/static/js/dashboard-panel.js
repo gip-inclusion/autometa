@@ -7,7 +7,7 @@
  *             render.js (showError), stream.js (currentConversationId, turnState)
  */
 
-let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, aside }
+let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, lacks, aside }
 let targetedTogether = 0; // how many dashboards the running request changes, when they are several
 let panelMoves = 0; // how many times what is open changed, or the agent chose what to open
 let dashboardLook = null; // the timer of the next look at what is served
@@ -33,13 +33,7 @@ function dashboardStorageKey(convId) {
 function displayedDashboard() {
   const opened = openedDashboard;
   if (!opened) return undefined;
-  let state = opened.state;
-  try {
-    if (opened.frame) state = changedInDashboard(opened);
-  } catch (error) {
-    // Why: a page gone elsewhere cannot be read; the message leaves with what was last known of it.
-    console.warn('Dashboard not readable:', error);
-  }
+  const state = lastState(opened);
   const said = state ? describeDashboard(state) : [];
   return {
     slug: opened.slug,
@@ -51,6 +45,18 @@ function displayedDashboard() {
 }
 
 /**
+ * What its reader set in the open dashboard; what was last known of it when its page went elsewhere, unreadable
+ */
+function lastState(opened) {
+  try {
+    if (opened.frame) return changedInDashboard(opened);
+  } catch (error) {
+    console.warn('Dashboard not readable:', error);
+  }
+  return opened.state;
+}
+
+/**
  * What the message being written says of the open dashboard; nothing while it is set aside
  */
 function dashboardOfMessage() {
@@ -58,13 +64,23 @@ function dashboardOfMessage() {
 }
 
 /**
- * What a question asked again says of the open dashboard: something only if that is the one it was asked about
+ * The address of what a message says of a dashboard, as its mention links to it: its variant, but none of its filters
+ */
+function mentionedAddress({ slug, params }) {
+  const variant = params.find(([name, value]) => name === 'q' && /^[a-z0-9-]{1,64}$/.test(value))?.[1];
+  return dashboardBase(slug) + (variant ? `?q=${variant}` : '');
+}
+
+/**
+ * What a question asked again says of the open dashboard: something only if that is the one it was asked about, in the
+ * same variant
  */
 function dashboardAskedAbout(question) {
   const mention = question?.nextElementSibling;
   const link = mention?.matches('.event-dashboard_context') ? mention.querySelector('a') : null;
-  const slug = question?.dataset.dashboard ?? link?.pathname.split('/')[2];
-  return slug && openedDashboard?.slug === slug ? displayedDashboard() : null;
+  const address = question?.dataset.dashboard ?? link?.getAttribute('href');
+  const displayed = address && displayedDashboard();
+  return displayed && mentionedAddress(displayed) === address ? displayed : null;
 }
 
 /**
@@ -168,7 +184,13 @@ function isHeldByReader(opened) {
 
 // Why: what they are writing there is not worth less than what a link, or the agent, would show in its place.
 function isBeingWritten(opened) {
-  return Boolean(opened?.frame && (isHeldByReader(opened) || draftsOf(opened.frame).length));
+  try {
+    return Boolean(opened?.frame && (isHeldByReader(opened) || draftsOf(opened.frame).length));
+  } catch (error) {
+    // Why: a page gone to another site cannot be read, and holds nothing of the dashboard any more.
+    console.warn('Dashboard not readable:', error);
+    return false;
+  }
 }
 
 function isDashboardKnown(opened = openedDashboard) {
@@ -279,13 +301,23 @@ function dashboardNote(text, { offer = false, anyway = false } = {}) {
 }
 
 /**
+ * Name what its reader had set in a dashboard and that could not be put back; '' for nothing
+ */
+function sayLacks({ lacks = [] }) {
+  const names = [...new Set(lacks)];
+  if (!names.length) return '';
+  const more = names.length > 3 ? ` et ${names.length - 3} de plus` : '';
+  return `${names.length > 1 ? 'Filtres non remis' : 'Filtre non remis'} : ${names.slice(0, 3).join(', ')}${more}`;
+}
+
+/**
  * Open a dashboard beside the conversation. Resolves to whether it is one the server knows.
  */
 async function openDashboard(
   slug,
   { title = '', search = '', hash = '', state = null, view = 'conversation', known, aside } = {},
 ) {
-  const opened = { slug, title, search, state, aside, frame: null, busy: true };
+  const opened = { slug, title, search, hash, state, aside, frame: null, busy: true };
   clearDashboardStage();
   openedDashboard = opened;
   putInAddress(slug, shownVariant());
@@ -314,9 +346,10 @@ async function openDashboard(
   }
   keepOpenedDashboard();
 
+  const path = state?.path?.startsWith(dashboardBase(slug)) ? state.path : dashboardBase(slug);
   try {
     const { frame, still } = await loadDashboardFrame(
-      dashboardBase(slug) + (state?.search ?? search) + (state?.hash ?? hash),
+      path + (state?.search ?? search) + (state?.hash ?? hash),
       opened.title,
       followShownPage,
     );
@@ -324,15 +357,14 @@ async function openDashboard(
     // Why: a page opened for the first time is shown at once; one that is put back as it was, once it is.
     if (state && [...state.set, ...state.pressed, ...state.turned, ...state.scroll].some(Boolean)) {
       await still;
-      await restoreDashboard(frame, state);
-      await stillDashboard(frame);
+      opened.lacks = await restoreDashboard(frame, state);
       if (openedDashboard !== opened) return true;
       scrollDashboard(frame, state.scroll);
     }
     opened.frame = frame;
     frame.inert = false;
     frame.classList.add('is-shown');
-    dashboardNote('');
+    dashboardNote(sayLacks(opened));
     followShownPage(frame);
     await still;
   } catch (error) {
@@ -341,6 +373,14 @@ async function openDashboard(
   }
   opened.busy = false;
   return true;
+}
+
+/**
+ * Open again a dashboard that did not load
+ */
+function reopenDashboard({ slug, title, search, hash, state, aside }, known) {
+  const view = document.getElementById('section-explorations').dataset.view;
+  return openDashboard(slug, { title, search, hash, state, aside, view, known });
 }
 
 /**
@@ -359,7 +399,8 @@ async function followShownPage(frame) {
   const slug = pathname.match(DASHBOARD_PATH)?.[1];
   if (!slug || slug === opened.slug) return putInAddress(opened.slug, shownVariant());
   const view = document.getElementById('section-explorations').dataset.view;
-  if (!(await openDashboard(slug, { search, hash, view }))) showError('Ce tableau de bord est introuvable.');
+  const { aside } = opened;
+  if (!(await openDashboard(slug, { search, hash, view, aside }))) showError('Ce tableau de bord est introuvable.');
 }
 
 function clearDashboardStage() {
@@ -385,8 +426,9 @@ function closeDashboard() {
 function keepOpenedDashboard() {
   const opened = openedDashboard;
   if (!opened || !currentConversationId) return;
+  const known = lastState(opened);
+  opened.state = known && toPutBack(known);
   try {
-    if (opened.frame) opened.state = toPutBack(changedInDashboard(opened));
     const { slug, title, search, state, aside } = opened;
     sessionStorage.setItem(
       dashboardStorageKey(currentConversationId),
@@ -472,9 +514,14 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
-    if (!asks && address.searchParams.get('q') === shownVariant()) return showDashboardView('dashboard');
-    if (isBeingWritten(openedDashboard)) return window.open(link.href, '_blank');
+    if (!asks && address.searchParams.get('q') === shownVariant()) {
+      setDashboardAside(false);
+      showDashboardView('dashboard');
+      if (!openedDashboard.frame && !openedDashboard.busy) reopenDashboard(openedDashboard);
+      return;
+    }
   }
+  if (isBeingWritten(openedDashboard)) return window.open(link.href, '_blank');
   const known = await servedDashboard(slug);
   if (!link.isConnected) return;
   if (!known?.missing) {
@@ -518,10 +565,13 @@ document.addEventListener('visibilitychange', () => {
 async function watchDashboard() {
   const opened = openedDashboard;
   if (!opened) return;
-  if (opened.busy || !isDashboardKnown(opened)) {
-    if (opened.busy || opened.frame) lookAtDashboard();
+  if (!opened.busy && !opened.frame) {
+    const served = await servedDashboard(opened.slug);
+    const mended = served?.files && JSON.stringify(served.files) !== opened.print;
+    if (openedDashboard === opened && mended) await reopenDashboard(opened, served);
     return;
   }
+  if (opened.busy || !isDashboardKnown(opened)) return lookAtDashboard();
   opened.busy = true;
   try {
     const served = await servedDashboard(opened.slug);
@@ -591,7 +641,7 @@ async function updateDashboard(opened, served) {
   else if (!(await swapFrames(opened))) return false;
   if (openedDashboard !== opened) return false;
   opened.files = served.files;
-  dashboardNote('');
+  dashboardNote(sayLacks(opened));
   return true;
 }
 
@@ -658,13 +708,13 @@ async function swapFrames(opened) {
     // Why: the reader may go on using the page shown meanwhile; what they set last is what the new one takes.
     let applied = null;
     let state = null;
+    let lacks = [];
     for (let round = 0; round < 3 && openedDashboard === opened; round++) {
       state = toPutBack(changedInDashboard(opened));
       const set = JSON.stringify([state.set, state.pressed, state.turned]);
       if (set === applied) break;
       applied = set;
-      await restoreDashboard(frame, state);
-      await stillDashboard(frame);
+      lacks = await restoreDashboard(frame, state);
     }
     const stays = openedDashboard === opened && dashboardRecords.get(old) === record;
     if (stays && opened.asked && mayPersist(opened) && fieldBeingUsed(old)) opened.asked = false;
@@ -689,7 +739,8 @@ async function swapFrames(opened) {
     frame.inert = false;
     old.inert = true;
     old.classList.replace('is-shown', 'is-leaving');
-    opened.frame = frame;
+    // Why: whoever asked for the new version all the same was told what it loses.
+    Object.assign(opened, { frame, lacks: opened.warned ? [] : lacks });
     if (key) {
       const same = dashboardControls(frame.contentDocument).find((found) => found.key === key);
       same?.control.focus({ preventScroll: true });
