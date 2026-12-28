@@ -1,11 +1,15 @@
 """Le tableau de bord ouvert à côté de la conversation quand un message part : gardé en JSON sous la question, puis dit à l'agent."""
 
 import json
+import re
 
 from lib import prompts
 from lib.variants import KEY_RE
-from web.redaction import redact
+from web.redaction import SENSITIVE_NAME, redact
 from web.stores.dashboards import NamedDashboard
+
+# Why: l'étiquette d'un champ est écrite pour son lecteur, en français.
+SECRET_LABEL = re.compile(rf"{SENSITIVE_NAME}|(?i:(?:.*_)?(?:mot_de_passe|jeton|clé_(?:d_)?api|clé_secrète)(?:_.*)?)")
 
 
 def line(value: object, limit: int) -> str:
@@ -16,11 +20,17 @@ def line(value: object, limit: int) -> str:
     return whole if len(whole) <= limit else f"{whole[:limit]}…"
 
 
+def says_secret(name: str) -> bool:
+    """Si un nom de paramètre ou l'étiquette d'un champ annonce un secret."""
+    return bool(SECRET_LABEL.fullmatch(re.sub(r"\W+", "_", name).strip("_")))
+
+
 def pairs(found: object) -> list[tuple[str, str]]:
     """Les vingt premiers couples (nom, valeur) lisibles de ce que la page envoie."""
     listed = found if isinstance(found, list) else []
     read = [(line(p[0], 80), line(p[1], 200)) for p in listed[:20] if isinstance(p, list) and len(p) == 2]
-    return [(name, value) for name, value in read if name and value]
+    # Why: dit à part de son nom, un secret de forme quelconque ne se reconnaît plus.
+    return [(name, "***" if says_secret(name) else value) for name, value in read if name and value]
 
 
 def attached(dashboard: NamedDashboard, page: dict, author: str) -> str:
