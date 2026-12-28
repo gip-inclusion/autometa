@@ -150,12 +150,12 @@ def test_the_keyboard_goes_through_the_rail_and_unfolds_it(visit, page: Page, da
     visit(f"/c/new?tdb={dashboard}")
     expect_folded(page)
 
-    links = ["/c/new", "/conversations?show=convos", "/conversations?show=reports", "/dashboards"]
-    reached = focused_after_tabs(page, 6)
-    assert reached[:5] == ["menuFold", *links]
+    links = ["/c/new", "/conversations", "/dashboards"]
+    reached = focused_after_tabs(page, 5)
+    assert reached[:4] == ["menuFold", *links]
     assert page.evaluate("!document.getElementById('sidebar').contains(document.activeElement)")
 
-    link = page.get_by_role("link", name="Rapports", exact=True).first
+    link = page.get_by_role("link", name="Tableaux de bord", exact=True).first
     link.focus()
     expect(link.locator("span")).to_have_css("opacity", "1")
     assert link.locator("span").bounding_box()["x"] > RAIL

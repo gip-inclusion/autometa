@@ -400,7 +400,8 @@ def grouping(messages: list[tuple[int, str, str]]) -> tuple[list[tuple[str, list
     """The thread's blocks, each its kind and messages, consecutive agent messages making one answer; the one it ends on."""
     grouped, joining = [], None
     for message_id, kind, content in messages:
-        if kind == "assistant" and joining is not None:
+        # Why: a report's header is only read at the start of a block; a relaunched question can bring one after a note.
+        if kind == "assistant" and joining is not None and not content.startswith("---\n"):
             grouped[joining][1].append((message_id, content))
             continue
         if kind in (*THREAD_KINDS, *MEMBER_LINES):
