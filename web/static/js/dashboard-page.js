@@ -427,7 +427,6 @@ function watchPage(frame, record) {
     answer.then(
       (response) => {
         record.waiting--;
-        if (!response.ok) record.errors.push(`${response.status} ${response.url.split('?')[0]}`);
         if (writes) noteAnswer(record, carried, response.ok, args[1]?.body);
       },
       () => {

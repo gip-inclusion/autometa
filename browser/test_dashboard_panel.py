@@ -773,6 +773,15 @@ def test_a_version_that_could_not_be_fetched_is_tried_again(conversation: str, p
     assert len(refused) >= 2
 
 
+def test_a_request_that_fails_does_not_make_a_new_version_broken(conversation: str, page: Page, dashboard: str):
+    opened(page, dashboard)
+
+    optional = "fetch('facultatif.json').then((r) => (r.ok ? r.json() : null));"
+    change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2") + optional})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
+
+
 def test_the_mention_of_the_open_dashboard_leaves_it_as_it_is(conversation: str, ask, page: Page, dashboard: str):
     settle_filters(page, dashboard)
     ask("Et là ?")
