@@ -78,6 +78,8 @@ def declared(title: str) -> Iterator[str]:
         first_author_email="e2e@inclusion.gouv.fr",
         created_in_conversation_id=None,
     )
-    serve(slug, {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
+    # Why: un fichier du gabarit que le watcher porterait plus tard sur S3 passerait pour un changement du tableau.
+    template = {f.name: f.read_text() for f in (config.INTERACTIVE_DIR / slug).iterdir() if f.is_file()}
+    serve(slug, template | {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
     yield slug
     drop_dashboard(slug)
