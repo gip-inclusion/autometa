@@ -963,6 +963,19 @@ def test_a_page_reached_inside_the_dashboard_is_followed_like_the_first(conversa
     expect(page.locator("#dashboardNote")).to_be_empty()
 
 
+def test_a_reload_comes_back_to_the_page_of_the_dashboard_that_was_shown(conversation: str, page: Page, dashboard: str):
+    serve(dashboard, {"detail.html": INDEX.replace("<h1>", "<h1>Détail des ")})
+    opened(page, dashboard).locator("body").evaluate("() => { location.href = 'detail.html?id=3'; }")
+    expect(panel(page).locator("h1")).to_have_text("Détail des Candidatures")
+    settle_filters(page)
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(settled(page).locator("h1")).to_have_text("Détail des Candidatures")
+    expect(panel(page).get_by_label("Département")).to_have_value("48")
+    assert page.locator(SHOWN).evaluate("frame => frame.contentWindow.location.search") == "?id=3"
+
+
 # Trois façons de choisir par des boutons, et des boutons qui font plus que choisir ; `top.asked` compte leurs clics.
 BUTTONS = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p>
 <div class="one"><span>Période</span> <button class="active" data-p="jour">Par jour</button><button data-p="mois">Par mois</button></div>

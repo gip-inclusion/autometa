@@ -174,6 +174,7 @@ function onlyChooses(button) {
 function readDashboard(frame) {
   const view = frame.contentWindow;
   return {
+    path: view.location.pathname,
     search: view.location.search,
     hash: view.location.hash,
     controls: dashboardControls(frame.contentDocument).map(({ control, key }) => ({

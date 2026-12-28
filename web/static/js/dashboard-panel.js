@@ -226,9 +226,10 @@ async function openDashboard(
   }
   keepOpenedDashboard();
 
+  const path = state?.path?.startsWith(dashboardBase(slug)) ? state.path : dashboardBase(slug);
   try {
     const { frame, still } = await loadDashboardFrame(
-      dashboardBase(slug) + (state?.search ?? search) + (state?.hash ?? hash),
+      path + (state?.search ?? search) + (state?.hash ?? hash),
       opened.title,
       followShownPage,
     );
