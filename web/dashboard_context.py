@@ -84,11 +84,15 @@ def recalled(context: str) -> str:
     return f"[tableau de bord ouvert] {shown['address']}\n{prompts.prompt('dashboard_owner', owner=shown['owner'])}"
 
 
-def prompt(context: str | None, request: str) -> str:
-    """La demande telle que l'agent la lit : le tableau ouvert d'abord, chaque ligne lue dans la page marquée « > »."""
+def prompt(context: str | None, request: str, question: str | None = None) -> str:
+    """La demande telle que l'agent la lit : le tableau ouvert d'abord, ou celui de `question`, partie juste avant elle."""
     if not context:
         return request
     shown = json.loads(context)
-    head = prompts.prompt("dashboard_context", slug=shown["slug"], address=shown["address"], belongs=belonging(shown))
+    said = {"slug": shown["slug"], "address": shown["address"], "belongs": belonging(shown)}
+    if question is None:
+        head = prompts.prompt("dashboard_context", **said)
+    else:
+        head = prompts.prompt("dashboard_of_earlier", question=line(question, 200), **said)
     lines = [f"> {said}" for said in (f"Titre : {shown['title']}", *displayed(shown))]
     return "\n".join([head, "", *lines, "", f"User request: {request}"])
