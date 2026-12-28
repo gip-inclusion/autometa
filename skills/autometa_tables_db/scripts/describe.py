@@ -73,10 +73,12 @@ def count_exactly(schema: str, name: str, columns: list[dict]) -> str | None:
     ).select_from(table(name, schema=schema))
     result = run_query(str(query.compile(dialect=postgresql.dialect(paramstyle="named"))).replace(":", r"\:"))
     if not result.success:
+        for c in columns:
+            c.update(null_frac=None, distinct_count=None, is_unique=False)
         return (result.error or "raison inconnue").splitlines()[0]
     rows, *counts = result.data["rows"][0]
     for c, filled in zip(columns, counts, strict=False):
-        c.update(row_count=rows, null_frac=1 - filled / rows if rows else None)
+        c.update(row_count=rows, null_frac=1 - filled / rows if rows else None, distinct_count=None, is_unique=False)
     for c, found in zip(identifiers, counts[len(columns) :], strict=True):
         c.update(distinct_count=found, is_unique=found == counts[columns.index(c)], counted=True)
     return None
@@ -86,10 +88,16 @@ def number(value: float | None, exact: bool) -> str:
     return "?" if value is None else f"{'' if exact else '≈ '}{round(value):,}".replace(",", " ")
 
 
-def share(value: float | None) -> str:
+def share(value: float | None, exact: bool) -> str:
     if value is None:
         return "?"
-    return "<0,1 %" if 0 < value < 0.001 else f"{value * 100:.1f} %".replace(".", ",")
+    if 0 < value < 0.001:
+        shown = "<0,1 %"
+    elif 0.999 < value < 1:
+        shown = ">99,9 %"
+    else:
+        shown = f"{value * 100:.1f} %".replace(".", ",")
+    return shown if exact else f"≈ {shown}"
 
 
 def one_line(text: str | None) -> str:
@@ -145,7 +153,7 @@ def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dic
     lines += ["", "| colonne | type | % NULL | valeurs distinctes | sens |", "|---|---|---|---|---|"]
     for c in columns:
         lines.append(
-            f"| {one_line(c['name'])} | {c['type']} | {share(c['null_frac'])} "
+            f"| {one_line(c['name'])} | {c['type']} | {share(c['null_frac'], exact)} "
             f"| {number(c['distinct_count'], c.get('counted', False))} | {one_line(documented.get(c['name']))} |"
         )
     return "\n".join(lines)

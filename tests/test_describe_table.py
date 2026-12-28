@@ -26,7 +26,12 @@ visite.', 'ancienne', 'Colonne retirée'),
     (2, 'desc_double', 'Fiche de A', 'propre_a', 'Sens A'),
     (3, 'desc_double', 'Fiche de B', 'propre_b', 'Sens B'),
     (4, 'desc_disparue', 'Partie', 'id', NULL),
-    (5, 'desc_participations', 'Une ligne par participation', NULL, NULL);
+    (5, 'desc_participations', 'Une ligne par participation', NULL, NULL),
+    (6, 'desc_homonyme', 'Utilisateurs de A', 'kind', 'Type A'),
+    (7, 'desc_homonyme', 'Utilisateurs de B', 'kind', 'Type B'),
+    (8, 'desc_partielle', 'Fiche proche', 'id', 'Clé proche'),
+    (8, 'desc_partielle', 'Fiche proche', 'retiree', NULL),
+    (9, 'desc_partielle', 'Fiche lointaine', 'autre', NULL);
 CREATE TABLE reporting.desc_visites AS
     SELECT n AS id, n % 50 AS id_personne, CASE WHEN n % 4 = 0 THEN 'valeur-secrete' END AS note
     FROM generate_series(1, 1000) n;
@@ -63,11 +68,29 @@ CREATE TABLE reporting.desc_partition_1 PARTITION OF reporting.desc_partitionnee
 CREATE TABLE reporting.desc_partition_2 PARTITION OF reporting.desc_partitionnee FOR VALUES FROM (501) TO (1001);
 INSERT INTO reporting.desc_partitionnee SELECT n, n % 50 FROM generate_series(1, 1000) n;
 ANALYZE reporting.desc_partitionnee;
+CREATE TABLE reporting.desc_homonyme AS SELECT 1 AS id, 'x' AS kind;
+CREATE TABLE reporting.desc_partielle AS SELECT 1 AS id;
+CREATE TABLE reporting.desc_cle_multiple (id_rdv int, id_usager int, PRIMARY KEY (id_rdv, id_usager));
+INSERT INTO reporting.desc_cle_multiple SELECT r, u FROM generate_series(1, 50) r, generate_series(1, 3) u;
+CREATE TABLE reporting.desc_cle_nullable (rang int, lot int, note int, UNIQUE (lot, rang) INCLUDE (note));
+CREATE UNIQUE INDEX ON reporting.desc_cle_nullable (note, (rang + 1));
+INSERT INTO reporting.desc_cle_nullable VALUES (1, 1, 1), (2, 1, 1);
+CREATE TABLE reporting.desc_cle_nommee (numero_pass text PRIMARY KEY, id_structure int);
+INSERT INTO reporting.desc_cle_nommee SELECT 'P' || n, n % 5 FROM generate_series(1, 100) n;
+CREATE TABLE reporting.desc_noms AS SELECT 1 AS "D'après vous,  [a|b] ", 2 AS "Deux
+lignes", 3 AS "Adresse ";
+CREATE TABLE reporting.desc_presque_vide AS
+    SELECT CASE WHEN n <= 8 THEN n END AS rare FROM generate_series(1, 20000) n;
+CREATE TABLE reporting.desc_perimee_statut AS SELECT n % 50 AS statut FROM generate_series(1, 1000) n;
+CREATE TABLE reporting.desc_illisible AS SELECT n % 50 AS statut FROM generate_series(1, 1000) n;
+ANALYZE reporting.desc_cle_multiple, reporting.desc_cle_nommee, reporting.desc_perimee_statut, reporting.desc_illisible;
 """
 # Why: PostgreSQL n'oublie le volume d'une table vidée que si elle date d'une autre transaction.
 RELOAD = """
 TRUNCATE reporting.desc_rechargee;
 INSERT INTO reporting.desc_rechargee VALUES (1, NULL), (2, 2), (3, 3), (4, 4);
+TRUNCATE reporting.desc_perimee_statut, reporting.desc_illisible;
+INSERT INTO reporting.desc_perimee_statut VALUES (1), (1), (2), (2);
 """
 TEARDOWN = "DROP SCHEMA IF EXISTS documentation, reporting, esat, raw_desc, seeds, staging_desc CASCADE"
 
@@ -98,9 +121,9 @@ def test_a_table_is_described_from_statistics_without_showing_values(tables_db):
         "Au catalogue mais absentes de cette table, ne pas les utiliser : ancienne.",
     ]
     assert lines[-3:] == [
-        "| id | integer | 0,0 % | ≈ 1 000 | Identifiant \\| visite |",
-        "| id_personne | integer | 0,0 % | ≈ 50 |  |",
-        "| note | text | 75,0 % | ≈ 1 |  |",
+        "| id | integer | ≈ 0,0 % | ≈ 1 000 | Identifiant \\| visite |",
+        "| id_personne | integer | ≈ 0,0 % | ≈ 50 |  |",
+        "| note | text | ≈ 75,0 % | ≈ 1 |  |",
     ]
 
 
@@ -143,9 +166,9 @@ def test_statistics_never_assert_uniqueness_and_unknown_figures_stay_unknown(tab
         " ; `id_recent` unicité inconnue, à vérifier par COUNT(DISTINCT …)."
     )
     assert lines[-4:] == [
-        "| id_externe | integer | <0,1 % | ≈ 1 999 |  |",
-        "| contenu | json | 0,0 % | ? |  |",
-        "| position | point | 0,0 % | ? |  |",
+        "| id_externe | integer | ≈ <0,1 % | ≈ 1 999 |  |",
+        "| contenu | json | ≈ 0,0 % | ? |  |",
+        "| position | point | ≈ 0,0 % | ? |  |",
         "| id_recent | integer | ? | ? |  |",
     ]
 
@@ -167,12 +190,32 @@ def test_only_a_whole_single_column_unique_index_proves_uniqueness(tables_db):
 
 
 @pytest.mark.integration
+def test_an_almost_empty_column_is_not_shown_as_empty(tables_db):
+    assert describe.report("desc_presque_vide").splitlines()[-1] == "| rare | integer | >99,9 % | ? |  |"
+
+
+@pytest.mark.integration
+def test_statistics_older_than_a_reload_are_dropped(tables_db):
+    assert describe.report("desc_perimee_statut").splitlines()[-1] == "| statut | integer | 0,0 % | ? |  |"
+
+
+@pytest.mark.integration
+def test_statistics_older_than_a_reload_are_dropped_when_the_count_fails(tables_db, mocker):
+    execute = describe.execute_autometa_tables_query
+    mocker.patch.object(describe, "execute_autometa_tables_query").side_effect = lambda sql, **kwargs: (
+        execute(sql, **kwargs) if kwargs["params"] else QueryResult(success=False, data=None, error="délai dépassé")
+    )
+
+    assert describe.report("desc_illisible").splitlines()[-1] == "| statut | integer | ? | ? |  |"
+
+
+@pytest.mark.integration
 def test_a_partitioned_table_is_described_as_a_whole(tables_db):
     lines = describe.report("desc_partitionnee").splitlines()
 
     assert lines[0].startswith("## reporting.desc_partitionnee (table, ≈ 1 000 lignes")
     assert lines[2] == "Identifiants : `id` unique (index unique) ; `id_personne` répété."
-    assert lines[-1] == "| id_personne | integer | 0,0 % | ≈ 50 |  |"
+    assert lines[-1] == "| id_personne | integer | ≈ 0,0 % | ≈ 50 |  |"
 
 
 @pytest.mark.integration
