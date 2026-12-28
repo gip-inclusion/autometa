@@ -149,11 +149,11 @@ def test_a_turn_stopped_while_its_model_is_chosen_starts_no_engine_and_shows_no_
     asyncio.run(TaskRunner()._run_turn(running))
 
     sends.assert_not_called()
-    assert thread(conv_id) == [("user", "q0"), ("assistant", "*Interrompu.*")]
+    assert thread(conv_id) == [("user", "q0"), ("assistant", "\n\n*Interrompu.*\n\n")]
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("panne"), None], ids=["raised", "silent"])
-def test_a_first_turn_that_wrote_nothing_still_ends_on_its_question(mocker, sends, failure):
+def test_a_first_turn_that_wrote_nothing_can_be_asked_again(mocker, sends, failure):
     async def nothing(**_):
         if failure:
             raise failure
@@ -165,8 +165,8 @@ def test_a_first_turn_that_wrote_nothing_still_ends_on_its_question(mocker, send
 
     conv_id = ask("q0")
 
-    assert thread(conv_id) == [("user", "q0"), ("model_notice", BUSY_MODEL_NOTICE)]
-    assert store.get_last_message_role(conv_id) == "user"
+    assert [kind for kind, _ in thread(conv_id)] == ["user", "model_notice", "assistant"]
+    assert store.left_unanswered(conv_id)
 
 
 @pytest.fixture
@@ -215,7 +215,7 @@ def test_a_turn_stopped_on_its_way_to_the_fallback_starts_no_engine_and_tells_th
     assert thread(conv_id) == [
         ("user", "q0"),
         ("model_notice", REROUTED_BUSY_MODEL_NOTICE),
-        ("assistant", "*Interrompu.*"),
+        ("assistant", "\n\n*Interrompu.*\n\n"),
     ]
 
 

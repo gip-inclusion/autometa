@@ -9,7 +9,7 @@ from slack_sdk.errors import SlackApiError
 
 from tests.slack_ask_fakes import BASE, BOT, CHANNEL, OWNER, PEOPLE, instance, refused, reply, slack
 from web import access, slack_ask
-from web.stores.turns import CLEAN, FAILED, LOST, STOPPED
+from web.stores.turns import CLEAN, FAILED, LOST, STOPPED, UNEXPECTED_ERROR
 
 THREAD = "1700000000.000100"
 EVENT = {"type": "app_mention", "user": "U1", "text": f"<@{BOT}> combien de candidatures ?", "ts": "1700000300.000100"}
@@ -249,6 +249,18 @@ def test_a_mention_whose_living_message_cannot_be_posted_gives_its_turn_back_and
         slack_ask.begin(web, EVENT)
 
     assert world.store.convs == {}
+
+
+def test_a_follow_up_whose_living_message_cannot_be_posted_leaves_a_note_under_its_question(mocker, world):
+    web = slack(mocker)
+    conv_id, _, _ = slack_ask.begin(web, EVENT)
+    world.store.close_turn(conv_id, CLEAN)
+    web.chat_postMessage.side_effect = refused(mocker)
+
+    with pytest.raises(SlackApiError):
+        slack_ask.begin(web, EVENT | {"ts": "1700000500.000100"})
+
+    assert world.store.messages[conv_id][-1][1:] == ("assistant", UNEXPECTED_ERROR)
 
 
 def test_a_mention_whose_living_message_cannot_be_posted_leaves_alone_a_turn_opened_meanwhile(mocker, world):
