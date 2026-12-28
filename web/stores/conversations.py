@@ -41,7 +41,16 @@ logger = logging.getLogger(__name__)
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
 # Why: ce que le fil montre d'un échange ; les appels d'outils sont dans le panneau latéral.
-THREAD_KINDS = ("user", "assistant", "report", "limit", "slack_context", "dashboard_context", "dashboard_target")
+THREAD_KINDS = (
+    "user",
+    "assistant",
+    "report",
+    "limit",
+    "model_notice",
+    "slack_context",
+    "dashboard_context",
+    "dashboard_target",
+)
 # Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
 FROM_CHANNEL = "slack-channel"
 
@@ -363,18 +372,19 @@ class ConversationsMixin:
 
         # Why: session_id porte la session du moteur primaire, qui est aussi dans engine_state —
         # une copie par session source, partagée par les deux pointeurs, sinon ils divergeraient.
-        engine_sessions = {b: (e or {}).get("session_id") for b, e in (source.engine_state or {}).items()}
+        engine_sessions = [(e or {}).get("session_id") for e in (source.engine_state or {}).values()]
         copies: dict[str, str] = {}
-        for src_session in [*engine_sessions.values(), source.session_id]:
+        for src_session in [*engine_sessions, source.session_id]:
             if src_session and src_session not in copies:
                 candidate = str(uuid.uuid4())
                 if session_sync.copy_session(src_session, candidate):
                     copies[src_session] = candidate
 
+        # Why: la copie reprend l'avis qui dit son modèle ; elle garde donc ce modèle même sans la session.
         new_engine_state = {
-            backend: {"session_id": copies[src], "seen_through": None}
-            for backend, src in engine_sessions.items()
-            if src in copies
+            backend: {**entry, "session_id": copies.get(entry.get("session_id")), "seen_through": None}
+            for backend, entry in (source.engine_state or {}).items()
+            if entry and (entry.get("session_id") in copies or entry.get("model"))
         }
         new_session_id = copies.get(source.session_id)
 
@@ -420,7 +430,7 @@ class ConversationsMixin:
                 old_seen = ((source.engine_state or {}).get(backend) or {}).get("seen_through")
                 # Why: le dernier message vu peut être une ligne que la copie ne reprend pas ; elle repart de celui d'avant.
                 seen = [new.id for old, new in zip(old_ids, new_msgs) if old <= (old_seen or 0)]
-                if seen:
+                if seen and entry["session_id"]:
                     entry["seen_through"] = seen[-1]
             model.engine_state = new_engine_state or None
 
@@ -676,19 +686,47 @@ class ConversationsMixin:
             return True
 
     def get_engine_state(self, conv_id: str, backend: str) -> dict:
-        """État d'un moteur : identifiant de sa session native et dernier message qu'il a vu."""
+        """État d'un moteur : identifiant de sa session native, dernier message qu'il a vu et modèle imposé, s'il y en a un."""
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
             if not c:
-                return {"session_id": None, "seen_through": None}
+                return {"session_id": None, "seen_through": None, "model": None}
             entry = (c.engine_state or {}).get(backend)
             if entry is None:
                 # Why: avant la migration multi-moteurs, la session du moteur principal vivait
                 # dans conversations.session_id — on la reprend au lieu d'en ouvrir une neuve.
                 if backend == config.AGENT_BACKEND:
-                    return {"session_id": c.session_id, "seen_through": None}
-                return {"session_id": None, "seen_through": None}
-            return {"session_id": entry.get("session_id"), "seen_through": entry.get("seen_through")}
+                    return {"session_id": c.session_id, "seen_through": None, "model": None}
+                return {"session_id": None, "seen_through": None, "model": None}
+            return {key: entry.get(key) for key in ("session_id", "seen_through", "model")}
+
+    def open_on_model(
+        self, conv_id: str, backend: str, model: str, session_id: str, question_id: int, notice: str
+    ) -> int | None:
+        """Donne son modèle à une conversation dont aucun tour n'a joué et y écrit l'avis, dont il rend l'identifiant ; sinon rien."""
+        with get_db() as session:
+            c = lock_conversation(session, conv_id)
+            # Why: Arrêter clôt le tour sous le même verrou ; l'avis ne s'écrit donc jamais sous « Interrompu ».
+            turn = open_turn(session, conv_id) if c else None
+            # Why: un premier tour tué net laisse sa réponse dans le fil sans avoir gardé d'état du moteur.
+            begun = select(MsgModel.id).where(
+                MsgModel.conversation_id == conv_id,
+                MsgModel.id != question_id,
+                func.coalesce(MsgModel.type, MsgModel.role).in_(("user", "assistant", "tool_use", "tool_result")),
+            )
+            if not turn or turn.question_id != question_id or c.engine_state or session.scalar(begun.limit(1)):
+                return None
+            c.engine_state = {backend: {"session_id": session_id, "model": model}}
+            return insert_message(session, c, "model_notice", notice).id
+
+    def rewrite_model_notice(self, conv_id: str, question_id: int, notice: str) -> None:
+        """Réécrit l'avis de modèle écrit sous cette question ; celui d'une question plus ancienne ne change pas."""
+        with get_db() as session:
+            session.execute(
+                update(MsgModel)
+                .where(MsgModel.conversation_id == conv_id, MsgModel.id > question_id, MsgModel.type == "model_notice")
+                .values(content=notice)
+            )
 
     def set_engine_state(
         self,
@@ -1082,13 +1120,13 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
-        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableaux de bord ouvert ou choisis)."""
+        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableaux de bord ouvert ou choisis, avis de modèle)."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
                 .where(
                     MsgModel.conversation_id == conversation_id,
-                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context", "dashboard_target")),
+                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context", "dashboard_target", "model_notice")),
                 )
                 .order_by(MsgModel.id.desc())
                 .limit(1)

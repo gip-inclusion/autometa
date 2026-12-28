@@ -29,7 +29,8 @@ Période couverte : février 2022 → aujourd'hui.
 | `matometa_webinaire_sync_meta` | Métadonnées de synchronisation |
 
 Sync :
-- **Grist + Livestorm** : quotidien via `sync-webinaires` (entry point `lib.webinaires:main`)
+- **Grist** : périodique, via `sync-webinaires` (entry point `lib.webinaires:main`)
+- **Livestorm** : plus synchronisé, ses lignes sont un historique figé
 
 ## Modèle de données
 
@@ -45,8 +46,8 @@ Sync :
 | `organizer_email` | TEXT | Email de l'organisateur |
 | `product` | TEXT | Produit inféré : `emplois`, `dora`, `marche`, `pilotage`, `immersion`, `communaute`, `rdv-insertion` ou NULL |
 | `status` | TEXT | Livestorm : `ended`, `on_demand`, `not_started`… / Grist : `active`, `inactive` |
-| `started_at` | TEXT | ISO8601 (Grist uniquement — Livestorm : voir sessions) |
-| `ended_at` | TEXT | ISO8601 |
+| `started_at` | TIMESTAMPTZ | Début (Grist uniquement — Livestorm : voir sessions) |
+| `ended_at` | TIMESTAMPTZ | Fin |
 | `duration_minutes` | INTEGER | Durée prévue |
 | `capacity` | INTEGER | Capacité max (Grist) |
 | `registrants_count` | INTEGER | Nombre d'inscrits (summary) |
@@ -54,7 +55,7 @@ Sync :
 | `registration_url` | TEXT | URL formulaire inscription |
 | `webinar_url` | TEXT | Lien vers le webinaire |
 | `raw_json` | TEXT | Payload complet (JSON) |
-| `synced_at` | TEXT | Dernier sync ISO8601 |
+| `synced_at` | TIMESTAMPTZ | Dernier sync |
 
 ### sessions (Livestorm uniquement)
 
@@ -65,8 +66,8 @@ Un webinaire Livestorm peut avoir plusieurs sessions (occurrences d'un même év
 | `id` | TEXT PK | `livestorm:{uuid}` |
 | `webinar_id` | TEXT FK | Référence vers webinars.id |
 | `status` | TEXT | `past`, `upcoming`, `live`, `canceled` |
-| `started_at` | TEXT | ISO8601 début réel |
-| `ended_at` | TEXT | ISO8601 fin |
+| `started_at` | TIMESTAMPTZ | Début réel |
+| `ended_at` | TIMESTAMPTZ | Fin |
 | `duration_seconds` | INTEGER | Durée effective |
 | `registrants_count` | INTEGER | Inscrits à cette session |
 | `attendees_count` | INTEGER | Participants effectifs |
@@ -90,8 +91,8 @@ Un webinaire Livestorm peut avoir plusieurs sessions (occurrences d'un même év
 | `attendance_duration_seconds` | INTEGER | Durée de présence en secondes (Livestorm) |
 | `has_viewed_replay` | INTEGER | 0 ou 1 (Livestorm) |
 | `custom_fields` | JSONB | Champs personnalisés d'inscription (Livestorm) |
-| `registered_at` | TEXT | ISO8601 date inscription |
-| `synced_at` | TEXT | Dernier sync |
+| `registered_at` | TIMESTAMPTZ | Date d'inscription |
+| `synced_at` | TIMESTAMPTZ | Dernier sync |
 
 **Contrainte unique** : `(source, webinar_id, session_id, email)` — une personne ne peut être inscrite qu'une fois par session.
 
@@ -280,13 +281,12 @@ ORDER BY n DESC;
 
 | Fichier | Rôle |
 |---------|------|
-| `lib/webinaires.py` | Clients API (Livestorm, Grist), DatalakeWriter, logique de sync, CLI `main()` |
+| `lib/webinaires.py` | Client API Grist, DatalakeWriter, logique de sync, CLI `main()` |
 | `tests/test_webinaires.py` | 43 tests (helpers, schema, sync Grist mocké) |
 
 ## Limites
 
 - **Organisation** : couverture faible (~13%) car champ libre non normalisé. Beaucoup de variantes pour une même structure (« Mission Locale », « MISSION LOCALE », « mission locale », « ML »).
 - **Produit** : 128 webinaires non tagués. Patterns regex simples.
-- **Livestorm** : 10 000 appels/mois. Un full sync consomme ~1 900 appels. Pas de sync incrémental des *personnes* (seulement skip des sessions déjà importées).
 - **Grist** : accès viewer (lecture seule). Pas de SQL ni webhooks.
 - **Pas de lien avec les comptes utilisateurs** des sites (La plateforme, Dora…). Le rapprochement se fait uniquement par email.

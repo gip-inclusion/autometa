@@ -81,7 +81,9 @@ def test_a_primary_back_from_its_limit_catches_up_on_the_fallback_turns(mocker):
         mocker.Mock(id=8, type="assistant", content="R1 du secours"),
         mocker.Mock(id=9, type="user", content="Q2"),
     ]
-    mocker.patch.object(runner.store, "get_engine_state", return_value={"session_id": "sess-1", "seen_through": 6})
+    mocker.patch.object(
+        runner.store, "get_engine_state", return_value={"session_id": "sess-1", "seen_through": 6, "model": None}
+    )
     mocker.patch.object(
         runner.store, "get_messages_since", side_effect=lambda c, after: [m for m in messages if m.id > after]
     )
