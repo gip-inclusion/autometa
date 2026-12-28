@@ -342,6 +342,19 @@ def test_on_2_gib_four_turns_start_at_once_whatever_the_web_process_takes(mocker
     assert len(runner._running) == 4
 
 
+@pytest.mark.parametrize(
+    ("limit", "used", "room"),
+    # 85 % de 2 Gio : 1 740 Mio ; de 4 Gio : 3 481.
+    [(2048, 1500, True), (2048, 1520, False), (4096, 3240, True), (4096, 3460, False)],
+)
+def test_below_four_a_turn_waits_when_its_start_would_get_another_one_killed(mocker, fake_redis, limit, used, room):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=used, limit=limit)
+    runner._running = {n: make_running(f"c{n}", n) for n in range(3)}
+
+    assert runner.has_room() is room
+
+
 def test_turns_wait_for_memory_then_start_by_themselves(mocker, fake_redis):
     runner = make_runner(mocker, fake_redis, max_concurrent=12)
     pressure = patch_memory(mocker, used=2900)

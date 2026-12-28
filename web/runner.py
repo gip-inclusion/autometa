@@ -305,9 +305,10 @@ class TaskRunner:
         used, limit = pressure
         guard = limit * config.MEMORY_GUARD_THRESHOLD
         # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
-        # fixes que la mémoire remplace ; seul le seuil où le garde-fou tue un agent fait attendre.
+        # fixes que la mémoire remplace ; un de plus n'attend que si les 230 Mio que prend un agent à son démarrage
+        # menaient au seuil où le garde-fou tue le plus gros, donc le tour d'une autre personne.
         if len(self._running) < 4 and limit > 1536 * memory_guard.MIB:
-            return used < guard
+            return used + 230 * memory_guard.MIB < guard
         # Why: un agent prend jusqu'à 380 Mio (mesuré le 25/12/2026), par à-coups : son démarrage, puis chaque outil
         # qu'il lance. Un tour garde donc la part que son agent n'occupe pas encore ; toute, si son moteur n'a pas de
         # processus (en préparation, passage au secours, CLI relancé), sinon des agents légers grossiraient ensemble
