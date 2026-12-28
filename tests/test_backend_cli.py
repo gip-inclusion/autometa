@@ -49,9 +49,9 @@ def patch_cli(mocker, tmp_path, *, env=Environment.DEV, allowed_tools="", sessio
     return captured
 
 
-def run_turn(**kwargs) -> None:
+def run_turn(backend=None, **kwargs) -> None:
     async def consume():
-        async for _ in CLIBackend().send_message("c1", **kwargs):
+        async for _ in (backend or CLIBackend()).send_message("c1", **kwargs):
             pass
 
     asyncio.run(consume())
@@ -92,6 +92,23 @@ def test_the_summary_hook_prints_what_a_resumed_conversation_must_keep(mocker):
     assert "requêtes SQL" in said
     # Au-delà, le CLI coupe les consignes d'un hook.
     assert len(said) < 10_000
+
+
+@pytest.mark.parametrize("backend", [CLIBackend, CLIOllamaBackend])
+def test_a_resumed_conversation_gets_the_instructions_and_the_person_of_this_turn(mocker, tmp_path, backend):
+    session_file = tmp_path / "sess.jsonl"
+    session_file.write_text("{}")
+    captured = patch_cli(mocker, tmp_path, session_path=session_file)
+    mocker.patch("web.agents.cli.build_system_prompt", return_value="Consignes du jour")
+    mocker.patch("web.agents.cli.store.list_titles_before", return_value=[])
+
+    run_turn(backend(), message="bonjour", history=[], session_id="sess", user_email="second@example.com")
+
+    cmd = captured["cmd"]
+    assert "--resume" in cmd
+    assert cmd[cmd.index("--system-prompt-snapshot") + 1] == "off"
+    assert cmd[cmd.index("--system-prompt") + 1] == "Consignes du jour"
+    assert "second@example.com" in cmd[cmd.index("--append-system-prompt") + 1]
 
 
 @pytest.mark.parametrize("resumed", [False, True])

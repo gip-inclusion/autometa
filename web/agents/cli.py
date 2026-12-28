@@ -291,6 +291,9 @@ class CLIBackend(AgentBackend):
             "--output-format",
             "stream-json",
             "--verbose",
+            # Why: sinon le CLI rejoue les consignes du premier tour, donc une date, une personne et des règles périmées.
+            "--system-prompt-snapshot",
+            "off",
         ]
 
         if is_resume:
@@ -319,7 +322,7 @@ class CLIBackend(AgentBackend):
         if user_email:
             # Why: sans elle, l'agent prend l'auteur des messages pour un tiers et refuse de toucher à ses propres objets.
             context.append(f"Utilisateur courant, auteur des messages : {user_email}")
-            # Why: seules les conversations ouvertes avant celle-ci — la liste ne change pas d'un tour à l'autre, et
+            # Why: seules les conversations ouvertes avant celle-ci — la liste change rarement d'un tour à l'autre, et
             # le cache du prompt tient.
             try:
                 titles = await asyncio.to_thread(store.list_titles_before, user_email, conversation_id, limit=15)
