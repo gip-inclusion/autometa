@@ -53,7 +53,7 @@ Sortie sur stdout (JSON) :
 - `NaN`, `undefined`, `null` ou `[object Object]` affichés dans la page ;
 - un débordement horizontal sur un écran de 1280 px, ou une page sans texte ;
 - le bloc `#error` affiché, ou `#loading` encore visible ;
-- une page qui n'a pas fini de charger en 30 s ;
+- une page qui n'a pas fini de charger en 30 s, ou qui ne répond plus (boucle JavaScript sans fin) ;
 - un dossier sans `index.html`.
 
 Un graphique d'un onglet inactif est compté et ses séries Chart.js sont contrôlées, mais ni sa taille

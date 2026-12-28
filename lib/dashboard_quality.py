@@ -145,7 +145,7 @@ def on_request_failed(failed: list[dict], request) -> None:
 
 def observe(page: Page, url: str) -> dict:
     """Rend `url` dans `page` et relève ce qu'un utilisateur verrait."""
-    observation = {"errors": [], "failed_requests": [], "timed_out": False}
+    observation = {"errors": [], "failed_requests": [], "timed_out": False, "frozen": False}
     page.route(f"**://{TRACKING_HOST}/**", lambda route: route.abort())
     page.on("console", lambda message: on_console(observation["errors"], message))
     page.on("pageerror", lambda error: observation["errors"].append(str(error)))
@@ -155,6 +155,11 @@ def observe(page: Page, url: str) -> dict:
         page.goto(url, wait_until="networkidle", timeout=30_000)
     except PlaywrightTimeout:
         observation["timed_out"] = True
+    try:
+        # Why: `evaluate` n'a pas de délai ; sur une page qui boucle, il garderait le navigateur et son verrou sans fin.
+        page.wait_for_function("() => true", timeout=5_000)
+    except PlaywrightTimeout:
+        return observation | {"frozen": True}
     return observation | page.evaluate(OBSERVE_JS)
 
 
@@ -172,6 +177,8 @@ def judge(observation: dict, expected_charts: int = 0) -> list[dict]:
         else:
             severity = "warning" if failed["type"] in COSMETIC_RESOURCES else "error"
             issues.append(issue(f"fichier non chargé : {failed['url']} ({failed['reason']})", severity))
+    if observation["frozen"]:
+        return [*issues, issue("la page ne répond plus : son JavaScript tourne sans fin")]
     charts = observation["charts"]
     for c in charts:
         if not c["painted"]:

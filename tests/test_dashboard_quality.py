@@ -32,6 +32,7 @@ def make_observation(**overrides) -> dict:
         "errors": [],
         "failed_requests": [],
         "timed_out": False,
+        "frozen": False,
         "charts": [make_chart()],
         "text": "Candidatures par mois\n1 204 candidatures",
         "overflow": 0,
@@ -231,6 +232,16 @@ def test_dod_12_observe_reports_a_timeout_instead_of_raising(mocker):
 
     assert observation["timed_out"] is True
     page.goto.assert_called_once_with("http://127.0.0.1:1/interactive/tdb/", wait_until="networkidle", timeout=30_000)
+
+
+def test_a_page_that_stops_answering_fails_without_being_read(mocker):
+    page = mocker.MagicMock()
+    page.wait_for_function.side_effect = PlaywrightTimeout("5000ms exceeded")
+
+    observation = observe(page, "http://127.0.0.1:1/interactive/tdb/")
+
+    page.evaluate.assert_not_called()
+    assert errors(judge(observation, expected_charts=1)) == ["la page ne répond plus : son JavaScript tourne sans fin"]
 
 
 def test_dod_13_no_chart_expected_means_no_minimum():
