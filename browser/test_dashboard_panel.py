@@ -1642,6 +1642,9 @@ def test_what_the_reader_is_writing_stays_when_the_agent_chooses_another_dashboa
 
     stays(page, another)
     expect(field).to_have_value("à moitié")
+    expect(page.locator("#chatTargetText")).to_have_text(
+        "Sur : Embauches · Demande en cours : Candidatures par département"
+    )
     with page.context.expect_page() as beside:
         page.locator(".event-dashboard_target").get_by_role("link", name="Candidatures par département").click()
     assert beside.value.url.endswith(f"/interactive/{dashboard}/")
@@ -1711,6 +1714,18 @@ def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its
 
     page.locator("#chatCancelBtn").click()
     expect(page.locator("#chatTarget")).to_be_hidden()
+
+
+def test_the_dashboard_that_goes_with_the_next_message_stays_named_beside_the_count(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    opened(page, dashboard)
+    dashboard_target.choose(turn, [dashboard, another])
+
+    target = page.locator("#chatTargetText")
+    expect(target).to_have_text("Sur : Candidatures par département · Demande en cours : 2 tableaux")
+    page.locator("#chatTargetToggle").click()
+    expect(target).to_have_text("Sans ce tableau · Demande en cours : 2 tableaux")
 
 
 def test_a_dashboard_by_variant_waits_for_its_reader_to_choose_one(turn: str, page: Page, dashboard: str):

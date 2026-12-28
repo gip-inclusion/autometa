@@ -8,7 +8,7 @@
  */
 
 let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, lacks, aside }
-let targetedTogether = 0; // how many dashboards the running request changes, when they are several
+let requestTargets = []; // { slug, title } of the dashboards the agent chose for the running request
 let panelMoves = 0; // how many times what is open changed, or the agent chose what to open
 let dashboardLook = null; // the timer of the next look at what is served
 
@@ -84,23 +84,27 @@ function dashboardAskedAbout(question) {
 }
 
 /**
- * Say above the message being written which dashboard it is about, or that it leaves without the one open
+ * Say above the message being written which dashboard it is about, or that it leaves without the one open; and what
+ * the running request changes, when that is not the one open alone
  */
 function showMessageTarget() {
   const target = document.getElementById('chatTarget');
   if (!target) return;
-  target.hidden = !openedDashboard && !targetedTogether;
+  const [first, ...others] = requestTargets;
+  const isElsewhere = first && (others.length || first.slug !== openedDashboard?.slug);
+  target.hidden = !openedDashboard && !isElsewhere;
   if (target.hidden) return;
-  const { title, aside } = targetedTogether ? {} : openedDashboard;
+  const { title, aside } = openedDashboard ?? {};
   target.classList.toggle('is-aside', Boolean(aside));
-  let said = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
-  if (targetedTogether) said = `Demande en cours : ${targetedTogether} tableaux`;
+  const next = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  const running = `Demande en cours : ${others.length ? `${requestTargets.length} tableaux` : first?.title}`;
+  const said = [openedDashboard && next, isElsewhere && running].filter(Boolean).join(' · ');
   const text = document.getElementById('chatTargetText');
   // Why: a screen reader says a status again each time it is written, even unchanged.
   if (text.textContent !== said) text.textContent = said;
   text.title = said;
   const toggle = document.getElementById('chatTargetToggle');
-  toggle.hidden = Boolean(targetedTogether);
+  toggle.hidden = !openedDashboard;
   toggle.innerHTML = aside ? 'Le remettre' : '<i class="ri-close-line" aria-hidden="true"></i>';
   toggle.title = aside ? '' : 'Continuer sans ce tableau de bord';
   toggle.ariaLabel = toggle.title || null;
@@ -113,19 +117,21 @@ function setDashboardAside(aside) {
 }
 
 /**
- * Follow the agent when it chooses what a request changes: one dashboard opens beside the conversation, several are
- * only counted above the message until the turn ends, and one it has just created leaves in place what is there
+ * Follow the agent when it chooses what a request changes: what it chose is named above the message until the turn
+ * ends. One dashboard opens beside the conversation, and one just created only where none is
  */
 function followTargets(blocks) {
   for (const block of blocks) {
-    if (block.matches('.event-user')) targetedTogether = 0;
+    if (block.matches('.event-user')) requestTargets = [];
     if (!block.matches('.event-dashboard_target')) continue;
     const links = block.querySelectorAll('a[href]');
     const isNew = links[0].matches('[data-created]');
     const toFollow = isNewChoice(block);
-    if (!isNew) targetedTogether = links.length > 1 ? links.length : 0;
+    if (!isNew) {
+      requestTargets = [...links].map((link) => ({ slug: link.pathname.split('/')[2], title: link.textContent }));
+    }
     // Why: whoever only reads the conversation keeps the page they chose.
-    if (!toFollow || targetedTogether || !document.getElementById('chatInput')) continue;
+    if (!toFollow || links.length > 1 || !document.getElementById('chatInput')) continue;
     if (!isNew || !openedDashboard) openTarget(links[0]);
   }
   showMessageTarget();
@@ -460,7 +466,7 @@ async function initDashboardPanel() {
  * Let go of the panel before the page changes; htmx keeps a copy of what is left of it
  */
 function leaveDashboard() {
-  targetedTogether = 0;
+  requestTargets = [];
   showMessageTarget();
   if (!openedDashboard) return;
   keepOpenedDashboard();
@@ -555,7 +561,7 @@ function lookAtDashboard() {
 
 // Why: the stream closes with its turn, whose last files may reach the storage just after.
 function lookAfterTurn() {
-  targetedTogether = 0;
+  requestTargets = [];
   showMessageTarget();
   lookAtDashboard();
   setTimeout(watchDashboard, 10000);
