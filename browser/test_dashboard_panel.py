@@ -1713,6 +1713,17 @@ def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its
     expect(page.locator("#chatTarget")).to_be_hidden()
 
 
+def test_a_dashboard_by_variant_waits_for_its_reader_to_choose_one(turn: str, page: Page, dashboard: str):
+    dashboard_target.add_created(turn, dashboard, by_variant=True)
+    stays(page, None)
+
+    page.evaluate(f"openDashboard('{dashboard}', {{ search: '?q=48' }})")
+    settled(page)
+    page.locator(".event-dashboard_target a").click()
+    page.wait_for_timeout(1000)
+    assert page.evaluate("() => shownVariant()") == "48"
+
+
 @pytest.mark.parametrize("to_new", [True, False], ids=["nouvelle", "autre"])
 def test_the_count_of_a_request_stays_with_its_conversation(
     turn: str, page: Page, dashboard: str, another: str, to_new: bool

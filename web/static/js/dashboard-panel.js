@@ -153,6 +153,8 @@ async function openTarget(link) {
   const thread = link.closest('#chatOutput');
   // Why: a dashboard being changed is no longer set aside.
   if (openedDashboard?.slug === slug) return setDashboardAside(false);
+  // Why: without the variant of a link, its page shows nothing of it; which one to open is its reader's to say.
+  if (link.matches('[data-by-variant]')) return;
   panelMoves++;
   const move = panelMoves;
   for (let tries = 0; tries < 10; tries++) {
@@ -514,7 +516,9 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
-    if (!asks && address.searchParams.get('q') === shownVariant()) {
+    // Why: the line that says what the agent chose names no variant; the one open is of the same dashboard.
+    const isShown = address.searchParams.get('q') === shownVariant() || link.matches('.event-dashboard_target a');
+    if (!asks && isShown) {
       setDashboardAside(false);
       showDashboardView('dashboard');
       if (!openedDashboard.frame && !openedDashboard.busy) reopenDashboard(openedDashboard);

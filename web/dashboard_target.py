@@ -4,10 +4,12 @@ import json
 
 from sqlalchemy import func, select
 
+from lib.variants import list_variants
 from web.database import store
 from web.db import get_db
 from web.models import Message, Turn
 from web.stores.conversations import MEMBER_LINES, insert_message, lock_conversation
+from web.stores.dashboards import NamedDashboard
 
 
 class TargetHeld(ValueError):
@@ -76,12 +78,17 @@ def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
                 "ultérieur"
             )
         kept = store.name_dashboards(held) if joined else {}
-        chosen = [{"slug": slug, "title": named.title} for slug, named in {**kept, **known}.items()]
+        chosen = [described(named, bool(list_variants(slug))) for slug, named in {**kept, **known}.items()]
         told = {"dashboards": chosen, **({"chosen": slugs} if kept else {})}
         insert_message(session, conv, "dashboard_target", json.dumps(told, ensure_ascii=False))
 
 
-def add_created(conv_id: str, slug: str) -> None:
+def described(dashboard: NamedDashboard, by_variant: bool) -> dict:
+    """Un tableau tel que le message de la cible le garde ; `by_variant` si sa page ne montre rien sans déclinaison."""
+    return {"slug": dashboard.slug, "title": dashboard.title, **({"by_variant": True} if by_variant else {})}
+
+
+def add_created(conv_id: str, slug: str, by_variant: bool = False) -> None:
     """Ajoute un tableau tout juste créé à la cible de la demande, dont le message dit qu'il est le nouveau."""
     with get_db() as session:
         conv = lock_conversation(session, conv_id)
@@ -89,6 +96,6 @@ def add_created(conv_id: str, slug: str) -> None:
             return
         slugs = [*targets(conv_id), slug]
         named = store.name_dashboards(slugs)
-        chosen = [{"slug": each, "title": named[each].title} for each in slugs if each in named]
+        chosen = [described(named[each], by_variant and each == slug) for each in slugs if each in named]
         content = json.dumps({"dashboards": chosen, "created": slug}, ensure_ascii=False)
         insert_message(session, conv, "dashboard_target", content)

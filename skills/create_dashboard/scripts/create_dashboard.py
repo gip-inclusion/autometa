@@ -67,7 +67,7 @@ def main() -> None:
             created_in_conversation_id=conversation_id,
             **scaffold,
         )
-        dashboard_target.add_created(conversation_id, dashboard.slug)
+        dashboard_target.add_created(conversation_id, dashboard.slug, by_variant=args.multi_source)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

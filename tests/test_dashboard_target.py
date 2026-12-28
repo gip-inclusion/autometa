@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from lib.variants import add_variant
 from tests.test_dashboard_context import ALICE, DASHBOARD, PAGE
 from web import conversation_html, dashboard_context, dashboard_target
 from web.catchup import build_catchup
@@ -147,6 +148,21 @@ def test_the_dashboard_meant_is_chosen_after_one_was_created_but_no_third(conver
     assert line.endswith('Tableau de bord choisi : <a href="/interactive/candidatures/">Candidatures</a>')
     with pytest.raises(dashboard_target.TargetHeld):
         dashboard_target.choose(conversation, ["visites"])
+
+
+def test_a_dashboard_by_variant_is_marked_so_in_the_thread(conversation):
+    ask(conversation)
+    dashboard_target.add_created(conversation, "embauches", by_variant=True)
+    add_variant("candidatures", "48", "Lozère")
+    dashboard_target.choose(conversation, ["candidatures"])
+
+    created, chosen = (
+        conversation_html.dashboard_target(message.content)
+        for message in store.get_conversation(conversation).messages[-2:]
+    )
+
+    assert '<a href="/interactive/embauches/" data-created data-by-variant>' in created
+    assert '<a href="/interactive/candidatures/" data-by-variant>' in chosen
 
 
 def together(*calls: Callable[[], None]) -> list[Exception]:

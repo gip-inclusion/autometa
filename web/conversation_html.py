@@ -308,12 +308,15 @@ def dashboard_target(content: str) -> Markup:
     created, added = told.get("created"), told.get("chosen")
     chosen = [each for each in told["dashboards"] if not added or each["slug"] in added]
     said = "Tableau de bord choisi" if len(chosen) == 1 else f"{len(chosen)} tableaux de bord choisis"
-    link = Markup('<a href="/interactive/{}/">{}</a>')
+    link = Markup('<a href="/interactive/{}/"{}>{}</a>')
     if created:
         # Why: what was a target already stays one; the line leads only to the new one.
         chosen = [each for each in chosen if each["slug"] == created]
-        said, link = "Tableau de bord créé", Markup('<a href="/interactive/{}/" data-created>{}</a>')
-    links = Markup(", ").join(link.format(each["slug"], each["title"]) for each in chosen)
+        said, link = "Tableau de bord créé", Markup('<a href="/interactive/{}/" data-created{}>{}</a>')
+    links = Markup(", ").join(
+        link.format(each["slug"], Markup(" data-by-variant") if each.get("by_variant") else "", each["title"])
+        for each in chosen
+    )
     return Markup('<i class="ri-focus-3-line" aria-hidden="true"></i> {} : {}').format(said, links)
 
 
