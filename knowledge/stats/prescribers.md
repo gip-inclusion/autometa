@@ -1,15 +1,13 @@
 ---
-source: metabase:stats
-verifie_le: 2026-01-05
+source: autometa_tables_db
+verifie_le: 2026-12-24
 ---
 # Prescripteurs habilités
-
-*Dernière mise à jour : 2025-01-03*
 
 ## Source
 
 Table : `public.taux_transformation_prescripteurs`
-Colonnes clés : `type_auteur_diagnostic`, `sous_type_auteur_diagnostic`
+Une ligne par candidat. Colonnes clés : `sous_type_auteur_diagnostic` (`Prescripteur FT`, `Prescripteur ODC`… : filtrer sur `'ODC'` ne renvoie rien), `type_auteur_diagnostic_detaille` (libellé)
 
 ## Requête
 
@@ -20,15 +18,16 @@ WHERE date_diagnostic >= 'YYYY-01-01' AND date_diagnostic < 'YYYY+1-01-01'
 GROUP BY 1 ORDER BY n DESC
 ```
 
-## Baseline (12 derniers mois)
+## Baseline (diagnostics de décembre 2025 à novembre 2026)
 
 | Prescripteur | Candidats | % |
 |--------------|----------:|--:|
-| FT (France Travail) | ~138 000 | 58% |
-| ML (Missions Locales) | ~37 000 | 15% |
-| DEPT (Départements) | ~15 000 | 6% |
+| FT (France Travail) | ~146 000 | 58% |
+| ML (Missions locales) | ~39 000 | 15% |
+| DEPT (Service social du département) | ~16 000 | 6% |
 | PLIE | ~12 000 | 5% |
-| ODC (Cap emploi) | ~9 000 | 4% |
+| ODC (Organisation délégataire d'un conseil départemental) | ~11 000 | 4% |
+| CAP_EMPLOI | ~5 600 | 2% |
 
 33 types au total.
 
