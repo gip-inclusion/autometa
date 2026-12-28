@@ -727,8 +727,6 @@ async function loadDashboardFrame(address, title, onPage) {
  */
 function stillDashboard(frame, quiet = 300) {
   const record = dashboardRecords.get(frame);
-  // Why: what a page asked for before its record began is not counted as waited for.
-  const needed = record.late ? Math.max(quiet, 1000) : quiet;
   return new Promise((resolve) => {
     let quietSince = Date.now();
     const started = quietSince;
@@ -745,6 +743,8 @@ function stillDashboard(frame, quiet = 300) {
       looked = Date.now();
       // Why: a request that is never answered is waited for only once.
       if (record.waiting && waited >= 30000) record.unanswered = true;
+      // Why: a page takes a moment to show an answer, and what it asked for before its record began is not known.
+      const needed = record.late || asking ? Math.max(quiet, 1000) : quiet;
       const isLate = waited - asking >= 8000 || waited >= 30000;
       if (Date.now() - quietSince < needed && !isLate && frame.isConnected) return;
       clearInterval(timer);
