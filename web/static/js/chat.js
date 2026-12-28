@@ -1,7 +1,7 @@
 /**
  * Autometa Chat Interface
  * Init, uploads, auth, htmx event wiring.
- * Depends on: utils.js, actions.js, render.js, stream.js
+ * Depends on: utils.js, actions.js, render.js, stream.js, dashboard-panel.js
  */
 
 // File upload state
@@ -135,6 +135,7 @@ function initChat() {
   // Fork button and sidebar work on all conversation pages (including readonly)
   initForkButton();
   initActionsSidebar();
+  initDashboardPanel();
 
   const input = document.getElementById('chatInput');
   const sendBtn = document.getElementById('chatSendBtn');
