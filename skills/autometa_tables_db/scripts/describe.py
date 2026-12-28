@@ -34,7 +34,19 @@ SELECT n.nspname AS schema, c.relkind IN ('v', 'm') AS is_view, nullif(greatest(
            SELECT 1 FROM pg_index i
            WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid AND i.indpred IS NULL
              AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum
-       ) AS has_unique_index
+       ) AS has_unique_index,
+       (
+           SELECT json_agg(ka.attname ORDER BY k.rank)
+           FROM (
+               SELECT indrelid, indnkeyatts, cast(indkey AS int2[]) AS attnums FROM pg_index
+               WHERE indrelid = c.oid AND indisunique AND indisvalid AND indpred IS NULL AND indexprs IS NULL
+                 AND indnkeyatts > 1
+               ORDER BY indisprimary DESC, indexrelid LIMIT 1
+           ) i
+           CROSS JOIN unnest(i.attnums) WITH ORDINALITY k (attnum, rank)
+           JOIN pg_attribute ka ON ka.attrelid = i.indrelid AND ka.attnum = k.attnum
+           WHERE k.rank <= i.indnkeyatts
+       ) AS composite_key
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -49,7 +61,11 @@ SELECT table_id, table_description, column_name, column_description
 FROM documentation.doc_autometa_tables
 WHERE table_name = :table
 """
-IDENTIFIER = re.compile(r"(^|[\W_])(id|recordid|uuid|siret|siren|nir)([\W_]|$)", re.IGNORECASE)
+IDENTIFIER = re.compile(
+    r"(^|[\W_])(id|uid|uuid|recordid|identifiant|n_individu|index_individu|hash|siret|siren|nir)([\W_]|$)",
+    re.IGNORECASE,
+)
+INVISIBLE = str.maketrans({"\n": r"\n", "\r": r"\r", "\t": r"\t", "\u00a0": r"\xa0"})
 
 
 def run_query(sql: str, params: dict | None = None) -> QueryResult:
@@ -100,6 +116,11 @@ def share(value: float | None, exact: bool) -> str:
     return shown if exact else f"≈ {shown}"
 
 
+def quoted(name: str) -> str:
+    """Nom exact d'une colonne, ses blancs invisibles rendus lisibles."""
+    return f"`{name.translate(INVISIBLE)}`"
+
+
 def one_line(text: str | None) -> str:
     return " ".join((text or "").split()).replace("|", "\\|")
 
@@ -122,12 +143,25 @@ def uniqueness(c: dict) -> str:
 def grain(columns: list[dict]) -> str:
     if columns[0]["row_count"] == 0:
         return "Table vide : rien à compter."
-    verdicts = {c["name"]: uniqueness(c) for c in columns if IDENTIFIER.search(c["name"])}
+    verdicts = {
+        quoted(c["name"]): uniqueness(c) for c in columns if c["has_unique_index"] or IDENTIFIER.search(c["name"])
+    }
+    identifiers = f"Identifiants : {' ; '.join(f'{name} {verdict}' for name, verdict in verdicts.items())}."
+    key = columns[0]["composite_key"]
+    if key and not any(c["has_unique_index"] for c in columns):
+        without_null = all(c["not_null"] for c in columns if c["name"] in key)
+        sentence = (
+            f"Une ligne par ({', '.join(map(quoted, key))}){'' if without_null else ' hors NULL'} (index unique)."
+        )
+        return f"{sentence} {identifiers}" if verdicts else sentence
     if not verdicts:
-        return "Aucune colonne d'identifiant : chercher ce qui distingue deux lignes avant de les compter."
+        return "Aucun identifiant reconnu à son nom : chercher ce qui distingue deux lignes avant de les compter."
     if set(verdicts.values()) == {"répété"}:
-        return "Aucun identifiant unique : ne pas compter les lignes comme des entités, utiliser COUNT(DISTINCT …)."
-    return f"Identifiants : {' ; '.join(f'`{name}` {verdict}' for name, verdict in verdicts.items())}."
+        return (
+            f"Aucun identifiant unique parmi les colonnes reconnues ({', '.join(verdicts)}) :"
+            " ne pas compter les lignes comme des entités, utiliser COUNT(DISTINCT …)."
+        )
+    return identifiers
 
 
 def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dict]) -> str:
@@ -149,11 +183,13 @@ def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dic
     if failure:
         lines.append(f"Comptage impossible : {failure}")
     if gone := sorted(documented.keys() - names):
-        lines.append(f"Au catalogue mais absentes de cette table, ne pas les utiliser : {', '.join(gone)}.")
+        lines.append(
+            f"Au catalogue mais absentes de cette table, ne pas les utiliser : {', '.join(map(quoted, gone))}."
+        )
     lines += ["", "| colonne | type | % NULL | valeurs distinctes | sens |", "|---|---|---|---|---|"]
     for c in columns:
         lines.append(
-            f"| {one_line(c['name'])} | {c['type']} | {share(c['null_frac'], exact)} "
+            f"| {quoted(c['name'])} | {c['type']} | {share(c['null_frac'], exact)} "
             f"| {number(c['distinct_count'], c.get('counted', False))} | {one_line(documented.get(c['name']))} |"
         )
     return "\n".join(lines)

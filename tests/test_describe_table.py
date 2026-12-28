@@ -118,12 +118,12 @@ def test_a_table_is_described_from_statistics_without_showing_values(tables_db):
         f"## reporting.desc_visites (table, ≈ 1 000 lignes, dernière analyse : {date.today()})",
         "Catalogue : Une ligne par visite.",
         "Identifiants : `id` probablement unique, à vérifier par COUNT(DISTINCT …) ; `id_personne` répété.",
-        "Au catalogue mais absentes de cette table, ne pas les utiliser : ancienne.",
+        "Au catalogue mais absentes de cette table, ne pas les utiliser : `ancienne`.",
     ]
     assert lines[-3:] == [
-        "| id | integer | ≈ 0,0 % | ≈ 1 000 | Identifiant \\| visite |",
-        "| id_personne | integer | ≈ 0,0 % | ≈ 50 |  |",
-        "| note | text | ≈ 75,0 % | ≈ 1 |  |",
+        "| `id` | integer | ≈ 0,0 % | ≈ 1 000 | Identifiant \\| visite |",
+        "| `id_personne` | integer | ≈ 0,0 % | ≈ 50 |  |",
+        "| `note` | text | ≈ 75,0 % | ≈ 1 |  |",
     ]
 
 
@@ -132,7 +132,7 @@ def test_a_table_whose_identifiers_repeat_says_not_to_count_rows(tables_db):
     lines = describe.report("desc_participations").splitlines()
 
     assert lines[1] == "Catalogue : Une ligne par participation"
-    assert lines[2].startswith("Aucun identifiant unique")
+    assert lines[2].startswith("Aucun identifiant unique parmi les colonnes reconnues (`id_personne`)")
 
 
 @pytest.mark.integration
@@ -142,8 +142,8 @@ def test_a_view_has_no_statistics_and_is_counted(tables_db):
     assert lines[0] == "## reporting.Desc Vue (vue, 1 000 lignes)"
     assert lines[2] == "Identifiants : `Submission ID` unique (compté) ; `id_personne` répété."
     assert lines[-2:] == [
-        "| id_personne | integer | 0,0 % | 50 |  |",
-        "| Part :note 100% | text | 75,0 % | ? |  |",
+        "| `id_personne` | integer | 0,0 % | 50 |  |",
+        "| `Part :note 100%` | text | 75,0 % | ? |  |",
     ]
 
 
@@ -153,7 +153,7 @@ def test_a_reloaded_table_is_counted_and_an_identifier_with_nulls_is_not_its_key
 
     assert lines[0] == "## reporting.desc_rechargee (table, 4 lignes)"
     assert lines[2] == "Identifiants : `id` unique (compté) ; `id_externe` unique hors NULL (compté)."
-    assert lines[-1] == "| id_externe | integer | 25,0 % | 3 |  |"
+    assert lines[-1] == "| `id_externe` | integer | 25,0 % | 3 |  |"
 
 
 @pytest.mark.integration
@@ -166,10 +166,10 @@ def test_statistics_never_assert_uniqueness_and_unknown_figures_stay_unknown(tab
         " ; `id_recent` unicité inconnue, à vérifier par COUNT(DISTINCT …)."
     )
     assert lines[-4:] == [
-        "| id_externe | integer | ≈ <0,1 % | ≈ 1 999 |  |",
-        "| contenu | json | ≈ 0,0 % | ? |  |",
-        "| position | point | ≈ 0,0 % | ? |  |",
-        "| id_recent | integer | ? | ? |  |",
+        "| `id_externe` | integer | ≈ <0,1 % | ≈ 1 999 |  |",
+        "| `contenu` | json | ≈ 0,0 % | ? |  |",
+        "| `position` | point | ≈ 0,0 % | ? |  |",
+        "| `id_recent` | integer | ? | ? |  |",
     ]
 
 
@@ -190,13 +190,36 @@ def test_only_a_whole_single_column_unique_index_proves_uniqueness(tables_db):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        (
+            "desc_cle_multiple",
+            "Une ligne par (`id_rdv`, `id_usager`) (index unique). Identifiants : `id_rdv` répété ; `id_usager` répété.",
+        ),
+        ("desc_cle_nullable", "Une ligne par (`lot`, `rang`) hors NULL (index unique)."),
+        ("desc_cle_nommee", "Identifiants : `numero_pass` unique (index unique) ; `id_structure` répété."),
+    ],
+)
+def test_the_key_given_by_an_index_is_found_whatever_its_names_and_width(tables_db, name, expected):
+    assert describe.report(name).splitlines()[2] == expected
+
+
+@pytest.mark.integration
+def test_column_names_are_given_exactly(tables_db):
+    names = [line.split(" | integer")[0] for line in describe.report("desc_noms").splitlines()[-3:]]
+
+    assert names == ["| `D'après vous,  [a|b] `", r"| `Deux\nlignes`", r"| `Adresse\xa0`"]
+
+
+@pytest.mark.integration
 def test_an_almost_empty_column_is_not_shown_as_empty(tables_db):
-    assert describe.report("desc_presque_vide").splitlines()[-1] == "| rare | integer | >99,9 % | ? |  |"
+    assert describe.report("desc_presque_vide").splitlines()[-1] == "| `rare` | integer | >99,9 % | ? |  |"
 
 
 @pytest.mark.integration
 def test_statistics_older_than_a_reload_are_dropped(tables_db):
-    assert describe.report("desc_perimee_statut").splitlines()[-1] == "| statut | integer | 0,0 % | ? |  |"
+    assert describe.report("desc_perimee_statut").splitlines()[-1] == "| `statut` | integer | 0,0 % | ? |  |"
 
 
 @pytest.mark.integration
@@ -206,7 +229,14 @@ def test_statistics_older_than_a_reload_are_dropped_when_the_count_fails(tables_
         execute(sql, **kwargs) if kwargs["params"] else QueryResult(success=False, data=None, error="délai dépassé")
     )
 
-    assert describe.report("desc_illisible").splitlines()[-1] == "| statut | integer | ? | ? |  |"
+    assert describe.report("desc_illisible").splitlines()[-1] == "| `statut` | integer | ? | ? |  |"
+
+
+@pytest.mark.parametrize(
+    "name", ["uid", "identifiant_contrat", "N_INDIVIDU", "INDEX_INDIVIDU", "hash_numéro_pass_iae", "Submission ID"]
+)
+def test_identifier_names_are_recognised(name):
+    assert describe.IDENTIFIER.search(name)
 
 
 @pytest.mark.integration
@@ -215,7 +245,7 @@ def test_a_partitioned_table_is_described_as_a_whole(tables_db):
 
     assert lines[0].startswith("## reporting.desc_partitionnee (table, ≈ 1 000 lignes")
     assert lines[2] == "Identifiants : `id` unique (index unique) ; `id_personne` répété."
-    assert lines[-1] == "| id_personne | integer | ≈ 0,0 % | ≈ 50 |  |"
+    assert lines[-1] == "| `id_personne` | integer | ≈ 0,0 % | ≈ 50 |  |"
 
 
 @pytest.mark.integration
