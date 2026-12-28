@@ -15,7 +15,7 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import access, audit_notify, conversation_html, helpers, sharing, slack_ask
+from web import access, audit_notify, conversation_html, engine_limits, helpers, sharing, slack_ask
 from web.can import can
 from web.database import store
 from web.deps import get_current_user, templates
@@ -207,6 +207,7 @@ def index(request: Request, user_email: str = Depends(get_current_user)):
             "current_conv": None,
             "pinned": pinned,
             "favorites": favorites,
+            "claude_usage": engine_limits.claude_usage() if data["is_admin"] else None,
             **data,
         },
     )
@@ -292,7 +293,7 @@ def conversations(
     everything: bool = Query(default=False, alias="toutes"),
 ):
     """Universal conversation list (also reports). Renamed from /rechercher."""
-    # Why: un admin ne trouve ici les conversations privées des autres que s'il les demande (« Toutes les conversations »).
+    # Why: un admin ne trouve ici les conversations privées des autres que s'il les demande (« Conversations privées »).
     readable = access.readable_by(user_email, as_admin=everything)
     # Parse show param: single value, empty = all
     show_convos = show in ("", "convos", "mine", "shared", "slack")
