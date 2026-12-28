@@ -127,6 +127,17 @@ def test_a_turn_that_did_not_end_well_says_so_whatever_the_agent_had_written(moc
     assert [block["type"] for block in final["blocks"]] == ["section", "context"]
 
 
+def test_a_report_delivered_without_a_word_is_said_to_be_in_the_conversation(mocker, world):
+    web, conv_id, question = started(mocker, world)
+    answered(world, conv_id, ("report", "Rapport"), outcome=CLEAN)
+
+    asyncio.run(slack_ask.finish(web, conv_id, question, LIVE))
+
+    final = web.chat_update.call_args.kwargs
+    assert final["text"] == "Le rapport est prêt dans la conversation."
+    assert [block["type"] for block in final["blocks"]] == ["section", "context"]
+
+
 def test_a_turn_still_open_when_the_follow_up_gives_up_is_said_to_run_on_with_the_link(mocker, world):
     web, conv_id, _ = started(mocker, world)
     world.store.add_message(conv_id, "assistant", "Je cherche.")

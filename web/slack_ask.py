@@ -285,6 +285,8 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
         said = "La demande n'a pas abouti."
         if outcome is None:
             said = "Autometa travaille encore sur cette demande : la réponse sera dans la conversation."
+        elif outcome == CLEAN and any(kind == "report" for _, kind, _ in spoken):
+            said = "Le rapport est prêt dans la conversation."
         text = {"type": "plain_text", "text": said, "emoji": False}
         return said, [*asked, {"type": "section", "text": text}, *kept, link(conv_id)]
     blocks, cut = slack_excerpts.answer_blocks(final)
