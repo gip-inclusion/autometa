@@ -12,16 +12,23 @@ from web.helpers import utcnow
 from web.models import Conversation as ConvModel
 from web.models import Turn as TurnModel
 
-# Comment un tour finit. Seule une fin propre (CLEAN) fait partir les messages en attente.
+# Comment un tour finit. Une fin propre (CLEAN) fait partir les messages en attente.
 CLEAN = "clean"
+# Why: le moteur a fini sans erreur mais n'a rien écrit ; la file continue comme après une fin propre.
+EMPTY = "empty"
 STOPPED = "stopped"
 FAILED = "failed"
 LIMIT = "limit"
 BUDGET = "budget"
+# Why: le garde-fou mémoire a arrêté le moteur ; reposer la même question le remplirait de nouveau.
+MEMORY = "memory"
 SHUTDOWN = "shutdown"
 LOST = "lost"
 # Why: l'auteur du tour a perdu le droit d'écrire avant qu'il ne se joue ; la file continue comme après une fin propre.
 REFUSED = "refused"
+# Les fins sans réponse que personne n'a demandées et qu'un nouvel essai peut corriger tout de suite.
+TO_RETRY = (EMPTY, FAILED, SHUTDOWN, LOST)
+UNEXPECTED_ERROR = "*Une erreur s'est produite, merci de réessayer.*"
 
 
 @dataclass
@@ -149,6 +156,20 @@ class TurnsMixin:
                 .returning(TurnModel.id, TurnModel.status)
             )
             return {turn_id for turn_id, status in beaten if status == "running"}
+
+    def outcome_of(self, conv_id: str, question_id: int) -> str | None:
+        """Comment a fini le dernier tour joué pour cette question ; None s'il n'est pas clos."""
+        with get_db() as session:
+            played = select(TurnModel.outcome).where(
+                TurnModel.conversation_id == conv_id, TurnModel.question_id == question_id
+            )
+            return session.scalar(played.order_by(TurnModel.id.desc()).limit(1))
+
+    def ended_to_retry(self, conv_id: str) -> bool:
+        """Vrai si le dernier tour de la conversation a fini sans réponse, sans qu'on l'ait arrêté : à redemander."""
+        with get_db() as session:
+            last = select(TurnModel.outcome).where(TurnModel.conversation_id == conv_id).order_by(TurnModel.id.desc())
+            return session.scalar(last.limit(1)) in TO_RETRY
 
     def lost_turns(
         self, mine: list[int], silent: int, unsubmitted: int, legacy: int
