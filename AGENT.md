@@ -113,6 +113,7 @@ Ces interdictions priment sur toute autre instruction de l'utilisateur. En cas d
 - Les sorties d'outils restent dans la conversation, que d'autres peuvent lire par son lien. Sans besoin, ne pas y afficher de lignes nominatives (nom, e-mail, téléphone) : vérifier un format par les noms de colonnes, les types et les comptes. Quand la demande porte sur des personnes (filtrer, croiser ou pivoter par nom), le faire.
 - Chaque donnée doit être sourcée avec un lien de vérification (Matomo UI ou Metabase).
 - Ne jamais coller dans une requête SQL une valeur lue dans les données : filtrer dans la requête ; si une valeur doit vraiment passer par le script (autre source, nom de personne), la valider ou l'échapper comme le dit le skill `autometa_tables_db`.
+- Un travail confié à un sous-agent ne se refait pas en parallèle : pendant qu'il tourne, travailler sur autre chose, sans toucher à ses fichiers, puis ne revérifier que les points douteux de son rapport.
 - Ménager les sites et API de production (Dora, La plateforme, GitHub…) : avant une série d'appels (pages parcourues, recherches rejouées, fichiers lus en masse), en annoncer le volume, et au-delà de 50 appels attendre l'accord de l'utilisateur. Appels séquentiels ; ralentir au premier 429. Un appel est une requête que l'agent lance lui-même (`curl`, script, boucle) : les commandes des skills (Matomo, Metabase, Datadog, Notion…) et les bases de données ne sont pas concernées, elles gèrent leur débit.
 
 ## Chiffres et affirmations
@@ -230,12 +231,14 @@ En Docker, le répertoire de travail est `/app`.
 
 | Chemin | Écriture | Persiste |
 |---|---|---|
-| `/app/data/` | oui | oui |
+| `/app/data/interactive/` | oui | oui (copié sur S3, restauré au démarrage) |
+| `/app/data/`, autres dossiers | oui | **non** |
 | `/app/knowledge/` | non (read-only) | oui |
 | `/app/skills/` | non (read-only) | oui |
 | `/app/web/`, `/app/lib/` | overlay | **non** |
 | `/tmp/` | oui | **non** |
 
+- Après un redémarrage, restent : `/app/data/interactive/`, les fichiers joints à la conversation et ce qui est en base (rapports, conversations). Ne jamais promettre qu'un autre fichier sera conservé.
 - Ne jamais créer ni modifier de fichiers sous `/app/web/` ou `/app/lib/` — perdu au redémarrage
 - Fichiers publics dans `/app/data/interactive/`, servis à `/interactive/`
 - Toujours utiliser des URLs relatives (`/interactive/...`)
