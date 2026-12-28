@@ -125,6 +125,7 @@ body.has-sidebar {
 /* itou-theme sets `.nav-link:focus-visible { outline: 0 }` with no replacement ring */
 .sidebar-nav .nav-link:focus-visible,
 .sidebar-brand:focus-visible,
+.menu-fold:focus-visible,
 .sidebar-view-more:focus-visible,
 .offcanvas .nav-link:focus-visible {
   outline: 2px solid var(--bs-primary);
@@ -5391,7 +5392,7 @@ body.no-sidebar .section-header .container-fluid {
   display: none;
 }
 
-#section-explorations.with-dashboard {
+.with-dashboard #section-explorations {
   grid-template-columns: minmax(22rem, 2fr) minmax(0, 3fr);
 }
 
@@ -5564,7 +5565,7 @@ body.no-sidebar .section-header .container-fluid {
 
 /* Why: both keep their place and their size while one is hidden, so neither scrolls nor redraws when it comes back. */
 @media (max-width: 991.98px) {
-  #section-explorations.with-dashboard {
+  .with-dashboard #section-explorations {
     grid-template-rows: auto auto 1fr auto;
     grid-template-columns: minmax(0, 1fr);
   }
@@ -5607,9 +5608,9 @@ body.no-sidebar .section-header .container-fluid {
     grid-row: 4;
   }
 
-  .with-dashboard:not([data-view="dashboard"]) .dashboard-panel,
-  .with-dashboard[data-view="dashboard"] .section-body,
-  .with-dashboard[data-view="dashboard"] .chat-bar-container {
+  .with-dashboard #section-explorations:not([data-view="dashboard"]) .dashboard-panel,
+  .with-dashboard #section-explorations[data-view="dashboard"] .section-body,
+  .with-dashboard #section-explorations[data-view="dashboard"] .chat-bar-container {
     visibility: hidden;
   }
 }
@@ -5632,5 +5633,108 @@ body.no-sidebar .section-header .container-fluid {
 
   .dashboard-panel-header .dashboard-panel-offer {
     order: 1;
+  }
+}
+
+/* ==========================================================================
+   Folded menu: a rail (menu.js)
+   ========================================================================== */
+.menu-fold {
+  display: none;
+}
+
+@media (min-width: 992px) {
+  .sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .menu-fold {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: none;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--bs-gray-700);
+    font-size: 1.25rem;
+  }
+
+  .menu-fold:hover {
+    background: var(--bs-gray-200);
+  }
+
+  /* Why: the page takes its new width at once, so that the thread and the charts are laid out once; the menu alone
+     slides, over it. */
+  .app-sidebar {
+    transition: width 0.18s ease-out;
+  }
+
+  .menu-folded {
+    --sidebar-width: 4rem;
+  }
+
+  .menu-folded .sidebar-header {
+    flex-direction: column;
+    gap: 0.75rem;
+    padding-inline: 0;
+  }
+
+  .menu-folded .menu-fold i {
+    transform: scaleX(-1);
+  }
+
+  .menu-folded .sidebar-conversations,
+  .menu-folded .sidebar-tools {
+    display: none;
+  }
+
+  .menu-folded .sidebar-nav .nav-link {
+    justify-content: center;
+    padding-inline: 0;
+    /* Why: evens out the border that marks the active link on the left. */
+    border-right: 3px solid transparent;
+  }
+
+  .menu-folded .sidebar-nav .nav-link i {
+    font-size: 1.25rem;
+  }
+
+  /* Why: a link's words are its tooltip, for the pointer and the keyboard; fixed, they leave the rail, which clips
+     what it holds. */
+  .menu-folded .sidebar-brand span,
+  .menu-folded .sidebar-nav .nav-link span {
+    position: fixed;
+    left: calc(var(--sidebar-width) + 0.25rem);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+    background: var(--bs-gray-900);
+    color: white;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .menu-folded .sidebar-brand:is(:hover, :focus-visible) span,
+  .menu-folded .sidebar-nav .nav-link:is(:hover, :focus-visible) span {
+    opacity: 1;
+  }
+
+  /* Why: what these titles head takes the whole width; a centred title would leave the edge as the page widens. */
+  .menu-folded :is(#section-explorations, #section-rechercher, #section-dashboards) .section-header .container {
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar {
+    transition: none;
   }
 }

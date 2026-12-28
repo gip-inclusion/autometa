@@ -2,39 +2,19 @@
 
 import re
 import time
-import uuid
 from collections.abc import Iterator
 
 import pytest
 from playwright.sync_api import FrameLocator, Page, Route, expect
 
-from lib.dashboards import create_dashboard, update_dashboard
-from tests.dashboard_files import INDEX, SCRIPT, STYLE, drop_dashboard, put, serve
+from lib.dashboards import update_dashboard
+from tests.dashboard_files import INDEX, SCRIPT, STYLE, declared, put, serve
 from web import s3
 
 pytestmark = pytest.mark.browser
 
 SHOWN = ".dashboard-frame.is-shown"
 PHONE = {"width": 375, "height": 667}
-
-
-def declared(title: str) -> Iterator[str]:
-    """Un TDB servi depuis S3, avec un filtre, deux onglets et une page plus haute que le panneau."""
-    slug = f"e2e-panneau-{uuid.uuid4().hex[:8]}"
-    create_dashboard(
-        slug=slug,
-        title=title,
-        description="e2e",
-        website=None,
-        category=None,
-        tags=[],
-        has_cron=False,
-        first_author_email="e2e@inclusion.gouv.fr",
-        created_in_conversation_id=None,
-    )
-    serve(slug, {"index.html": INDEX, "app.js": SCRIPT, "style.css": STYLE})
-    yield slug
-    drop_dashboard(slug)
 
 
 @pytest.fixture
@@ -337,6 +317,7 @@ def test_on_a_tablet_held_sideways_both_are_in_sight(conversation: str, page: Pa
     expect(page.locator("#dashboardSwitch")).to_be_hidden()
     expect(page.locator("#chatInput")).to_be_visible()
     expect(page.locator("#dashboardStage")).to_be_visible()
+    assert page.locator(SHOWN).bounding_box()["width"] > width / 2
 
 
 def test_back_and_forward_keep_what_each_conversation_has_open(conversation: str, visit, page: Page, dashboard: str):
