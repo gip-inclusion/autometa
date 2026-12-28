@@ -149,7 +149,7 @@ def grain(columns: list[dict]) -> str:
     }
     identifiers = f"Identifiants : {' ; '.join(f'{name} {verdict}' for name, verdict in verdicts.items())}."
     key = columns[0]["composite_key"]
-    if key and not any(c["has_unique_index"] for c in columns):
+    if key and not any(c["has_unique_index"] and c["not_null"] for c in columns):
         without_null = all(c["not_null"] for c in columns if c["name"] in key)
         sentence = (
             f"Une ligne par ({', '.join(map(quoted, key))}){'' if without_null else ' hors NULL'} (index unique)."
@@ -177,7 +177,7 @@ def documentation(names: set[str], catalog: dict[int, dict]) -> tuple[str, dict[
             senses.setdefault(name, []).append(one_line(sense))
     gone = sorted(senses.keys() - names)
     description = one_line(closest[0]["description"]) or "table non décrite"
-    if len(closest) > 1 or (len(catalog) > 1 and gone):
+    if len(closest) > 1 or (len(catalog) > 1 and names != senses.keys()):
         cited = [f"« {one_line(e['description']) or 'sans description'} »" for e in catalog.values()]
         description = (
             f"sens incertain, plusieurs tables portent ce nom : {' ; '.join(cited)}."

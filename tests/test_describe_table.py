@@ -31,7 +31,9 @@ visite.', 'ancienne', 'Colonne retirée'),
     (7, 'desc_homonyme', 'Utilisateurs de B', 'kind', 'Type B'),
     (8, 'desc_partielle', 'Fiche proche', 'id', 'Clé proche'),
     (8, 'desc_partielle', 'Fiche proche', 'retiree', NULL),
-    (9, 'desc_partielle', 'Fiche lointaine', 'autre', NULL);
+    (9, 'desc_partielle', 'Fiche lointaine', 'autre', NULL),
+    (10, 'desc_lacunaire', 'Utilisateurs du Marché', 'kind', 'Type acheteur'),
+    (11, 'desc_lacunaire', 'Utilisateurs de Dora', 'id', NULL);
 CREATE TABLE reporting.desc_visites AS
     SELECT n AS id, n % 50 AS id_personne, CASE WHEN n % 4 = 0 THEN 'valeur-secrete' END AS note
     FROM generate_series(1, 1000) n;
@@ -70,8 +72,12 @@ INSERT INTO reporting.desc_partitionnee SELECT n, n % 50 FROM generate_series(1,
 ANALYZE reporting.desc_partitionnee;
 CREATE TABLE reporting.desc_homonyme AS SELECT 1 AS id, 'x' AS kind;
 CREATE TABLE reporting.desc_partielle AS SELECT 1 AS id;
+CREATE TABLE reporting.desc_lacunaire AS SELECT 'x' AS kind, 'y' AS main_activity, 'z' AS email;
 CREATE TABLE reporting.desc_cle_multiple (id_rdv int, id_usager int, PRIMARY KEY (id_rdv, id_usager));
 INSERT INTO reporting.desc_cle_multiple SELECT r, u FROM generate_series(1, 50) r, generate_series(1, 3) u;
+CREATE TABLE reporting.desc_cle_et_externe
+    (rang int, lot int, externe int UNIQUE, PRIMARY KEY (lot, rang));
+INSERT INTO reporting.desc_cle_et_externe VALUES (1, 1, NULL), (2, 1, NULL);
 CREATE TABLE reporting.desc_cle_nullable (rang int, lot int, note int, UNIQUE (lot, rang) INCLUDE (note));
 CREATE UNIQUE INDEX ON reporting.desc_cle_nullable (note, (rang + 1));
 INSERT INTO reporting.desc_cle_nullable VALUES (1, 1, 1), (2, 1, 1);
@@ -198,6 +204,10 @@ def test_only_a_whole_single_column_unique_index_proves_uniqueness(tables_db):
             "Une ligne par (`id_rdv`, `id_usager`) (index unique). Identifiants : `id_rdv` répété ; `id_usager` répété.",
         ),
         ("desc_cle_nullable", "Une ligne par (`lot`, `rang`) hors NULL (index unique)."),
+        (
+            "desc_cle_et_externe",
+            "Une ligne par (`lot`, `rang`) (index unique). Identifiants : `externe` unique hors NULL (index unique).",
+        ),
         ("desc_cle_nommee", "Identifiants : `numero_pass` unique (index unique) ; `id_structure` répété."),
     ],
 )
@@ -248,6 +258,11 @@ def test_a_partial_match_among_several_catalog_entries_is_uncertain(tables_db):
     assert "sens incertain" in lines[1]
     assert "« Fiche proche » ; « Fiche lointaine »" in lines[1]
     assert lines[-1].endswith("| Clé proche |")
+
+
+@pytest.mark.integration
+def test_a_table_with_columns_its_homonym_does_not_describe_is_uncertain(tables_db):
+    assert "sens incertain" in describe.report("desc_lacunaire").splitlines()[1]
 
 
 @pytest.mark.parametrize(
