@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, unquote_plus, urlsplit
 
 from markupsafe import Markup, escape
 
@@ -212,8 +212,8 @@ def dashboard_card(dashboards: tuple[NamedDashboard, ...], href: str, text: str)
     if not dashboard:
         return None
     # Why: a variant, a filter or a tab of a dashboard shares its title; what the answer calls each tells them apart.
-    shown = parse_qs(parts.query).get("q", [parts.query or parts.fragment])[0]
-    called = shown if text in ("", href, unquote(href)) else text
+    shown = parse_qs(parts.query).get("q", [unquote_plus(parts.query) or unquote(parts.fragment)])[0]
+    called = shown if text in ("", href, unquote(href), dashboard.title) else text
     title = f"{dashboard.title} · {called}" if shown and called != dashboard.title else dashboard.title
     # Why: the last link, hidden, is the one the answer wrote: a selection copies it, and nothing else of the card.
     return Markup(
