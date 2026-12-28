@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from web import scalingo
 from web.can import can
 from web.cron import (
+    BATCH_SIZE,
     BATCH_START,
     discover_cron_tasks,
     discover_system_tasks,
@@ -100,7 +101,7 @@ def resolve_task(slug: str) -> tuple[dict | None, JSONResponse | None]:
 @router.post("/api/cron/{slug}/run", status_code=202, dependencies=[can("run", "cron")])
 def run_task(slug: Slug):
     """Déclenche un run manuel dans un conteneur dédié — jamais dans le process web."""
-    _, error = resolve_task(slug)
+    task, error = resolve_task(slug)
     if error:
         return error
 
@@ -111,7 +112,7 @@ def run_task(slug: Slug):
         )
 
     try:
-        container = scalingo.start_one_off(f"python -m web.cron --app {slug}")
+        container = scalingo.start_one_off(f"python -m web.cron --app {slug}", BATCH_SIZE[task["batch"]])
     except scalingo.ScalingoError as e:
         logger.warning("cron %s : conteneur refusé (%s)", sanitize_for_log(slug), e)
         return JSONResponse({"error": "Scalingo a refusé le lancement"}, status_code=502)

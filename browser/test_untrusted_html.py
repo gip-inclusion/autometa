@@ -134,8 +134,8 @@ def assert_inert(
 
 
 def away_and_back(page: Page) -> None:
-    page.locator('#nav-primary a[href="/conversations?show=convos"]').click()
-    page.wait_for_url("**/conversations?show=convos")
+    page.locator('#nav-primary a[href="/conversations"]').click()
+    page.wait_for_url("**/conversations")
     page.go_back()
 
 
