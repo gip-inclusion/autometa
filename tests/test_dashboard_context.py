@@ -281,6 +281,22 @@ def test_a_message_that_waits_leaves_with_the_dashboard_open_when_it_was_written
 
 
 @pytest.mark.integration
+def test_a_question_that_waited_keeps_what_its_dashboard_displayed_when_the_next_one_has_none(
+    client, dashboard, submit
+):
+    conv_id = store.create_conversation(user_id=ALICE).id
+    store.start_turn(conv_id, "q0")
+    assert send(client, conv_id, PAGE).json()["status"] == "queued"
+    assert store.queue_message(conv_id, "Quelle heure est-il ?", ALICE)
+
+    following = store.close_turn(conv_id, CLEAN).next
+
+    assert "la question « Pourquoi ? » a été posée avec" in following.prompt
+    assert "> Département : Lozère" in following.prompt
+    assert following.prompt.endswith("User request: Quelle heure est-il ?")
+
+
+@pytest.mark.integration
 def test_each_message_says_whether_its_own_author_has_the_dashboard(client, dashboard, submit):
     users.heard_of(ALICE, "Alice Martin")
     conv = store.create_conversation(user_id=ALICE)

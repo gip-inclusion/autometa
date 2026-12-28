@@ -548,17 +548,15 @@ function updatePendingFilesUI() {
 
   if (pendingFiles.length === 0) {
     container.innerHTML = '';
-    container.style.display = 'none';
     return;
   }
 
-  container.style.display = 'flex';
   container.innerHTML = pendingFiles
     .map(
       (file, index) => `
     <div class="pending-file" data-index="${index}">
       <i class="ri-file-line"></i>
-      <span class="pending-file-name" title="${escapeHtml(file.name)}">${escapeHtml(truncateFilename(file.name))}</span>
+      <span class="pending-file-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
       <span class="pending-file-size">(${formatFileSize(file.size)})</span>
       <button type="button" class="pending-file-remove" onclick="removePendingFile(${index})" title="Supprimer">
         <i class="ri-close-line"></i>

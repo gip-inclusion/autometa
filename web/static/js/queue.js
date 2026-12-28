@@ -4,7 +4,7 @@
  * Depends on: utils.js (appendToComposer, isAtBottom, scrollToBottom),
  *             render.js (showError),
  *             stream.js (currentConversationId, setSending, startStream),
- *             dashboard-panel.js (displayedDashboard)
+ *             dashboard-panel.js (dashboardOfMessage)
  */
 
 /**
@@ -16,7 +16,7 @@ async function queueMessage(convId, message) {
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message, dashboard: displayedDashboard() }),
+      body: JSON.stringify({ content: message, dashboard: dashboardOfMessage() }),
     });
     const data = await response.json();
     if (currentConversationId !== convId) return;

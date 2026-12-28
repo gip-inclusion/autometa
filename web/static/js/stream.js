@@ -8,7 +8,8 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
- *             dashboard-panel.js (dashboardChanged, displayedDashboard, lookAfterTurn, lookAtDashboard)
+ *             dashboard-panel.js (openedDashboard, dashboardAskedAbout, dashboardChanged, dashboardOfMessage, lookAfterTurn, lookAtDashboard,
+ *             mentionedAddress)
  */
 
 let currentConversationId = null;
@@ -121,7 +122,12 @@ async function sendMessage() {
     return;
   }
 
+  // Why: files take time to leave; what its reader does of the dashboard meanwhile is for the next message.
+  const dashboard = dashboardOfMessage() ?? null;
+
   if (!currentConversationId) {
+    // Why: a dashboard still loading says nothing yet of what it displays; the next page will.
+    const isKnown = !dashboard || Boolean(openedDashboard.frame);
     setSending(true);
     try {
       const response = await fetch('/api/conversations', { method: 'POST' });
@@ -130,6 +136,7 @@ async function sendMessage() {
 
       const fullMessage = buildMessageWithFiles(message, await uploadPendingFiles(data.id));
       // Redirect to conversation page (refreshes sidebar with new conversation)
+      if (isKnown) sessionStorage.setItem(firstDashboardKey(data.id), JSON.stringify(dashboard));
       const beside = dashboardInAddress().replace('?', '&');
       window.location.href = `/c/${data.id}?message=${encodeURIComponent(fullMessage)}${beside}`;
     } catch (error) {
@@ -157,7 +164,24 @@ async function sendMessage() {
   lastUserMessage = fullMessage;
   retryCount = 0;
 
-  await sendToAgent(fullMessage, { bubble, draft: message });
+  await sendToAgent(fullMessage, { bubble, draft: message, dashboard });
+}
+
+function firstDashboardKey(convId) {
+  return `autometa-first-dashboard:${convId}`;
+}
+
+/**
+ * Send the message that created the conversation, with the dashboard it was written about on the page before
+ */
+function sendFirstMessage(message) {
+  const kept = sessionStorage.getItem(firstDashboardKey(currentConversationId));
+  sessionStorage.removeItem(firstDashboardKey(currentConversationId));
+  lastUserMessage = message;
+  return sendToAgent(message, {
+    bubble: showPendingQuestion(message),
+    dashboard: kept ? JSON.parse(kept) : (dashboardOfMessage() ?? null),
+  });
 }
 
 /**
@@ -177,9 +201,9 @@ function buildMessageWithFiles(userMessage, fileContexts) {
 }
 
 /**
- * Send message to agent API and start streaming
+ * Send message to agent API and start streaming; `dashboard` is what it says of the one beside it, or null
  */
-async function sendToAgent(message, { bubble, draft } = {}) {
+async function sendToAgent(message, { bubble, draft, dashboard }) {
   const convId = currentConversationId;
   setSending(true);
 
@@ -188,10 +212,12 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     await installed;
     if (currentConversationId !== convId) return;
 
+    // Why: the server renders the question with its dashboard; until then, only its bubble can say it to a retry.
+    if (bubble) bubble.dataset.dashboard = dashboard ? mentionedAddress(dashboard) : '';
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message, dashboard: displayedDashboard() }),
+      body: JSON.stringify({ content: message, dashboard }),
     });
 
     const data = await response.json();
@@ -526,6 +552,7 @@ async function recover({ createNew = false } = {}) {
     return;
   }
 
+  const dashboard = dashboardAskedAbout(asked);
   removeRecoveryMessage();
 
   if (createNew) {
@@ -568,7 +595,7 @@ async function recover({ createNew = false } = {}) {
     }
   }
 
-  await sendToAgent(message);
+  await sendToAgent(message, { dashboard });
 }
 
 /**

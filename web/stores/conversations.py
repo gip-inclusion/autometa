@@ -186,7 +186,10 @@ def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str,
         sent.append(insert_message(session, c, "user", entry["content"], entry.get("author"), written_at))
         if entry.get("dashboard"):
             insert_message(session, c, "dashboard_context", entry["dashboard"])
-    asked = dashboard_context.prompt(group[-1].get("dashboard"), sent[-1].content)
+    # Why: les questions d'avant la dernière reviennent par le rattrapage, sans ce que la page montrait.
+    beside = next((entry for entry in reversed(group) if entry.get("dashboard")), {})
+    earlier = None if beside is group[-1] else beside.get("content")
+    asked = dashboard_context.prompt(beside.get("dashboard"), sent[-1].content, earlier)
     # Why: une mention Slack attend avec le fil venu depuis la demande précédente ; il part en message à part sous
     # les questions, et la dernière demande revient telle que l'agent doit la lire, fil compris.
     threads = [entry["slack"] for entry in group if entry.get("slack")]
