@@ -389,10 +389,15 @@ function mayWrite(address, options) {
   if (['GET', 'HEAD'].includes(method)) return false;
   const body = String(options?.body ?? '');
   if (!String(address?.url ?? address).endsWith('/api/query') || !body) return true;
-  return (
-    /"sql"/.test(body) &&
-    (!/"sql"\s*:\s*"(\\n|\s)*(select|with)\b/i.test(body) || /\b(insert|update|delete|merge)\b/i.test(body))
-  );
+  let sql;
+  try {
+    sql = JSON.parse(body)?.sql;
+  } catch {
+    return /"sql"/.test(body);
+  }
+  if (!sql) return false;
+  const query = String(sql).replace(/^(\s|\(|--.*|\/\*[\s\S]*?\*\/)+/, '');
+  return !/^(select|with)\b/i.test(query) || /\b(insert|update|delete|merge)\b/i.test(query);
 }
 
 /**

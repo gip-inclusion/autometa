@@ -1073,6 +1073,27 @@ def test_the_words_of_a_button_say_that_it_does_more_than_choose(conversation: s
     assert page.evaluate(chosen, [*names, "Corse", "Clearance", "Par région"]) == ["Corse", "Clearance", "Par région"]
 
 
+@pytest.mark.parametrize(
+    ("sql", "writes"),
+    [
+        ("\n\tSELECT 1", False),
+        ("-- total, last update\nSELECT 1", False),
+        ("/* total */ WITH a AS (SELECT 1) SELECT * FROM a", False),
+        ("(SELECT 1) UNION (SELECT 2)", False),
+        ("-- select\nDELETE FROM a", True),
+        ("(WITH a AS (DELETE FROM b RETURNING *) SELECT * FROM a)", True),
+        ("insert into a values (1)", True),
+    ],
+)
+def test_a_query_is_told_from_a_write_whatever_comes_before_it(conversation: str, page: Page, sql: str, writes: bool):
+    told = page.evaluate(
+        "sql => mayWrite('/api/query', { method: 'POST', body: JSON.stringify({ source: 'dashboard_storage', sql }) })",
+        sql,
+    )
+
+    assert told is writes
+
+
 def test_a_file_the_page_does_not_use_is_never_downloaded(conversation: str, page: Page, dashboard: str):
     serve(dashboard, {"export.csv": "a;b"})
     asked = []
