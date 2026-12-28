@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -14,7 +15,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from lib import job_mentions, prompts
 from lib.tag_suggestions import Subject, build_prompt, parse_response
 from lib.taxonomy import build_prompt_taxonomy, load_vocabulary
-from web import access, access_requests, config, conversation_actions, conversation_html, llm, sharing
+from web import (
+    access,
+    access_requests,
+    config,
+    conversation_actions,
+    conversation_html,
+    dashboard_context,
+    llm,
+    sharing,
+)
 from web.alerts import notify_alert_channel
 from web.can import can
 from web.concurrency import run_in_thread
@@ -24,9 +34,10 @@ from web.db import get_db
 from web.deps import get_current_user, templates
 from web.helpers import KNOWLEDGE_ROOT, get_staging_dir, validate_conv_id
 from web.publications import drifted_dashboards_for_conversation
+from web.redis_conn import DASHBOARDS_CHANNEL
 from web.runner import runner
 from web.stores.conversations import MEMBER_LINES
-from web.stores.turns import FAILED
+from web.stores.turns import FAILED, UNEXPECTED_ERROR
 from web.uploads import (
     AVScanFailedError,
     BlockedFileTypeError,
@@ -245,11 +256,15 @@ def get_conversation(conv_id: str, user_email: str = Depends(get_current_user)):
 
 @router.get("/{conv_id}/turn")
 def turn_state(conv_id: str, conv=can("read", "conversation")):
-    """Si un tour tourne et quelle est la dernière question : ce qu'une page sans flux demande pour savoir s'en ouvrir un."""
+    """Si un tour tourne, quelle est la dernière question et si elle est à reposer : ce qu'une page sans flux demande."""
     conv = conv or store.get_conversation(conv_id, include_messages=False)
     if not conv:
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
-    return {"running": conv.needs_response, "question": store.last_user_message_id(conv_id)}
+    return {
+        "running": conv.needs_response,
+        "question": store.last_user_message_id(conv_id),
+        "unanswered": store.left_unanswered(conv_id),
+    }
 
 
 @router.get("/{conv_id}/messages/{message_id}/value", dependencies=[can("read", "conversation")])
@@ -509,6 +524,16 @@ def add_named(conv_id: str, user_email: str, content: str) -> list[dict]:
         return []
 
 
+def open_dashboard(page: object, author: str) -> str | None:
+    """Le tableau de bord que la page dit ouvert à côté de la conversation, s'il existe, à garder sous la question d'`author`."""
+    slug = page.get("slug") if isinstance(page, dict) else None
+    # Why: une valeur qui n'a pas la forme d'un slug n'est pas donnée à la base, qu'un octet nul ferait échouer.
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", slug):
+        return None
+    known = store.name_dashboards([slug]).get(slug)
+    return dashboard_context.attached(known, page, author) if known else None
+
+
 @router.post("/{conv_id}/messages", dependencies=[can("write", "conversation")])
 async def send_message(conv_id: str, request: Request, user_email: str = Depends(get_current_user)):
     """Send a message to start agent processing.
@@ -524,6 +549,7 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
         return JSONResponse({"error": "Missing 'content' field"}, status_code=400)
 
     content = data["content"]
+    dashboard = open_dashboard(data.get("dashboard"), user_email)
 
     # Why: le plafond est celui des messages de la page ; les mentions venues de Slack n'y comptent pas. Les messages
     # d'un groupe, sauf le dernier, passent par le rattrapage, plafonné à 30 000 caractères ; au-delà, le texte de
@@ -536,8 +562,8 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
     # tour a pu s'ouvrir ou finir entre deux essais, d'où le second passage.
     queue = user_msg = None
     for _ in range(2):
-        queue = store.queue_message(conv_id, content, user_email) if queues else None
-        user_msg = store.start_turn(conv_id, content, user_email) if queue is None else None
+        queue = store.queue_message(conv_id, content, user_email, dashboard) if queues else None
+        user_msg = store.start_turn(conv_id, content, user_email, dashboard=dashboard) if queue is None else None
         if queue is not None or user_msg is not None:
             break
     if queue is not None:
@@ -583,8 +609,8 @@ async def send_message(conv_id: str, request: Request, user_email: str = Depends
         if mentions is None:
             # Why: le tour est déjà réservé ; une erreur imprévue laisserait la conversation bloquée en needs_response.
             # Seul le tour de cette question se clôt : Arrêter puis un renvoi ont pu en ouvrir un autre entre-temps.
-            store.close_turn(conv_id, FAILED, question_id=user_msg.id)
-    prompt = mentions + content
+            store.close_turn(conv_id, FAILED, note=UNEXPECTED_ERROR, question_id=user_msg.id)
+    prompt = dashboard_context.prompt(dashboard, mentions + content)
 
     # Inject knowledge editing context for knowledge conversations
     if conv.conv_type == "knowledge" and conv.file_path:
@@ -639,8 +665,10 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         return JSONResponse({"error": "Conversation not found"}, status_code=404)
 
     # Find the last user message
-    last_user_msg = None
+    last_user_msg = dashboard = None
     for msg in reversed(conv.messages):
+        if msg.type == "dashboard_context":
+            dashboard = msg.content
         if msg.type == "user":
             last_user_msg = msg
             break
@@ -654,6 +682,13 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
             {"error": "Une conversation venue de Slack ne se relance pas : redemander depuis Slack ou le site."},
             status_code=409,
         )
+    # Why: la page a pu être ouverte avant que la question ne reçoive sa réponse, et montrer encore « Relancer ».
+    if not store.left_unanswered(conv_id):
+        if conv.needs_response:
+            return JSONResponse(TURN_RUNNING, status_code=409)
+        return JSONResponse(
+            {"error": "Cette question n'est plus à relancer : rechargez la page pour voir la suite."}, status_code=409
+        )
     # Why: dans une conversation ouverte, la dernière question peut être celle d'une autre personne que la propriétaire.
     author = last_user_msg.author_email or conv.user_id
     claimed = store.restart_turn(conv_id, last_user_msg.id, author)
@@ -664,7 +699,7 @@ async def relaunch_conversation(conv_id: str, user_email: str = Depends(get_curr
         )
     if not claimed:
         return JSONResponse(TURN_RUNNING, status_code=409)
-    await runner.submit(conv_id, last_user_msg.id, last_user_msg.content)
+    await runner.submit(conv_id, last_user_msg.id, dashboard_context.prompt(dashboard, last_user_msg.content))
 
     return {"status": "relaunched", "after_id": last_user_msg.id}
 
@@ -693,7 +728,6 @@ async def stream_conversation(
         start = time.monotonic()
         last_fallback = start
         question_id = await asyncio.to_thread(store.last_user_message_id, conv_id)
-        done = _sse_event("done", {"conversation_id": conv_id, "question_id": question_id})
         live = await asyncio.to_thread(conversation_html.Live, conv_id, after, user_email)
 
         def look(running: bool) -> list[str]:
@@ -740,6 +774,7 @@ async def stream_conversation(
         # personne, et le flux ne le verrait qu'au sondage suivant.
         pubsub = await runner.subscribe(conv_id)
         try:
+            await pubsub.subscribe(DASHBOARDS_CHANNEL)
             ended = await runner.is_done(conv_id, question_id) or not conv.needs_response
             due = queue_due = True
             looked_at = pace = 0.0
@@ -769,7 +804,14 @@ async def stream_conversation(
                             yield chunk
                     queue_due = False
                     if ended:
-                        yield done
+                        # Why: seule la personne qui peut écrire se voit proposer de reposer la question ; pas dans une
+                        # conversation venue de Slack, qui y perdrait le fil et se fermerait à Slack.
+                        retry = (
+                            writes and conv.origin != "slack" and await asyncio.to_thread(store.ended_to_retry, conv_id)
+                        )
+                        yield _sse_event(
+                            "done", {"conversation_id": conv_id, "question_id": question_id, "retry": retry}
+                        )
                         return
                 if time.monotonic() - start >= config.SSE_MAX_SECONDS:
                     yield _sse_event("timeout", {})
@@ -779,7 +821,9 @@ async def stream_conversation(
                 if due:
                     wait = min(wait, max(pace - (time.monotonic() - looked_at), 0.001))
                 msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=wait)
-                if msg:
+                if msg and msg["channel"] == DASHBOARDS_CHANNEL:
+                    yield _sse_event("dashboard", {"slug": msg["data"]})
+                elif msg:
                     due = True
                     # Why: les mises à jour de réponse arrivent par dizaines par tour ; seuls les autres signaux et le
                     # sondage de secours relisent la file.

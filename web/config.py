@@ -235,9 +235,11 @@ if not ENV.is_server and "ADMIN_USERS" not in os.environ:
 # Claude Code OAuth token (injected by oauth-proxy or set manually)
 CLAUDE_CODE_OAUTH_TOKEN = os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
 # Audit des conversations : le modèle qui lit chaque lot, et celui, différent, qui contre-vérifie les incidents graves.
-AUDIT_AUDITOR_MODEL = os.getenv("AUDIT_AUDITOR_MODEL", "fable")
-AUDIT_VERIFIER_MODEL = os.getenv("AUDIT_VERIFIER_MODEL", "opus")
+AUDIT_AUDITOR_MODEL = os.getenv("AUDIT_AUDITOR_MODEL", "opus")
+AUDIT_VERIFIER_MODEL = os.getenv("AUDIT_VERIFIER_MODEL", "fable")
 AUDIT_GROUPER_MODEL = os.getenv("AUDIT_GROUPER_MODEL", "opus")
+# Why: the audit shares the chat's subscription; a night that reads too much leaves nothing for the morning.
+AUDIT_BATCHES_PER_NIGHT = int(os.getenv("AUDIT_BATCHES_PER_NIGHT") or 4)
 # Où l'auteur d'une conversation peut discuter d'une erreur que l'audit lui a signalée.
 AUDIT_DISCUSSION_CHANNEL = os.getenv("AUDIT_DISCUSSION_CHANNEL", "#équipe-autometa")
 # Le ticket qu'un problème accepté devient dans le Backlog unifié : son équipe et son statut de départ.
@@ -247,9 +249,9 @@ AUDIT_TICKET_STATUS = os.getenv("AUDIT_TICKET_STATUS", "Bac à sable 🏝️")
 # Skip CLI auth check (local dev convenience)
 SKIP_CLI_AUTH_CHECK = os.getenv("SKIP_CLI_AUTH_CHECK", "false").lower() == "true"
 
-# Max concurrent agent processes. Single web worker (WEB_CONCURRENCY=1) leaves headroom for
-# more CLI children: ~200MiB worker + 4×~350MiB agents fits the 2GiB dyno.
-MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "4"))
+# Ceiling of agent turns per web process. Below it, the container's memory decides how many play
+# (TaskRunner.has_room); without a readable memory limit, the ceiling alone applies.
+MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "12"))
 
 # Tool call budget per agent turn (0 = unlimited)
 MAX_TOOL_CALLS = int(os.getenv("MAX_TOOL_CALLS", "200"))

@@ -222,8 +222,8 @@ def test_back_onto_a_relaunched_turn_shows_its_question_once(fake_agent, visit: 
         pytest.skip("la cible n'est pas servie à un administrateur")
     page.locator("#relaunchBtn").click()
     expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible(timeout=10_000)
-    page.locator("#nav-primary a[href='/conversations?show=convos']").click()
-    page.wait_for_url("**/conversations?show=convos")
+    page.locator("#nav-primary a[href='/conversations']").click()
+    page.wait_for_url("**/conversations")
 
     page.go_back()
 

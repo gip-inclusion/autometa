@@ -57,7 +57,7 @@
           {% endfor %}
           {% if is_admin %}
           <button class="filter-toggle {% if everything %}active{% endif %}" onclick="setParam('toutes', '1', {{ 'false' if everything else 'true' }})">
-            <i class="ri-lock-line"></i> Toutes les conversations
+            <i class="ri-lock-line"></i> Conversations privées <span class="badge badge-xs bg-secondary">ADMIN</span>
           </button>
           {% endif %}
         </div>
@@ -108,7 +108,7 @@
         {# Why: un admin lit tout, mais ne trouve ici les conversations privées des autres que s'il le demande. #}
         <label class="filter-checkbox-item filter-every" id="everyConversation" title="Y compris les conversations privées des autres">
           <input type="checkbox" {% if everything %}checked{% endif %} onchange="setParam('toutes', '1', this.checked)">
-          <span class="filter-label">Toutes les conversations</span>
+          <span class="filter-label">Conversations privées <span class="badge badge-xs bg-secondary">ADMIN</span></span>
         </label>
         {% endif %}
       </div>

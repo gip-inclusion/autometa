@@ -1,5 +1,6 @@
 """Tests du verdict de qualité visuelle d'un tableau de bord (lib/dashboard_quality)."""
 
+import fcntl
 import json
 
 import httpx
@@ -8,10 +9,10 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from lib import dashboard_quality
-from lib.dashboard_quality import judge, observe, verify
+from lib.dashboard_quality import judge, observe, only_browser, verify
 from skills.verify_dashboard.scripts import verify_dashboard
 
-PAGE_STATE = {"charts": [], "text": "x", "overflow": 0, "error": "", "loading": ""}
+PAGE_STATE = {"charts": [], "rates": [], "text": "x", "overflow": 0, "error": "", "loading": ""}
 
 
 def make_chart(**overrides) -> dict:
@@ -22,6 +23,24 @@ def make_chart(**overrides) -> dict:
         "painted": True,
         "empty_series": [],
         "labels": ["jan", "fév", "Candidatures"],
+        "axes": [make_axis()],
+        "colours": 1,
+        **overrides,
+    }
+
+
+def make_axis(**overrides) -> dict:
+    return {
+        "id": "y",
+        "min": 0,
+        "max": 200,
+        "low": 120,
+        "high": 180,
+        "panel": False,
+        "hidden": False,
+        "zero_based_bars": True,
+        "percent": False,
+        "counts": [None, None],
         **overrides,
     }
 
@@ -31,7 +50,9 @@ def make_observation(**overrides) -> dict:
         "errors": [],
         "failed_requests": [],
         "timed_out": False,
+        "frozen": False,
         "charts": [make_chart()],
+        "rates": [],
         "text": "Candidatures par mois\n1 204 candidatures",
         "overflow": 0,
         "error": "",
@@ -154,6 +175,98 @@ def test_dod_5_a_chartjs_series_or_label_drawn_in_the_canvas_is_judged(chart, ex
     assert errors(judge(make_observation(charts=[chart]))) == expected
 
 
+@pytest.mark.parametrize(
+    ("chart", "expected"),
+    [
+        (
+            make_chart(axes=[make_axis(min=100)]),
+            [("error", "barres qui ne partent pas de zéro (axe de 100 à 200)")],
+        ),
+        (make_chart(axes=[make_axis(min=100, zero_based_bars=False)]), []),
+        (make_chart(axes=[make_axis(min=-200, max=0, low=-180, high=-120)]), []),
+        (
+            make_chart(axes=[make_axis(), make_axis(id="y1", max=1, low=0.2, high=0.8)]),
+            [("error", "double axe, deux échelles différentes superposées")],
+        ),
+        (make_chart(axes=[make_axis(), make_axis(id="y1")]), []),
+        (
+            make_chart(axes=[make_axis(), make_axis(id="y1", percent=True, counts=[40, 40])]),
+            [("error", "double axe, deux échelles différentes superposées")],
+        ),
+        (
+            make_chart(axes=[make_axis(), make_axis(id="y1", max=1, low=0.2, high=0.8, hidden=True)]),
+            [("warning", "série tracée sur un axe caché, à une autre échelle")],
+        ),
+        (make_chart(axes=[make_axis(panel=True), make_axis(id="y1", max=1, low=0.2, high=0.8, panel=True)]), []),
+        (make_chart(axes=[make_axis(max=1000)]), [("warning", "les données n'occupent que 18% de l'axe y")]),
+        (make_chart(axes=[make_axis(max=720)]), []),
+        (make_chart(axes=[make_axis(max=100, low=80, high=81)]), []),
+        (make_chart(axes=[make_axis(low=0, high=0)]), []),
+        (make_chart(axes=[make_axis(max=0, low=0, high=0)]), []),
+        (make_chart(colours=8), []),
+        (make_chart(colours=9), [("warning", "9 couleurs, 8 au plus restent distinctes")]),
+        (
+            make_chart(axes=[make_axis(percent=True, counts=[40, None])]),
+            [("warning", "taux sans effectif déclaré (`counts` sur la série)")],
+        ),
+        (
+            make_chart(axes=[make_axis(percent=True, counts=[40, 9])]),
+            [("warning", "taux calculé sur un effectif de 9, sous 10")],
+        ),
+        (make_chart(axes=[make_axis(percent=True, counts=[40, 10])]), []),
+    ],
+    ids=[
+        "truncated-bars",
+        "line-may-start-above-zero",
+        "negative-bars",
+        "double-axis",
+        "mirrored-axis",
+        "rate-over-a-volume-on-the-same-bounds",
+        "hidden-axis",
+        "stacked-panels",
+        "squashed-data",
+        "quarter-of-the-scale",
+        "stable-high-rate",
+        "all-zero",
+        "all-zero-on-a-flat-axis",
+        "eight-colours",
+        "nine-colours",
+        "undeclared-count",
+        "small-count",
+        "ten-people",
+    ],
+)
+def test_a_chart_scale_or_rate_that_misleads_is_reported(chart, expected):
+    issues = judge(make_observation(charts=[chart]))
+
+    assert [(i["severity"], i["message"]) for i in issues] == [
+        (severity, f"graphique canvas #evolution : {message}") for severity, message in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ([None], ["1 taux sans effectif déclaré (`data-count` sur l'élément) : « 0 % »"]),
+        ([250, 7], ["1 taux sur un effectif sous 10 : « 1 % » (7)"]),
+        ([250, 10], []),
+        (
+            [None] * 159 + [7],
+            [
+                "159 taux sans effectif déclaré (`data-count` sur l'élément) : « 0 % », « 1 % », « 2 % », …",
+                "1 taux sur un effectif sous 10 : « 159 % » (7)",
+            ],
+        ),
+    ],
+    ids=["undeclared", "small", "ten-people", "many-rates-one-warning"],
+)
+def test_displayed_rates_are_judged_together_on_their_counts_without_failing(counts, expected):
+    issues = judge(make_observation(rates=[{"text": f"{i} %", "count": count} for i, count in enumerate(counts)]))
+
+    assert [i["message"] for i in issues] == expected
+    assert errors(issues) == []
+
+
 def test_dod_4_fewer_charts_than_expected_fails():
     assert any("1 graphique(s) dans la page, 3 attendu(s)" in m for m in errors(judge(make_observation(), 3)))
 
@@ -173,11 +286,12 @@ def test_dod_6_a_page_without_text_fails():
     assert any("aucun texte" in m for m in errors(judge(make_observation(text="  \n "))))
 
 
-def test_dod_8_the_tracking_script_is_never_a_problem(mocker):
+@pytest.mark.parametrize("host", ["matomo.inclusion.gouv.fr", "matomo.inclusion.beta.gouv.fr"])
+def test_dod_8_the_tracking_script_is_never_a_problem(mocker, host):
     failed = []
 
     dashboard_quality.on_request_failed(
-        failed, mocker.Mock(url="https://matomo.inclusion.beta.gouv.fr/js/container.js", failure="net::ERR_FAILED")
+        failed, mocker.Mock(url=f"https://{host}/js/container.js", failure="net::ERR_FAILED")
     )
 
     assert failed == []
@@ -232,6 +346,16 @@ def test_dod_12_observe_reports_a_timeout_instead_of_raising(mocker):
     page.goto.assert_called_once_with("http://127.0.0.1:1/interactive/tdb/", wait_until="networkidle", timeout=30_000)
 
 
+def test_a_page_that_stops_answering_fails_without_being_read(mocker):
+    page = mocker.MagicMock()
+    page.wait_for_function.side_effect = PlaywrightTimeout("5000ms exceeded")
+
+    observation = observe(page, "http://127.0.0.1:1/interactive/tdb/")
+
+    page.evaluate.assert_not_called()
+    assert errors(judge(observation, expected_charts=1)) == ["la page ne répond plus : son JavaScript tourne sans fin"]
+
+
 def test_dod_13_no_chart_expected_means_no_minimum():
     assert judge(make_observation(charts=[])) == []
 
@@ -261,9 +385,12 @@ def test_verify_serves_the_dashboard_folder_and_judges_it(tmp_path, mocker):
     (tmp_path / "tdb").mkdir()
     (tmp_path / "tdb" / "index.html").write_text("<h1>Mon TDB</h1>")
     mocker.patch.object(dashboard_quality, "sync_playwright")
+    mocker.patch.object(dashboard_quality.config, "WORKDIR_ROOT", tmp_path)
     served = {}
 
     def fake_observe(page, url):
+        with pytest.raises(TimeoutError), only_browser(wait=0):
+            pytest.fail("un second navigateur a démarré")
         served["index"] = httpx.get(url, timeout=5).text
         served["api"] = httpx.get(url.replace("/interactive/tdb/", "/api/query"), timeout=5).status_code
         return make_observation()
@@ -274,6 +401,18 @@ def test_verify_serves_the_dashboard_folder_and_judges_it(tmp_path, mocker):
 
     assert result == {"target": str(tmp_path / "tdb"), "passed": True, "issues": []}
     assert served == {"index": "<h1>Mon TDB</h1>", "api": 404}
+
+
+def test_a_verification_waits_for_the_browser_of_another_one(tmp_path, mocker):
+    mocker.patch.object(dashboard_quality.config, "WORKDIR_ROOT", tmp_path)
+    with open(tmp_path / "verify_dashboard.lock", "w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        sleep = mocker.patch.object(
+            dashboard_quality.time, "sleep", side_effect=lambda _: fcntl.flock(other, fcntl.LOCK_UN)
+        )
+
+        with only_browser():
+            sleep.assert_called_once()
 
 
 @pytest.mark.parametrize(("passed", "exit_code"), [(True, 0), (False, 1)])
@@ -290,8 +429,14 @@ def test_dod_1_the_command_prints_the_verdict_and_exits_on_it(mocker, capsys, pa
     verify_mock.assert_called_once_with("mon-tdb", 2)
 
 
-def test_dod_14_a_browser_that_cannot_run_exits_2_without_a_verdict(mocker, capsys):
-    error = PlaywrightError("BrowserType.launch: Executable doesn't exist at /app/.playwright/chromium_headless_shell")
+@pytest.mark.parametrize(
+    "error",
+    [
+        PlaywrightError("BrowserType.launch: Executable doesn't exist at /app/.playwright/chromium_headless_shell"),
+        TimeoutError("une autre vérification occupe le navigateur"),
+    ],
+)
+def test_dod_14_a_browser_that_cannot_run_exits_2_without_a_verdict(mocker, capsys, error):
     mocker.patch.object(verify_dashboard, "verify", side_effect=error)
     mocker.patch("sys.argv", ["verify_dashboard.py", "mon-tdb"])
 
@@ -301,4 +446,4 @@ def test_dod_14_a_browser_that_cannot_run_exits_2_without_a_verdict(mocker, caps
     output = capsys.readouterr()
     assert exit_info.value.code == 2
     assert output.out == ""
-    assert "audit impossible, aucun verdict : BrowserType.launch: Executable doesn't exist" in output.err
+    assert f"audit impossible, aucun verdict : {error}" in output.err

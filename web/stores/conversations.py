@@ -11,7 +11,7 @@ from typing import Optional
 from sqlalchemy import ColumnElement, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from web import access, config, session_sync, slack_context
+from web import access, config, dashboard_context, session_sync, slack_context
 from web.db import get_db
 from web.helpers import new_conv_id, utcnow
 from web.models import Conversation as ConvModel
@@ -33,13 +33,24 @@ from web.stores.records import (
     page_entries,
     with_status,
 )
-from web.stores.turns import CLEAN, LOST, REFUSED, Closed, Turn, open_turn
+from web.stores.turns import CLEAN, EMPTY, LOST, REFUSED, Closed, Turn, open_turn
 
 logger = logging.getLogger(__name__)
 
 # Why: ces lignes du fil disent qui devient membre ou cesse de l'être ; ni questions ni réponses, elles ne comptent
 # pour rien de ce qui se lit comme un tour, et l'agent ne les reçoit pas.
 MEMBER_LINES = ("member_joined", "member_left")
+# Why: ce que le fil montre d'un échange ; les appels d'outils sont dans le panneau latéral.
+THREAD_KINDS = (
+    "user",
+    "assistant",
+    "report",
+    "limit",
+    "model_notice",
+    "slack_context",
+    "dashboard_context",
+    "dashboard_target",
+)
 # Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
 FROM_CHANNEL = "slack-channel"
 
@@ -178,20 +189,24 @@ def take_back(c: ConvModel, author: str | None, from_slack: bool) -> None:
 def leave(session, c: ConvModel, group: list[dict]) -> tuple[list[Message], str, bool]:
     """Fait partir ces messages en attente : les questions, le fil Slack des mentions ; et la demande pour l'agent."""
     c.pending_messages = [entry for entry in c.pending_messages if entry not in group] or None
-    sent = [
-        insert_message(
-            session, c, "user", entry["content"], entry.get("author"), datetime.fromisoformat(entry["created_at"])
-        )
-        for entry in group
-    ]
+    sent = []
+    for entry in group:
+        written_at = datetime.fromisoformat(entry["created_at"])
+        sent.append(insert_message(session, c, "user", entry["content"], entry.get("author"), written_at))
+        if entry.get("dashboard"):
+            insert_message(session, c, "dashboard_context", entry["dashboard"])
+    # Why: les questions d'avant la dernière reviennent par le rattrapage, sans ce que la page montrait.
+    beside = next((entry for entry in reversed(group) if entry.get("dashboard")), {})
+    earlier = None if beside is group[-1] else beside.get("content")
+    asked = dashboard_context.prompt(beside.get("dashboard"), sent[-1].content, earlier)
     # Why: une mention Slack attend avec le fil venu depuis la demande précédente ; il part en message à part sous
     # les questions, et la dernière demande revient telle que l'agent doit la lire, fil compris.
     threads = [entry["slack"] for entry in group if entry.get("slack")]
     if not threads:
-        return sent, sent[-1].content, False
+        return sent, asked, False
     thread = slack_context.merged(threads)
     insert_message(session, c, "slack_context", thread)
-    return sent, slack_context.prompt(thread, sent[-1].content), True
+    return sent, slack_context.prompt(thread, asked), True
 
 
 def depart(session, c: ConvModel, turn: TurnModel, group: list[dict]) -> Turn:
@@ -357,18 +372,19 @@ class ConversationsMixin:
 
         # Why: session_id porte la session du moteur primaire, qui est aussi dans engine_state —
         # une copie par session source, partagée par les deux pointeurs, sinon ils divergeraient.
-        engine_sessions = {b: (e or {}).get("session_id") for b, e in (source.engine_state or {}).items()}
+        engine_sessions = [(e or {}).get("session_id") for e in (source.engine_state or {}).values()]
         copies: dict[str, str] = {}
-        for src_session in [*engine_sessions.values(), source.session_id]:
+        for src_session in [*engine_sessions, source.session_id]:
             if src_session and src_session not in copies:
                 candidate = str(uuid.uuid4())
                 if session_sync.copy_session(src_session, candidate):
                     copies[src_session] = candidate
 
+        # Why: la copie reprend l'avis qui dit son modèle ; elle garde donc ce modèle même sans la session.
         new_engine_state = {
-            backend: {"session_id": copies[src], "seen_through": None}
-            for backend, src in engine_sessions.items()
-            if src in copies
+            backend: {**entry, "session_id": copies.get(entry.get("session_id")), "seen_through": None}
+            for backend, entry in (source.engine_state or {}).items()
+            if entry and (entry.get("session_id") in copies or entry.get("model"))
         }
         new_session_id = copies.get(source.session_id)
 
@@ -414,7 +430,7 @@ class ConversationsMixin:
                 old_seen = ((source.engine_state or {}).get(backend) or {}).get("seen_through")
                 # Why: le dernier message vu peut être une ligne que la copie ne reprend pas ; elle repart de celui d'avant.
                 seen = [new.id for old, new in zip(old_ids, new_msgs) if old <= (old_seen or 0)]
-                if seen:
+                if seen and entry["session_id"]:
                     entry["seen_through"] = seen[-1]
             model.engine_state = new_engine_state or None
 
@@ -670,19 +686,47 @@ class ConversationsMixin:
             return True
 
     def get_engine_state(self, conv_id: str, backend: str) -> dict:
-        """État d'un moteur : identifiant de sa session native et dernier message qu'il a vu."""
+        """État d'un moteur : identifiant de sa session native, dernier message qu'il a vu et modèle imposé, s'il y en a un."""
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
             if not c:
-                return {"session_id": None, "seen_through": None}
+                return {"session_id": None, "seen_through": None, "model": None}
             entry = (c.engine_state or {}).get(backend)
             if entry is None:
                 # Why: avant la migration multi-moteurs, la session du moteur principal vivait
                 # dans conversations.session_id — on la reprend au lieu d'en ouvrir une neuve.
                 if backend == config.AGENT_BACKEND:
-                    return {"session_id": c.session_id, "seen_through": None}
-                return {"session_id": None, "seen_through": None}
-            return {"session_id": entry.get("session_id"), "seen_through": entry.get("seen_through")}
+                    return {"session_id": c.session_id, "seen_through": None, "model": None}
+                return {"session_id": None, "seen_through": None, "model": None}
+            return {key: entry.get(key) for key in ("session_id", "seen_through", "model")}
+
+    def open_on_model(
+        self, conv_id: str, backend: str, model: str, session_id: str, question_id: int, notice: str
+    ) -> int | None:
+        """Donne son modèle à une conversation dont aucun tour n'a joué et y écrit l'avis, dont il rend l'identifiant ; sinon rien."""
+        with get_db() as session:
+            c = lock_conversation(session, conv_id)
+            # Why: Arrêter clôt le tour sous le même verrou ; l'avis ne s'écrit donc jamais sous « Interrompu ».
+            turn = open_turn(session, conv_id) if c else None
+            # Why: un premier tour tué net laisse sa réponse dans le fil sans avoir gardé d'état du moteur.
+            begun = select(MsgModel.id).where(
+                MsgModel.conversation_id == conv_id,
+                MsgModel.id != question_id,
+                func.coalesce(MsgModel.type, MsgModel.role).in_(("user", "assistant", "tool_use", "tool_result")),
+            )
+            if not turn or turn.question_id != question_id or c.engine_state or session.scalar(begun.limit(1)):
+                return None
+            c.engine_state = {backend: {"session_id": session_id, "model": model}}
+            return insert_message(session, c, "model_notice", notice).id
+
+    def rewrite_model_notice(self, conv_id: str, question_id: int, notice: str) -> None:
+        """Réécrit l'avis de modèle écrit sous cette question ; celui d'une question plus ancienne ne change pas."""
+        with get_db() as session:
+            session.execute(
+                update(MsgModel)
+                .where(MsgModel.conversation_id == conv_id, MsgModel.id > question_id, MsgModel.type == "model_notice")
+                .values(content=notice)
+            )
 
     def set_engine_state(
         self,
@@ -815,7 +859,12 @@ class ConversationsMixin:
             return insert_message(session, c, type, content)
 
     def start_turn(
-        self, conv_id: str, content: str, author: str | None = None, from_slack: bool = False
+        self,
+        conv_id: str,
+        content: str,
+        author: str | None = None,
+        from_slack: bool = False,
+        dashboard: str | None = None,
     ) -> Optional[Message]:
         """Passe la conversation en cours, au nom de `author`, et y ajoute la question ; None si un tour y tourne."""
         with get_db() as session:
@@ -827,6 +876,8 @@ class ConversationsMixin:
             take_back(c, author, from_slack)
             question = insert_message(session, c, "user", content, author)
             turn.question_id = question.id
+            if dashboard:
+                insert_message(session, c, "dashboard_context", dashboard)
             return question
 
     def next_turn(self, conv_id: str) -> Optional[Turn]:
@@ -851,7 +902,7 @@ class ConversationsMixin:
             return True
 
     def queue_message(
-        self, conv_id: str, content: str, author: str | None = None, **slack: str
+        self, conv_id: str, content: str, author: str | None = None, dashboard: str | None = None, **slack: str
     ) -> Optional[list[dict]]:
         """Met en attente le message de `author`, avec le fil d'une mention Slack ; None si aucun tour ne tourne."""
         with get_db() as session:
@@ -872,6 +923,7 @@ class ConversationsMixin:
                 "status": "waiting",
                 "created_at": utcnow().isoformat(),
                 **({"author": author} if author else {}),
+                **({"dashboard": dashboard} if dashboard else {}),
                 **slack,
             }
             c.pending_messages = [*(c.pending_messages or []), entry]
@@ -915,14 +967,16 @@ class ConversationsMixin:
                 session.flush()
             pending = c.pending_messages or []
             waiting = with_status(pending, "waiting")
-            flush = outcome in (CLEAN, REFUSED)
+            flush = outcome in (CLEAN, EMPTY, REFUSED)
             # Why: le message de qui ne peut plus écrire, du site ou de Slack, lui est rendu : resté en attente, il
             # partirait plus tard, après des messages plus récents, si le droit d'écrire lui revenait.
             kept = sendable(c) if flush else []
             handed = [{**e, "status": "returned"} for e in waiting if e not in kept]
             c.pending_messages = [*with_status(pending, "returned"), *handed, *kept] or None
             if note:
-                insert_message(session, c, "assistant", note)
+                # Why: la page lit d'un trait les messages de l'agent qui se suivent ; collée à un bloc de code ou à un
+                # tableau, la note en ferait partie ; la réponse d'une question relancée la suit de même.
+                insert_message(session, c, "assistant", f"\n\n{note}\n\n")
             group = head_run(c) if flush else []
             # Why: un seul endroit ouvre le tour suivant, du site comme de Slack ; le suivi Slack n'a plus qu'à
             # poser dans le fil le message du tour qu'il voit s'ouvrir.
@@ -1037,7 +1091,7 @@ class ConversationsMixin:
                 select(MsgModel.id, MsgModel.timestamp, MsgModel.author_email, UserModel.name)
                 .outerjoin(UserModel, UserModel.email == MsgModel.author_email)
                 .where(MsgModel.conversation_id == conv_id)
-                .where(kind.in_(("user", "assistant", "report", "limit", "slack_context", *MEMBER_LINES)))
+                .where(kind.in_((*THREAD_KINDS, *MEMBER_LINES)))
                 .order_by(MsgModel.timestamp, MsgModel.id)
             )
             return {row.id: tuple(row[1:]) for row in session.execute(stmt)}
@@ -1066,14 +1120,21 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
-        """Le type du dernier message, sans les lignes des membres : une question suivie d'une ligne reste sans réponse."""
+        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableaux de bord ouvert ou choisis, avis de modèle)."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
-                .where(MsgModel.conversation_id == conversation_id, MsgModel.type.not_in(MEMBER_LINES))
+                .where(
+                    MsgModel.conversation_id == conversation_id,
+                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context", "dashboard_target", "model_notice")),
+                )
                 .order_by(MsgModel.id.desc())
                 .limit(1)
             ).first()
             if not m:
                 return None
             return m.type or m.role
+
+    def left_unanswered(self, conv_id: str) -> bool:
+        """Vrai si la dernière question est restée sans suite, ou si son tour a fini sur un échec : à rejouer."""
+        return self.get_last_message_role(conv_id) == "user" or self.ended_to_retry(conv_id)

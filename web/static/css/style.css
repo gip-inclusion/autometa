@@ -125,6 +125,7 @@ body.has-sidebar {
 /* itou-theme sets `.nav-link:focus-visible { outline: 0 }` with no replacement ring */
 .sidebar-nav .nav-link:focus-visible,
 .sidebar-brand:focus-visible,
+.menu-fold:focus-visible,
 .sidebar-view-more:focus-visible,
 .offcanvas .nav-link:focus-visible {
   outline: 2px solid var(--bs-primary);
@@ -617,24 +618,35 @@ body.has-sidebar {
   cursor: wait;
 }
 
-/* Pending files: top section of the rounded rect */
-.chat-pending-files {
-  display: none;
+/* What leaves with the message: the open dashboard and the files, in one band */
+.chat-attached {
+  display: flex;
+  container: attached / inline-size;
   flex-wrap: wrap;
   gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem;
   background: #f8f9fa;
   border-bottom: 2px solid #dee2e6;
 }
 
+.chat-attached:not(:has(.pending-file:not([hidden]))) {
+  display: none;
+}
+
+.chat-pending-files {
+  display: contents;
+}
+
 .pending-file {
   display: flex;
+  max-width: 100%;
   align-items: center;
   gap: 0.375rem;
   padding: 0.375rem 0.5rem;
   background: white;
   border: 1px solid #dee2e6;
-  border-radius: 1rem;
+  /* Why: concentric with the composer: its radius, less its border and the space between them. */
+  border-radius: calc(1rem - 2px - 0.5rem);
   font-size: 0.8125rem;
 }
 
@@ -643,18 +655,19 @@ body.has-sidebar {
 }
 
 .pending-file-name {
-  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pending-file-size {
+  flex-shrink: 0;
   color: #6c757d;
   font-size: 0.75rem;
 }
 
 .pending-file-remove {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -672,6 +685,52 @@ body.has-sidebar {
 .pending-file-remove:hover {
   background: #f8d7da;
   color: #dc3545;
+}
+
+/* Which dashboard the message is about (dashboard-panel.js, showMessageTarget) */
+.chat-target {
+  border-color: #000091;
+  color: #000091;
+}
+
+.chat-target[hidden] {
+  display: none;
+}
+
+.chat-target i {
+  color: inherit;
+}
+
+.chat-target.is-aside {
+  border-color: var(--bs-gray-500);
+  border-style: dashed;
+  background: transparent;
+  color: var(--bs-gray-700);
+}
+
+/* Why: the finger gets more than what is drawn, without a taller pill. */
+.chat-target button {
+  flex-shrink: 0;
+  margin: -0.5rem;
+  padding: 0.5rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+
+.chat-target.is-aside button {
+  text-decoration: underline;
+}
+
+/* Why: the composer's own width, which is a phone's or that of a column beside a dashboard. */
+@container attached (max-width: 30rem) {
+  .pending-file {
+    width: 100%;
+  }
+
+  .pending-file-name {
+    flex: 1;
+  }
 }
 
 /* Drag and drop indicator */
@@ -1117,13 +1176,15 @@ body.has-sidebar {
 
 .event-assistant,
 .event-report,
-.event-limit {
+.event-limit,
+.event-model_notice {
   position: relative;
 }
 
 .event-assistant[data-time]:hover::before,
 .event-report[data-time]:hover::before,
-.event-limit[data-time]:hover::before {
+.event-limit[data-time]:hover::before,
+.event-model_notice[data-time]:hover::before {
   content: attr(data-time);
   display: block;
   position: absolute;
@@ -1310,10 +1371,19 @@ body.has-sidebar {
   white-space: normal;
 }
 
-.event-limit {
+.event-limit,
+.event-model_notice {
   display: flex;
   align-items: flex-start;
   gap: 0.625rem;
+}
+
+.event-model_notice {
+  color: var(--bs-gray-700);
+  font-size: 0.875rem;
+}
+
+.event-limit {
   background: var(--bs-warning-bg-subtle);
   border-color: var(--bs-warning-border-subtle);
   color: var(--bs-warning-text-emphasis);
@@ -2667,6 +2737,16 @@ body.has-sidebar {
 
 .filter-every {
   margin: 0.5rem 0 0 0.75rem;
+}
+
+.filter-every .filter-label {
+  white-space: nowrap;
+}
+
+.filter-every .badge {
+  font-size: 0.625rem;
+  padding: 0.15em 0.4em;
+  vertical-align: middle;
 }
 
 .conv-item-lock {
@@ -4270,6 +4350,52 @@ body.has-sidebar {
   text-align: center;
 }
 
+.accueil-usage small {
+  color: #6c757d;
+}
+
+.accueil-usage-limit {
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
+.accueil-usage-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.75rem 2rem;
+  max-width: 40rem;
+  margin-bottom: 0.5rem;
+}
+
+.accueil-usage-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.875rem;
+}
+
+.accueil-usage progress {
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  border: 1px solid #6c757d;
+  border-radius: 0.25rem;
+  overflow: hidden;
+  background: white;
+  appearance: none;
+}
+
+.accueil-usage progress::-webkit-progress-bar {
+  background: white;
+}
+
+.accueil-usage progress::-webkit-progress-value {
+  background: var(--bs-primary);
+}
+
+.accueil-usage progress::-moz-progress-bar {
+  background: var(--bs-primary);
+}
+
 .favorite-btn.is-favorite i {
   color: var(--bs-warning);
 }
@@ -5314,4 +5440,436 @@ body.no-sidebar .section-header .container-fluid {
   color: #6b2d00;
   font-size: 0.9rem;
   white-space: pre-line;
+}
+
+/* ==========================================================================
+   A dashboard open beside the conversation (dashboard-panel.js)
+   ========================================================================== */
+.dashboard-switch,
+.dashboard-panel {
+  display: none;
+}
+
+.with-dashboard #section-explorations {
+  grid-template-columns: minmax(22rem, 2fr) minmax(0, 3fr);
+}
+
+.with-dashboard .section-header {
+  grid-column: 1 / -1;
+}
+
+.with-dashboard .dashboard-panel {
+  display: flex;
+  flex-direction: column;
+  grid-column: 2;
+  grid-row: 2 / span 2;
+  min-width: 0;
+  border-left: 1px solid var(--bs-border-color);
+  background: white;
+}
+
+.with-dashboard .section-body {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+.with-dashboard .chat-bar-container {
+  grid-column: 1;
+  grid-row: 3;
+  min-width: 0;
+}
+
+/* Why: the conversation keeps too little width for a third column. */
+.with-dashboard .actions-sidebar {
+  display: none;
+}
+
+.with-dashboard .chat-with-sidebar,
+.with-dashboard .chat-with-sidebar.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.with-dashboard .chat-output {
+  padding: 1.5rem;
+}
+
+.with-dashboard .chat-guide-banner,
+.with-dashboard .chat-bar-actions .chat-flag-btn {
+  display: none;
+}
+
+/* Why: on two lines, the invitation to write is cut by the field, which has one while it is empty. */
+.with-dashboard .chat-input:placeholder-shown,
+.with-dashboard .chat-input::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.with-dashboard .event-user {
+  margin-left: 2rem;
+  margin-right: 0;
+}
+
+.dashboard-panel-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-shrink: 0;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.dashboard-panel-header h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-panel-owner {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--bs-gray-700);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-panel-note {
+  flex: 1;
+  color: var(--bs-gray-600);
+  font-size: 0.75rem;
+}
+
+.dashboard-panel-header a,
+.dashboard-panel-header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--bs-gray-700);
+  text-decoration: none;
+}
+
+.dashboard-panel-header .dashboard-panel-offer {
+  width: auto;
+  padding: 0 0.625rem;
+  color: var(--bs-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.dashboard-panel-header .dashboard-panel-offer[hidden] {
+  display: none;
+}
+
+.dashboard-panel-header a:hover,
+.dashboard-panel-header button:hover {
+  background: var(--bs-gray-200);
+}
+
+.dashboard-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Why: a page being loaded has the size it will be shown at, so that its charts are drawn once. */
+.dashboard-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: white;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dashboard-frame.is-shown,
+.dashboard-frame.is-leaving {
+  opacity: 1;
+}
+
+.dashboard-frame.is-shown {
+  pointer-events: auto;
+}
+
+/* A dashboard linked alone on its line in an answer (web/conversation_html.py, dashboard_card) */
+.dashboard-card {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  max-width: 36rem;
+  margin: 0.25rem 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: white;
+  line-height: 1.35;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Why: the line break that follows the link in the answer would leave an empty line under the card. */
+.dashboard-card + br {
+  display: none;
+}
+
+.dashboard-card > i {
+  color: var(--bs-primary);
+  font-size: 1.25rem;
+}
+
+.dashboard-card-text {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dashboard-card-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-card-owner {
+  color: var(--bs-gray-700);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-card-archived {
+  font-weight: 600;
+}
+
+.dashboard-card-actions {
+  display: flex;
+  gap: 0.25rem 1rem;
+  font-size: 0.875rem;
+}
+
+/* Why: a selection copies the link as the answer wrote it, not the card. */
+.dashboard-card-copied {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* What was open beside the conversation when a question left, under it */
+.event-dashboard_context {
+  margin: 0.375rem 0 0;
+  padding: 0;
+  border: 0;
+  color: var(--bs-gray-600);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.event-dashboard_target {
+  margin: 0.375rem 0;
+  padding: 0;
+  border: 0;
+  color: var(--bs-gray-600);
+  font-size: 0.75rem;
+}
+
+.event-dashboard_target a,
+.event-dashboard_context a {
+  color: inherit;
+}
+
+/* Why: both keep their place and their size while one is hidden, so neither scrolls nor redraws when it comes back. */
+@media (max-width: 991.98px) {
+  .with-dashboard #section-explorations {
+    grid-template-rows: auto auto 1fr auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .with-dashboard .dashboard-switch {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.375rem 1rem;
+    border-bottom: 1px solid var(--bs-border-color);
+    background: white;
+  }
+
+  .dashboard-switch button {
+    flex: 1;
+    padding: 0.375rem 0.5rem;
+    border: none;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: var(--bs-gray-700);
+    font-size: 0.875rem;
+  }
+
+  .dashboard-switch button[aria-pressed="true"] {
+    background: var(--bs-gray-100);
+    color: var(--bs-primary);
+    font-weight: 600;
+  }
+
+  .with-dashboard .dashboard-panel {
+    grid-column: 1;
+    grid-row: 3 / span 2;
+    border-left: 0;
+  }
+
+  .with-dashboard .section-body {
+    grid-row: 3;
+  }
+
+  .with-dashboard .chat-bar-container {
+    grid-row: 4;
+  }
+
+  .with-dashboard #section-explorations:not([data-view="dashboard"]) .dashboard-panel,
+  .with-dashboard #section-explorations[data-view="dashboard"] .section-body,
+  .with-dashboard #section-explorations[data-view="dashboard"] .chat-bar-container {
+    visibility: hidden;
+  }
+}
+
+/* Why: beside the title, the offer of a new version would leave no room for either. */
+@media (max-width: 575.98px) {
+  .dashboard-panel-header:has(.dashboard-panel-offer:not([hidden])) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .dashboard-panel-header:has(.dashboard-panel-offer:not([hidden])) h2 {
+    flex: 1 1 0;
+  }
+
+  .dashboard-panel-header:has(.dashboard-panel-offer:not([hidden])) .dashboard-panel-note {
+    flex-basis: calc(100% - 6rem);
+    order: 1;
+  }
+
+  .dashboard-panel-header .dashboard-panel-offer {
+    order: 1;
+  }
+}
+
+/* ==========================================================================
+   Folded menu: a rail (menu.js)
+   ========================================================================== */
+.menu-fold {
+  display: none;
+}
+
+@media (min-width: 992px) {
+  .sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .menu-fold {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: none;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--bs-gray-700);
+    font-size: 1.25rem;
+  }
+
+  .menu-fold:hover {
+    background: var(--bs-gray-200);
+  }
+
+  /* Why: the page takes its new width at once, so that the thread and the charts are laid out once; the menu alone
+     slides, over it. */
+  .app-sidebar {
+    transition: width 0.18s ease-out;
+  }
+
+  .menu-folded {
+    --sidebar-width: 4rem;
+  }
+
+  .menu-folded .sidebar-header {
+    flex-direction: column;
+    gap: 0.75rem;
+    padding-inline: 0;
+  }
+
+  .menu-folded .menu-fold i {
+    transform: scaleX(-1);
+  }
+
+  .menu-folded .sidebar-conversations,
+  .menu-folded .sidebar-tools {
+    display: none;
+  }
+
+  .menu-folded .sidebar-nav .nav-link {
+    justify-content: center;
+    padding-inline: 0;
+    /* Why: evens out the border that marks the active link on the left. */
+    border-right: 3px solid transparent;
+  }
+
+  .menu-folded .sidebar-nav .nav-link i {
+    font-size: 1.25rem;
+  }
+
+  /* Why: a link's words are its tooltip, for the pointer and the keyboard; fixed, they leave the rail, which clips
+     what it holds. */
+  .menu-folded .sidebar-brand span,
+  .menu-folded .sidebar-nav .nav-link span {
+    position: fixed;
+    left: calc(var(--sidebar-width) + 0.25rem);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+    background: var(--bs-gray-900);
+    color: white;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .menu-folded .sidebar-brand:is(:hover, :focus-visible) span,
+  .menu-folded .sidebar-nav .nav-link:is(:hover, :focus-visible) span {
+    opacity: 1;
+  }
+
+  /* Why: what these titles head takes the whole width; a centred title would leave the edge as the page widens. */
+  .menu-folded :is(#section-explorations, #section-rechercher, #section-dashboards) .section-header .container {
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar {
+    transition: none;
+  }
 }

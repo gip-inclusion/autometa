@@ -1,12 +1,30 @@
 """Dashboard read access."""
 
+from collections.abc import Collection
+from typing import NamedTuple
+
 from sqlalchemy import func, select
 
 from web.db import get_db
 from web.models import Dashboard as DashboardModel
 from web.models import DashboardTag as DashboardTagModel
 from web.models import Tag as TagModel
+from web.models import User as UserModel
 from web.stores.tags import matching_keys
+
+
+class NamedDashboard(NamedTuple):
+    """Ce qui désigne un tableau de bord à qui le voit cité ; `owner` est un nom, à défaut une adresse."""
+
+    slug: str
+    title: str
+    owner_email: str
+    owner: str
+    archived: bool
+    persists: bool
+
+    def is_owned_by(self, email: str | None) -> bool:
+        return self.owner_email.lower() == (email or "").lower()
 
 
 def dashboard_to_dict(d, tags: list[str]) -> dict:
@@ -104,3 +122,22 @@ class DashboardsMixin:
             if d is None:
                 return None
             return serialize_dashboards(session, [d])[0]
+
+    def name_dashboards(self, slugs: Collection[str]) -> dict[str, NamedDashboard]:
+        """Les tableaux de bord déclarés parmi ces slugs, archivés compris, lus en une requête."""
+        if not slugs:
+            return {}
+        with get_db() as session:
+            stmt = (
+                select(
+                    DashboardModel.slug,
+                    DashboardModel.title,
+                    DashboardModel.first_author_email,
+                    func.coalesce(func.nullif(UserModel.name, ""), DashboardModel.first_author_email),
+                    DashboardModel.is_archived,
+                    DashboardModel.has_persistence,
+                )
+                .outerjoin(UserModel, UserModel.email == func.lower(DashboardModel.first_author_email))
+                .where(DashboardModel.slug.in_(slugs))
+            )
+            return {row[0]: NamedDashboard(*row) for row in session.execute(stmt)}

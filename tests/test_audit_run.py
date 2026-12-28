@@ -356,6 +356,70 @@ def test_a_batch_that_keeps_failing_is_finished_the_next_night_and_the_watermark
     assert [name for name, _ in models.calls] == ["AuditOutput", "Checks"]
 
 
+def test_a_night_stopped_by_the_usage_limit_leaves_its_batches_untouched_and_the_next_night_finishes_them(mocker):
+    start_after()
+    _, first_id = make_conversation("first")
+    _, second_id = make_conversation("second")
+    models = Models(mocker, found=[finding("first", first_id), finding("second", second_id)])
+    answer = models.ask
+
+    refused = []
+
+    def limited(prompt, model, answer_type, work, minutes):
+        refused.append(model)
+        raise audit_run.UsageLimit("12:00 UTC")
+
+    mocker.patch("web.audit_run.ask", limited)
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1, nights_per_run=1)
+
+    first = audit_run.nightly(policy)
+
+    assert first.status == "incomplete"
+    assert [(b["status"], b["attempts"]) for b in first.batches] == [("pending", 0), ("pending", 0)]
+    assert len(refused) == 1
+    assert "limite d'usage de Claude atteinte, la suite reprend la nuit prochaine" in models.posted.call_args.args[0]
+
+    mocker.patch("web.audit_run.ask", answer)
+    second = audit_run.nightly(policy)
+
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", [])
+    assert [c for c, *_ in findings()] == ["first", "second"]
+
+
+@pytest.mark.parametrize(("room", "read"), [(0, []), (1, ["first"])], ids=["from the start", "after a batch"])
+def test_batches_held_back_wait_untouched_and_a_later_night_loses_none(client, mocker, room, read):
+    start_after()
+    _, first_id = make_conversation("first")
+    _, second_id = make_conversation("second")
+    models = Models(mocker, found=[finding("first", first_id), finding("second", second_id)])
+    held = "usage de Claude élevé (5 heures à 78 %)"
+    hold = mocker.patch("web.audit_run.engine_limits.background_hold", side_effect=[None] * room + [held])
+    policy = Policy(settle_minutes=0, auditors_at_once=1, conversations_per_batch=1, nights_per_run=1)
+
+    first = audit_run.nightly(policy)
+
+    assert first.status == "incomplete"
+    assert [(b["status"], b["attempts"]) for b in first.batches].count(("pending", 0)) == 2 - room
+    assert len([name for name, _ in models.calls if name == "AuditOutput"]) == room
+    assert len(findings()) == len(read)
+    assert audit_run.watermark() == 0
+    posted = models.posted.call_args.args[0]
+    assert f"{held}, la suite reprend la nuit prochaine" in posted
+    assert "en échec" not in posted
+    assert ("aucun incident pour l'instant" in posted) is (not read)
+    mocker.patch("web.config.ADMIN_USERS", ["admin@example.org"])
+    page = client.get("/audit/runs", headers={"X-Forwarded-Email": "admin@example.org"}).text
+    assert f"en attente : {held}" in page
+    assert ("aucun incident pour l'instant" in page) is (not read)
+
+    hold.side_effect, hold.return_value = None, None
+    second = audit_run.nightly(policy)
+
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", [])
+    assert sorted(c for c, *_ in findings()) == ["first", "second"]
+    assert audit_run.watermark() == second_id
+
+
 def test_a_batch_whose_conversations_were_deleted_since_is_done_with_no_model_call(mocker):
     start_after()
     make_conversation("fine")
@@ -373,7 +437,7 @@ def test_a_batch_whose_conversations_were_deleted_since_is_done_with_no_model_ca
     assert models.calls == []
 
 
-def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens(mocker):
+def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_window_opens_the_night_after(mocker):
     start_after()
     make_conversation("fine")
     _, hard = make_conversation("hard")
@@ -384,11 +448,13 @@ def test_a_batch_that_fails_night_after_night_is_given_up_by_name_and_the_next_w
 
     second = audit_run.nightly(policy)
 
-    with get_db() as session:
-        given_up = session.get(AuditRun, first.id)
-        assert (given_up.status, given_up.stats["unaudited_conversations"]) == ("closed", ["hard"])
-    assert (second.status, second.after_message_id, second.last_message_id) == ("closed", hard, later)
-    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args_list[-2].args[0]
+    assert (second.id, second.status, second.stats["unaudited_conversations"]) == (first.id, "closed", ["hard"])
+    assert "1 conversation(s) abandonnée(s), non auditée(s)." in models.posted.call_args.args[0]
+    assert runs() == [("closed", 0, 0), ("closed", 0, hard)]
+
+    audit_run.nightly(policy)
+
+    assert runs()[-1] == ("closed", hard, later)
 
 
 def resumed_lines(posted) -> list[str]:
@@ -556,7 +622,9 @@ def test_a_model_only_reads_and_inherits_no_secret_but_its_own_token(mocker, tmp
     mocker.patch("web.audit_run.config.CLAUDE_CODE_OAUTH_TOKEN", "model-token")
     mocker.patch.dict("os.environ", {"DATABASE_URL": "postgresql://secret", "SLACK_BOT_TOKEN": "xoxb-secret"})
     reply = {"is_error": False, "structured_output": {"checks": []}}
-    run = mocker.patch("web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=json.dumps(reply)))
+    run = mocker.patch(
+        "web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=json.dumps({"type": "result", **reply}))
+    )
     work = tmp_path / "work"
     work.mkdir()
 
@@ -573,15 +641,82 @@ def test_a_model_only_reads_and_inherits_no_secret_but_its_own_token(mocker, tmp
     assert (options["cwd"], options["env"]["HOME"], options["timeout"]) == (work, str(tmp_path / "home"), 300)
 
 
+def test_a_model_call_refused_at_the_usage_limit_says_when_it_resets(mocker, tmp_path):
+    reply = {"is_error": True, "result": "You've hit your limit · resets 12pm (UTC)"}
+    mocker.patch(
+        "web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=json.dumps({"type": "result", **reply}))
+    )
+
+    with pytest.raises(audit_run.UsageLimit, match="12:00 UTC"):
+        audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
+
+
+ANSWERED = {"type": "result", "is_error": False, "structured_output": {"checks": []}}
+
+
+def test_a_model_call_records_the_usage_it_announces(mocker, tmp_path):
+    usage = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {}}}
+    lines = "\n".join(json.dumps(event) for event in (usage, ANSWERED, {"type": "system"}))
+    mocker.patch("web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=lines))
+    record = mocker.patch("web.audit_run.engine_limits.record_usage")
+
+    assert audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5) == audit_run.Checks(checks=[])
+    record.assert_called_once_with(usage)
+
+
+def test_a_model_call_that_times_out_still_records_the_usage_it_announced(mocker, tmp_path):
+    usage = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {}}}
+    # Why: the output comes as bytes, here cut inside a character.
+    written = json.dumps(usage).encode() + b"\n\xc3"
+    mocker.patch("web.audit_run.subprocess.run", side_effect=subprocess.TimeoutExpired("claude", 300, output=written))
+    record = mocker.patch("web.audit_run.engine_limits.record_usage")
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
+
+    record.assert_called_once_with(usage)
+
+
+@pytest.mark.parametrize("line", ["Warning: un avertissement", "null", ""])
+def test_a_model_call_reads_its_answer_past_any_other_line(mocker, tmp_path, line):
+    output = f"{line}\n{json.dumps(ANSWERED)}\n"
+    mocker.patch("web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=output))
+
+    assert audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5) == audit_run.Checks(checks=[])
+
+
+@pytest.mark.parametrize("cut", ["\x85", "\u2028", "\u2029"])
+def test_a_model_call_reads_an_answer_that_holds_a_line_separator(mocker, tmp_path, cut):
+    output = json.dumps({**ANSWERED, "result": f"avant{cut}après"}, ensure_ascii=False)
+    mocker.patch("web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=output))
+
+    assert audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5) == audit_run.Checks(checks=[])
+
+
 @pytest.mark.parametrize(
     "reply",
     [{"is_error": True, "result": "Fable requires usage credits"}, {"is_error": False, "result": "sans sortie"}],
 )
 def test_a_model_call_that_fails_or_answers_out_of_shape_is_an_error(mocker, tmp_path, reply):
-    mocker.patch("web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=json.dumps(reply)))
+    mocker.patch(
+        "web.audit_run.subprocess.run", return_value=mocker.Mock(stdout=json.dumps({"type": "result", **reply}))
+    )
 
     with pytest.raises(ValueError, match="model call failed"):
         audit_run.ask("Vérifie.", "opus", audit_run.Checks, tmp_path, 5)
+
+
+def test_a_failed_batch_logs_the_class_of_the_error_and_nothing_a_model_wrote(mocker, caplog):
+    start_after()
+    make_conversation("aaa")
+    quote = "Bonjour, je cherche un poste de menuisier"
+    mocker.patch("web.audit_run.alerts.notify_alert_channel")
+    mocker.patch("web.audit_run.ask", side_effect=ValueError(quote))
+
+    audit_run.nightly(POLICY)
+
+    assert "attempt 1 failed: ValueError" in caplog.text
+    assert quote not in caplog.text
 
 
 def test_a_new_finding_in_a_resolved_issue_reopens_it_with_its_earlier_findings(mocker):
