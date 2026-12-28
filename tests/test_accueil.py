@@ -1,9 +1,12 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from web import config
 from web.database import store
 from web.db import get_db
+from web.engine_limits import Usage
+from web.helpers import utcnow
 from web.models import Dashboard
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
@@ -199,3 +202,71 @@ def test_the_home_page_query_count_does_not_grow_with_favorites(client):
     six = _count_queries(lambda: client.get("/", headers=_h()))
 
     assert six == one
+
+
+def _home_with_usage(client, mocker, email="admin@x", **usage):
+    mocker.patch.object(config, "ADMIN_USERS", ["admin@x"])
+    read = mocker.patch("web.routes.html.engine_limits.claude_usage", return_value=Usage(**usage))
+    return client.get("/", headers=_h(email)).text.replace("&nbsp;", " ").replace("\u00a0", " "), read
+
+
+def _window(share, **until_reset):
+    return {"utilization": share, "resetsAt": utcnow() + timedelta(**until_reset)}
+
+
+def test_an_admin_sees_how_full_the_claude_windows_are(client, mocker):
+    html, _ = _home_with_usage(
+        client,
+        mocker,
+        taken_at=utcnow() - timedelta(minutes=12),
+        five_hour=_window(0.16, hours=2),
+        seven_day=_window(0.31, days=2),
+    )
+
+    assert "Usage de Claude" in html
+    assert "16 %" in html
+    assert "31 %" in html
+    assert html.count("Remise à zéro ") == 2
+    assert "Relevé il y a 12 min" in html
+    assert "tout le compte Claude" in html
+
+
+def test_a_window_reset_since_the_reading_shows_no_percentage(client, mocker):
+    html, _ = _home_with_usage(
+        client,
+        mocker,
+        taken_at=utcnow() - timedelta(hours=6),
+        five_hour=_window(0.87, hours=-1),
+        seven_day=_window(0.31, days=2),
+    )
+
+    assert "87 %" not in html
+    assert "usage actuel inconnu" in html
+    assert "31 %" in html
+
+
+def test_a_window_past_its_limit_shows_as_full(client, mocker):
+    html, _ = _home_with_usage(client, mocker, taken_at=utcnow(), five_hour=_window(1.02, hours=2))
+
+    assert "100 %" in html
+
+
+def test_an_admin_is_told_when_there_is_no_reading(client, mocker):
+    html, _ = _home_with_usage(client, mocker)
+
+    assert "Aucun relevé disponible" in html
+    assert "<progress" not in html
+
+
+def test_an_admin_is_told_the_limit_is_reached(client, mocker):
+    html, _ = _home_with_usage(client, mocker, limited_until=utcnow() + timedelta(hours=1))
+
+    assert "Limite atteinte : Claude reprend " in html
+
+
+def test_the_claude_usage_is_neither_shown_nor_read_for_others(client, mocker):
+    html, read = _home_with_usage(client, mocker, "alice@x", taken_at=utcnow(), five_hour=_window(0.16, hours=2))
+
+    assert "Usage de Claude" not in html
+    assert "16 %" not in html
+    read.assert_not_called()

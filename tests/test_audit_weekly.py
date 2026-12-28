@@ -353,6 +353,27 @@ def test_a_second_look_that_fails_does_not_stop_the_week(mocker):
     assert (run.status, run.stats["second_look"]) == ("closed", {"failed": True})
 
 
+def test_a_week_refused_at_the_usage_limit_is_closed_and_says_what_was_skipped(mocker):
+    make_week({"aaa": WORK})
+    make_observations(["bbb"])
+    make_finding()
+    mocker.patch("web.audit_run.ask", side_effect=audit_run.UsageLimit("12:00 UTC"))
+    mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+
+    run = audit_weekly.weekly(seed=1)
+
+    with get_db() as session:
+        stored = session.get(AuditRun, run.id)
+        assert (stored.status, stored.stats) == (
+            "closed",
+            {
+                "grouping": {"alone": 1, "failed_groupings": 1},
+                "second_look": {"failed": True},
+                "criteria": {"observations": 1, "failed": True},
+            },
+        )
+
+
 def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_found(client, mocker):
     mocker.patch("web.config.ADMIN_USERS", ["admin@example.org"])
     stats = {
