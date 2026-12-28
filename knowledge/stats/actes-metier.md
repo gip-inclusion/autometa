@@ -135,7 +135,7 @@ Type et département : structure prescriptrice (Dora, ou organisation de La plat
 |-----------|-----------|------|--------------|------------|
 | Intention d’orientation | Support | 1 | Date de l'iMER ; `source` `dora` ou `emplois` selon l'origine | Jamais |
 
-⚠️ Ce calcul n'est pas l'iMER complet : il ne retient que les professionnels connectés des types filtrés. La définition de référence (cinq composantes, connectés et anonymes) est dans `knowledge/dora/README.md`, section « Key Metrics ». `fct_dora__imer` contient des orientations de La plateforme (`kind = 'service_orientation'`, origine `emplois` seulement) et des mobilisations Dora rattachées à une orientation. Une ligne dont `orientation_id` est rempli est déjà comptée dans `fct_dora__orientations` : sommer cet acte et « Dora — Orientations » fait un double compte. Pour une question iMER hors de ce TDB, suivre la route de `knowledge/dora/README.md`.
+⚠️ Ce calcul n'est pas l'iMER complet : il ne retient que les professionnels connectés des types filtrés. La définition de référence (cinq composantes, connectés et anonymes) est dans `knowledge/dora/README.md`, section « Key Metrics ». `fct_dora__imer` contient des intentions d'orienter depuis La plateforme (`kind = 'service_orientation'`, origine `emplois` seulement), envoyées ou non, et des mobilisations Dora rattachées à une orientation. Une ligne dont `orientation_id` est rempli est déjà comptée dans `fct_dora__orientations` : sommer cet acte et « Dora — Orientations » fait un double compte. Pour une question iMER hors de ce TDB, suivre la route de `knowledge/dora/README.md`.
 
 ---
 
