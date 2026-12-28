@@ -8,13 +8,14 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
- *             dashboard-panel.js (openedDashboard, dashboardAskedAbout, dashboardChanged, dashboardOfMessage, lookAfterTurn, lookAtDashboard,
- *             mentionedAddress)
+ *             dashboard-panel.js (openedDashboard, dashboardAskedAbout, dashboardChanged, dashboardOfMessage, followTargets,
+ *             lookAfterTurn, lookAtDashboard, mentionedAddress)
  */
 
 let currentConversationId = null;
 let conversationHold = null; // Aborted when the page leaves the conversation installed, or installs it again
 let installed = Promise.resolve(); // Settles once the latest installation has the thread up to date
+let caughtUp = false; // Whether the thread installed holds what was written before its page was loaded
 let brought = null; // Called once the stream being opened has brought what the page lacked, or failed to
 let readerMoved = false; // The reader has scrolled, clicked or typed since the conversation was installed
 
@@ -364,6 +365,7 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
   const charts = fresh.map(drawBlock);
   if (fresh.length) rebuildToc();
   if (pills) showPills(pills);
+  if (running) followTargets(fresh);
   if (running && turnState === 'idle') {
     setTurnState('running');
     showLoading();
@@ -888,6 +890,7 @@ async function install(convId) {
 
   closeEventSource();
   currentConversationId = convId;
+  caughtUp = false;
   readerMoved = false;
 
   // Why: a copy htmx put back also holds what the scripts added — a question not yet sent, indicators, alerts,
@@ -942,6 +945,7 @@ async function install(convId) {
     startStream({ quiet: true });
   });
   if (left()) return false;
+  caughtUp = true;
 
   // Why: a new conversation opens with ?message=, which a reload would send again. The path keeps a permalink's
   // message and element unless that message is none of the conversation's finished answers; the hash stays. Read

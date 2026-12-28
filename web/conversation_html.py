@@ -302,6 +302,24 @@ def dashboard_mention(content: str) -> Markup:
     ).format(shown["address"], "\n".join(dashboard_context.displayed(shown)), shown["title"])
 
 
+def dashboard_target(content: str) -> Markup:
+    """The dashboards the agent chose to change for a request, or the one it has just created, each with its link."""
+    told = json.loads(content)
+    created, added = told.get("created"), told.get("chosen")
+    chosen = [each for each in told["dashboards"] if not added or each["slug"] in added]
+    said = "Tableau de bord choisi" if len(chosen) == 1 else f"{len(chosen)} tableaux de bord choisis"
+    link = Markup('<a href="/interactive/{}/"{}>{}</a>')
+    if created:
+        # Why: what was a target already stays one; the line leads only to the new one.
+        chosen = [each for each in chosen if each["slug"] == created]
+        said, link = "Tableau de bord créé", Markup('<a href="/interactive/{}/" data-created{}>{}</a>')
+    links = Markup(", ").join(
+        link.format(each["slug"], Markup(" data-by-variant") if each.get("by_variant") else "", each["title"])
+        for each in chosen
+    )
+    return Markup('<i class="ri-focus-3-line" aria-hidden="true"></i> {} : {}').format(said, links)
+
+
 def block(
     conv_id: str,
     kind: str,
@@ -323,6 +341,8 @@ def block(
             return {"html": slack_context(content)}
         if kind == "dashboard_context":
             return {"html": dashboard_mention(content)}
+        if kind == "dashboard_target":
+            return {"html": dashboard_target(content)}
         icon = "ri-information-line" if kind == "model_notice" else "ri-time-line"
         return {"html": Markup('<i class="{}" aria-hidden="true"></i><div>{}</div>').format(icon, content)}
     except Exception:

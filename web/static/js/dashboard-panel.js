@@ -4,10 +4,13 @@
  * The address says which one is open (dashboard-address.js), and nothing else does.
  * Depends on: dashboard-address.js (dashboardInAddress, placeDashboard), menu.js (keepParagraphInPlace),
  *             dashboard-page.js (the page in its frame),
- *             render.js (showError), stream.js (currentConversationId, turnState)
+ *             render.js (showError), stream.js (caughtUp, currentConversationId, turnState)
  */
 
 let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, lacks, aside }
+let requestTargets = []; // { slug, title } of the dashboards the agent chose for the running request
+let panelMoves = 0; // how many times what is open changed, or the agent chose what to open
+let awaitedMove = null; // the move of the dashboard of the agent's that is about to open
 let dashboardLook = null; // the timer of the next look at what is served
 
 const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
@@ -82,21 +85,27 @@ function dashboardAskedAbout(question) {
 }
 
 /**
- * Say above the message being written which dashboard it is about, or that it leaves without the one open
+ * Say above the message being written which dashboard it is about, or that it leaves without the one open; and what
+ * the running request changes, when that is not the one open alone
  */
 function showMessageTarget() {
   const target = document.getElementById('chatTarget');
   if (!target) return;
-  target.hidden = !openedDashboard;
-  if (!openedDashboard) return;
-  const { title, aside } = openedDashboard;
+  const [first, ...others] = requestTargets;
+  const isElsewhere = first && (others.length || first.slug !== openedDashboard?.slug);
+  target.hidden = !openedDashboard && !isElsewhere;
+  if (target.hidden) return;
+  const { title, aside } = openedDashboard ?? {};
   target.classList.toggle('is-aside', Boolean(aside));
-  const said = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  const next = aside ? 'Sans ce tableau' : `Sur : ${title || 'Tableau de bord'}`;
+  const running = `Demande en cours : ${others.length ? `${requestTargets.length} tableaux` : first?.title}`;
+  const said = [openedDashboard && next, isElsewhere && running].filter(Boolean).join(' · ');
   const text = document.getElementById('chatTargetText');
   // Why: a screen reader says a status again each time it is written, even unchanged.
   if (text.textContent !== said) text.textContent = said;
   text.title = said;
   const toggle = document.getElementById('chatTargetToggle');
+  toggle.hidden = !openedDashboard;
   toggle.innerHTML = aside ? 'Le remettre' : '<i class="ri-close-line" aria-hidden="true"></i>';
   toggle.title = aside ? '' : 'Continuer sans ce tableau de bord';
   toggle.ariaLabel = toggle.title || null;
@@ -106,6 +115,73 @@ function setDashboardAside(aside) {
   if (!openedDashboard) return;
   openedDashboard.aside = aside;
   showMessageTarget();
+}
+
+/**
+ * Follow the agent when it chooses what a request changes: what it chose is named above the message until the turn
+ * ends. For whoever asked, one dashboard opens beside the conversation, and one just created only where none is
+ */
+function followTargets(blocks) {
+  for (const block of blocks) {
+    if (block.matches('.event-user')) requestTargets = [];
+    if (!block.matches('.event-dashboard_target')) continue;
+    const links = block.querySelectorAll('a[href]');
+    const isNew = links[0].matches('[data-created]');
+    const toFollow = isNewChoice(block);
+    if (!isNew) {
+      requestTargets = [...links].map((link) => ({ slug: link.pathname.split('/')[2], title: link.textContent }));
+    }
+    // Why: whoever only reads the conversation, or waits for someone else's answer, keeps the page they chose.
+    if (!toFollow || links.length > 1 || !isReaderAsking()) continue;
+    if (!isNew || (!openedDashboard && !awaitedMove)) openTarget(links[0]);
+  }
+  showMessageTarget();
+}
+
+// Why: a question still shown as typed bears no author; it is its reader's.
+function isReaderAsking() {
+  const asked = [...document.querySelectorAll('#chatOutput > .event-user')].at(-1);
+  return Boolean(document.getElementById('chatInput')) && (asked?.dataset.author ?? 'Vous') === 'Vous';
+}
+
+/**
+ * Whether this tab has not followed this choice yet. Why: a reload during the turn brings the choice again, and what
+ * its reader closed or opened since is theirs; so is the dashboard named by the address of a page that finds it made.
+ */
+function isNewChoice(block) {
+  const key = `autometa-target:${currentConversationId}`;
+  const id = Number(block.dataset.msgId);
+  if (id <= Number(sessionStorage.getItem(key))) return false;
+  sessionStorage.setItem(key, id);
+  return caughtUp || !dashboardInAddress();
+}
+
+/**
+ * Open the dashboard the agent chose, unless its reader is writing in the one open, or has opened or closed one
+ * meanwhile. Why: one it has just created takes a moment to reach the storage.
+ */
+async function openTarget(link) {
+  const slug = link.pathname.split('/')[2];
+  const convId = currentConversationId;
+  const thread = link.closest('#chatOutput');
+  // Why: a dashboard being changed is no longer set aside.
+  if (openedDashboard?.slug === slug) return setDashboardAside(false);
+  // Why: without the variant of a link, its page shows nothing of it; which one to open is its reader's to say.
+  if (link.matches('[data-by-variant]')) return;
+  panelMoves++;
+  const move = panelMoves;
+  awaitedMove = move;
+  try {
+    for (let tries = 0; tries < 10; tries++) {
+      const known = await servedDashboard(slug);
+      if (currentConversationId !== convId || !thread.isConnected || known?.missing) return;
+      if (panelMoves !== move || isBeingWritten(openedDashboard)) return;
+      if (known?.files['index.html']) return openDashboard(slug, { title: link.textContent, known });
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  } finally {
+    if (awaitedMove === move) awaitedMove = null;
+  }
 }
 
 // Why: many dashboards that save do not say so; one seen saving is taken for one that does.
@@ -126,7 +202,7 @@ function isHeldByReader(opened) {
   return Boolean(using || wouldLose(opened) || (wrote && (set.length || pressed.length)));
 }
 
-// Why: what they are writing there is not worth less than what a link shows.
+// Why: what they are writing there is not worth less than what a link, or the agent, would show in its place.
 function isBeingWritten(opened) {
   try {
     return Boolean(opened?.frame && (isHeldByReader(opened) || draftsOf(opened.frame).length));
@@ -350,6 +426,7 @@ async function followShownPage(frame) {
 function clearDashboardStage() {
   document.getElementById('dashboardStage')?.replaceChildren();
   openedDashboard = null;
+  panelMoves++;
   showMessageTarget();
 }
 
@@ -401,6 +478,8 @@ async function initDashboardPanel() {
  * Let go of the panel before the page changes; htmx keeps a copy of what is left of it
  */
 function leaveDashboard() {
+  requestTargets = [];
+  showMessageTarget();
   if (!openedDashboard) return;
   keepOpenedDashboard();
   clearDashboardStage();
@@ -455,7 +534,9 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
-    if (!asks && address.searchParams.get('q') === shownVariant()) {
+    // Why: the line that says what the agent chose names no variant; the one open is of the same dashboard.
+    const isShown = address.searchParams.get('q') === shownVariant() || link.matches('.event-dashboard_target a');
+    if (!asks && isShown) {
       setDashboardAside(false);
       showDashboardView('dashboard');
       if (!openedDashboard.frame && !openedDashboard.busy) reopenDashboard(openedDashboard);
@@ -492,6 +573,8 @@ function lookAtDashboard() {
 
 // Why: the stream closes with its turn, whose last files may reach the storage just after.
 function lookAfterTurn() {
+  requestTargets = [];
+  showMessageTarget();
   lookAtDashboard();
   setTimeout(watchDashboard, 10000);
 }

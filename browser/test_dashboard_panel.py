@@ -9,7 +9,8 @@ from playwright.sync_api import FrameLocator, Page, Route, expect
 
 from lib.dashboards import update_dashboard
 from tests.dashboard_files import INDEX, SCRIPT, STYLE, declared, put, serve
-from web import s3
+from web import dashboard_target, s3
+from web.database import store
 
 pytestmark = pytest.mark.browser
 
@@ -1425,6 +1426,8 @@ def test_a_script_the_browser_kept_is_taken_again_when_the_dashboard_opens(
     visit(f"/interactive/{dashboard}/")
     expect(page.locator("#version")).to_have_text("version 1")
     serve(dashboard, {"app.js": SCRIPT.replace("version 1", "version 2")})
+    # Why: l'adresse signée du stockage est la même pendant une seconde : le navigateur y reprendrait l'ancien fichier.
+    page.wait_for_timeout(1100)
 
     visit(f"/c/{conversation}")
     opened(page, dashboard)
@@ -1603,3 +1606,223 @@ def test_a_filter_that_cannot_be_put_back_after_a_reload_is_named(conversation: 
     page.reload(wait_until="domcontentloaded")
 
     expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département", timeout=25000)
+
+
+@pytest.fixture
+def turn(conversation: str, ask, page: Page) -> str:
+    """La conversation d'un tour en cours, assez long pour que l'agent y choisisse une cible."""
+    ask("[slow:60]")
+    expect(page.locator(".event-assistant", has_text="Morceau 1.")).to_be_visible(timeout=15000)
+    return conversation
+
+
+def test_the_dashboard_the_agent_chooses_opens_beside_and_is_named_above_the_message(
+    turn: str, page: Page, dashboard: str
+):
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(panel(page).locator("#version")).to_have_text("version 1")
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
+    expect(page).to_have_url(re.compile(rf"\?tdb={dashboard}"))
+    expect(page.locator(".event-dashboard_target")).to_contain_text("Tableau de bord choisi")
+
+
+def test_a_dashboard_set_aside_is_named_again_when_the_agent_chooses_it(turn: str, page: Page, dashboard: str):
+    opened(page, dashboard)
+    page.locator("#chatTargetToggle").click()
+    expect(page.locator("#chatTargetText")).to_have_text("Sans ce tableau")
+
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
+
+
+def stays(page: Page, slug: str | None) -> None:
+    """Vérifie que rien ne prend la place du tableau ouvert, ou de l'absence de tableau, une fois la cible suivie."""
+    expect(page.locator(".event-dashboard_target").last).to_be_visible()
+    page.wait_for_timeout(3000)
+    assert page.evaluate("() => openedDashboard?.slug ?? null") == slug
+
+
+def test_what_the_reader_is_writing_stays_when_the_agent_chooses_another_dashboard(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    serve(another, commented("version 1"))
+    update_dashboard(slug=another, updater_email="e2e@inclusion.gouv.fr", has_persistence=True)
+    field = opened(page, another).get_by_label("Commentaire")
+    field.press_sequentially("à moitié")
+
+    dashboard_target.choose(turn, [dashboard])
+
+    stays(page, another)
+    expect(field).to_have_value("à moitié")
+    expect(page.locator("#chatTargetText")).to_have_text(
+        "Sur : Embauches · Demande en cours : Candidatures par département"
+    )
+    with page.context.expect_page() as beside:
+        page.locator(".event-dashboard_target").get_by_role("link", name="Candidatures par département").click()
+    assert beside.value.url.endswith(f"/interactive/{dashboard}/")
+    beside.value.close()
+    expect(field).to_have_value("à moitié")
+
+
+@pytest.mark.parametrize("closes", [False, True], ids=["ouvert", "ouvert puis fermé"])
+def test_a_dashboard_still_awaited_does_not_replace_what_the_reader_did_meanwhile(
+    turn: str, page: Page, dashboard: str, another: str, closes: bool
+):
+    address = f"**/api/dashboards/{dashboard}/version"
+    page.route(address, lambda route: route.fulfill(json={"title": "", "owner": "", "files": {}, "recent": []}))
+    with page.expect_response(address):
+        dashboard_target.choose(turn, [dashboard])
+    opened(page, another)
+    if closes:
+        page.locator("#dashboardClose").click()
+
+    page.unroute(address)
+
+    stays(page, None if closes else another)
+    expect(page.locator("#dashboardTitle")).not_to_have_text("Candidatures par département")
+
+
+@pytest.mark.parametrize("switches", [False, True], ids=["fermé", "remplacé"])
+def test_a_reload_during_the_turn_keeps_what_the_reader_did_of_the_agent_s_choice(
+    turn: str, page: Page, dashboard: str, another: str, switches: bool
+):
+    dashboard_target.choose(turn, [dashboard])
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+    settled(page)
+    if switches:
+        opened(page, another)
+    else:
+        page.locator("#dashboardClose").click()
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(page.locator("#chatCancelBtn")).to_be_visible()
+    stays(page, another if switches else None)
+
+
+def test_a_dashboard_created_opens_only_when_none_is_open(turn: str, page: Page, dashboard: str, another: str):
+    dashboard_target.add_created(turn, dashboard)
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+    settled(page)
+
+    dashboard_target.add_created(turn, another)
+
+    line = page.locator(".event-dashboard_target").last
+    expect(line).to_have_text("Tableau de bord créé : Embauches")
+    stays(page, dashboard)
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
+    line.get_by_role("link", name="Embauches").click()
+    expect(page.locator("#dashboardTitle")).to_have_text("Embauches")
+
+
+def test_a_request_on_several_dashboards_counts_them_above_the_message_until_its_end(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    dashboard_target.choose(turn, [dashboard, another])
+
+    expect(page.locator("#chatTargetText")).to_have_text("Demande en cours : 2 tableaux")
+    expect(page.locator("#chatTargetToggle")).to_be_hidden()
+    expect(page.locator("#dashboardPanel")).to_be_hidden()
+
+    page.locator("#chatCancelBtn").click()
+    expect(page.locator("#chatTarget")).to_be_hidden()
+
+
+def test_the_dashboard_that_goes_with_the_next_message_stays_named_beside_the_count(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    opened(page, dashboard)
+    dashboard_target.choose(turn, [dashboard, another])
+
+    target = page.locator("#chatTargetText")
+    expect(target).to_have_text("Sur : Candidatures par département · Demande en cours : 2 tableaux")
+    page.locator("#chatTargetToggle").click()
+    expect(target).to_have_text("Sans ce tableau · Demande en cours : 2 tableaux")
+
+
+def test_only_whoever_asked_sees_the_agent_s_choice_open(turn: str, page_as, page: Page, dashboard: str, another: str):
+    store.update_conversation(turn, access="open")
+    other = page_as("collegue@inclusion.gouv.fr")
+    other.goto(f"/c/{turn}", wait_until="domcontentloaded")
+    expect(other.locator("#chatCancelBtn")).to_be_visible()
+    opened(other, another)
+
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+    stays(other, another)
+    expect(other.locator("#chatTargetText")).to_have_text(
+        "Sur : Embauches · Demande en cours : Candidatures par département"
+    )
+
+
+def test_a_page_opened_during_the_turn_keeps_the_dashboard_its_address_names(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    dashboard_target.choose(turn, [dashboard])
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+
+    beside = page.context.new_page()
+    beside.goto(f"/c/{turn}?tdb={another}", wait_until="domcontentloaded")
+
+    stays(beside, another)
+
+
+def test_a_dashboard_created_does_not_open_in_place_of_the_one_still_awaited(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    address = f"**/api/dashboards/{dashboard}/version"
+    page.route(address, lambda route: route.fulfill(json={"title": "", "owner": "", "files": {}, "recent": []}))
+    with page.expect_response(address):
+        dashboard_target.choose(turn, [dashboard])
+    dashboard_target.add_created(turn, another)
+    expect(page.locator(".event-dashboard_target")).to_have_count(2)
+
+    page.unroute(address)
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département", timeout=10000)
+    stays(page, dashboard)
+
+
+def test_a_dashboard_by_variant_waits_for_its_reader_to_choose_one(turn: str, page: Page, dashboard: str):
+    dashboard_target.add_created(turn, dashboard, by_variant=True)
+    stays(page, None)
+
+    page.evaluate(f"openDashboard('{dashboard}', {{ search: '?q=48' }})")
+    settled(page)
+    page.locator(".event-dashboard_target a").click()
+    page.wait_for_timeout(1000)
+    assert page.evaluate("() => shownVariant()") == "48"
+
+
+def test_the_agent_s_choice_opens_in_place_of_a_page_gone_to_another_site(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    opened(page, another)
+    page.route("https://ailleurs.example/", lambda route: route.fulfill(content_type="text/html", body="Ailleurs"))
+    page.locator(SHOWN).evaluate("frame => { frame.contentWindow.location.href = 'https://ailleurs.example/'; }")
+    expect(page.frame_locator(SHOWN).locator("body")).to_have_text("Ailleurs")
+
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+
+
+@pytest.mark.parametrize("to_new", [True, False], ids=["nouvelle", "autre"])
+def test_the_count_of_a_request_stays_with_its_conversation(
+    turn: str, page: Page, dashboard: str, another: str, to_new: bool
+):
+    other = store.create_conversation(user_id=store.get_conversation(turn).user_id).id
+    store.add_message(other, "user", "Bonjour")
+    page.reload(wait_until="domcontentloaded")
+    dashboard_target.choose(turn, [dashboard, another])
+    expect(page.locator("#chatTargetText")).to_have_text("Demande en cours : 2 tableaux")
+
+    page.locator(f"#sidebar a[href='/c/{'new' if to_new else other}']").first.click()
+    expect(page).to_have_url(re.compile(rf"/c/{'new' if to_new else other}$"))
+    expect(page.locator("#chatTarget")).to_be_hidden()
+    opened(page, dashboard)
+
+    expect(page.locator("#chatTargetText")).to_have_text("Sur : Candidatures par département")
