@@ -264,6 +264,32 @@ def test_an_admin_is_told_the_limit_is_reached(client, mocker):
     assert "Limite atteinte : Claude reprend " in html
 
 
+@pytest.mark.parametrize(
+    ("usage", "said"),
+    [
+        ({"five_hour": _window(0.5, hours=2)}, None),
+        ({"five_hour": _window(0.75, hours=2)}, "Mode économe (5 heures à 75 %) : les audits attendent."),
+        ({"seven_day": _window(0.75, days=5)}, "Mode économe (semaine à 75 %) : les audits attendent."),
+        ({"seven_day": _window(0.75, days=1)}, None),
+        ({"five_hour": _window(1, hours=2), "limited_until": utcnow() + timedelta(hours=2)}, None),
+    ],
+    ids=["normal", "five hours", "week", "week on time", "limit"],
+)
+def test_an_admin_is_told_which_mode_applies(client, mocker, usage, said):
+    mocker.patch.object(config, "AGENT_BACKEND", "cli")
+    html, _ = _home_with_usage(client, mocker, taken_at=utcnow(), **usage)
+
+    assert ("Mode économe" in html) is (said is not None)
+    assert (said or "") in html
+
+
+@pytest.mark.parametrize(("days", "on_time"), [(1, True), (5, False)])
+def test_an_admin_is_told_that_a_full_week_is_on_time(client, mocker, days, on_time):
+    html, _ = _home_with_usage(client, mocker, taken_at=utcnow(), seven_day=_window(0.8, days=days))
+
+    assert ("Dans les temps." in html) is on_time
+
+
 def test_the_claude_usage_is_neither_shown_nor_read_for_others(client, mocker):
     html, read = _home_with_usage(client, mocker, "alice@x", taken_at=utcnow(), five_hour=_window(0.16, hours=2))
 
