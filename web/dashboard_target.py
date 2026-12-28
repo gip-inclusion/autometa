@@ -65,15 +65,20 @@ def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
         held = targets(conv_id)
         if conv is None or set(slugs) <= set(held):
             return
-        if held and not replace:
+        created = {told.get("created") for _, told in aimed(conv_id)}
+        # Why: un tableau que la demande vient de créer ne dit pas lequel elle vise ; il reste modifiable à côté.
+        joined = not replace and set(held) <= created
+        if held and not replace and not joined:
             shown = ", ".join(f"« {named.title} » ({slug})" for slug, named in store.name_dashboards(held).items())
             raise TargetHeld(
                 f"la cible de cette conversation est {shown}. Ne rien modifier : demander à la personne si elle veut "
                 "passer à l'autre tableau, et ne relancer avec --replace-target qu'après son oui, dans un message "
                 "ultérieur"
             )
-        chosen = [{"slug": slug, "title": known[slug].title} for slug in dict.fromkeys(slugs)]
-        insert_message(session, conv, "dashboard_target", json.dumps({"dashboards": chosen}, ensure_ascii=False))
+        kept = store.name_dashboards(held) if joined else {}
+        chosen = [{"slug": slug, "title": named.title} for slug, named in {**kept, **known}.items()]
+        told = {"dashboards": chosen, **({"chosen": slugs} if kept else {})}
+        insert_message(session, conv, "dashboard_target", json.dumps(told, ensure_ascii=False))
 
 
 def add_created(conv_id: str, slug: str) -> None:

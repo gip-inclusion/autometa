@@ -305,7 +305,8 @@ def dashboard_mention(content: str) -> Markup:
 def dashboard_target(content: str) -> Markup:
     """The dashboards the agent chose to change for a request, or the one it has just created, each with its link."""
     told = json.loads(content)
-    chosen, created = told["dashboards"], told.get("created")
+    created, added = told.get("created"), told.get("chosen")
+    chosen = [each for each in told["dashboards"] if not added or each["slug"] in added]
     said = "Tableau de bord choisi" if len(chosen) == 1 else f"{len(chosen)} tableaux de bord choisis"
     link = Markup('<a href="/interactive/{}/">{}</a>')
     if created:

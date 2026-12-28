@@ -136,6 +136,19 @@ def test_a_question_replayed_keeps_its_target(conversation):
     assert dashboard_target.targets(conversation) == ["candidatures"]
 
 
+def test_the_dashboard_meant_is_chosen_after_one_was_created_but_no_third(conversation):
+    ask(conversation)
+    dashboard_target.add_created(conversation, "embauches")
+
+    dashboard_target.choose(conversation, ["candidatures"])
+
+    assert dashboard_target.targets(conversation) == ["embauches", "candidatures"]
+    line = conversation_html.dashboard_target(store.get_conversation(conversation).messages[-1].content)
+    assert line.endswith('Tableau de bord choisi : <a href="/interactive/candidatures/">Candidatures</a>')
+    with pytest.raises(dashboard_target.TargetHeld):
+        dashboard_target.choose(conversation, ["visites"])
+
+
 def together(*calls: Callable[[], None]) -> list[Exception]:
     """Lance ces appels au même instant, chacun dans son fil ; rend les refus."""
     barrier = threading.Barrier(len(calls))
