@@ -8,7 +8,6 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
-import sentry_sdk
 from sqlalchemy import delete, insert, select, update
 
 from lib import query
@@ -27,7 +26,6 @@ from web.models import (
     Tag,
     UserFavorite,
 )
-from web.sentry import init_sentry
 
 logger = logging.getLogger(__name__)
 
@@ -205,8 +203,6 @@ def main(argv: list[str] | None = None) -> int:
         seed()
     except Exception:  # Why: des données de démonstration ne doivent jamais bloquer le déploiement d'une review app
         logger.exception("Jeu de démonstration en échec")
-        init_sentry()
-        sentry_sdk.capture_exception()
     return 0
 
 

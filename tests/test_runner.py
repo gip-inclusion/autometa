@@ -348,9 +348,9 @@ def test_run_turn_continues_the_trace_of_the_request_that_submitted_it(runner, m
     extract = mocker.patch("web.runner.extract_trace_context", return_value=None)
     patch_store(mocker)
 
-    play(runner, make_running(trace_headers={"sentry-trace": "abc-1"}))
+    play(runner, make_running(trace_headers={"traceparent": "abc-1"}))
 
-    extract.assert_called_once_with({"sentry-trace": "abc-1"})
+    extract.assert_called_once_with({"traceparent": "abc-1"})
 
 
 def test_run_turn_prepares_the_turn_for_the_picked_backend_and_runs_it_there(runner, mocker):

@@ -333,10 +333,9 @@ def test_main_acts_only_on_review_apps(env, argv, expected, monkeypatch, mocker)
 def test_a_seed_failure_is_reported_without_failing_the_deploy(monkeypatch, mocker):
     monkeypatch.setattr(config, "ENV", Environment.REVIEW)
     mocker.patch.object(review_fixtures, "seed", side_effect=RuntimeError("S3 indisponible"))
-    mocker.patch.object(review_fixtures, "init_sentry")
-    capture = mocker.patch("sentry_sdk.capture_exception")
+    log = mocker.patch.object(review_fixtures.logger, "exception")
     assert review_fixtures.main([]) == 0
-    capture.assert_called_once()
+    log.assert_called_once()
 
 
 @pytest.mark.parametrize(

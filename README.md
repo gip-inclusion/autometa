@@ -230,7 +230,7 @@ et son clone, une signalée) et six tableaux de bord (sans cron, avec cron et hi
 d'exécutions, publié en staging, en requête live sur `autometa_tables_db`, avec persistance dans
 `dashboard_storage`, archivé). L'administrateur est fictif, `admin.demo@example.org`, ajouté à
 `ADMIN_USERS` sur les seules review apps. Chaque déploiement purge le jeu puis le recrée : ce qu'on
-y a modifié disparaît. Un échec ne bloque pas le déploiement : il part dans Sentry. Pour le
+y a modifié disparaît. Un échec ne bloque pas le déploiement : il part dans les logs. Pour le
 retirer :
 
 ```bash

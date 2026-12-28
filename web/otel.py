@@ -1,4 +1,4 @@
-"""OpenTelemetry setup. Sentry is the backend via SentrySpanProcessor + SentryPropagator."""
+"""OpenTelemetry setup: spans feed log correlation and W3C trace propagation."""
 
 import logging
 
@@ -8,12 +8,8 @@ from opentelemetry.context import Context
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
-from opentelemetry.propagate import set_global_textmap
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import Span, Tracer
-from sentry_sdk.integrations.opentelemetry import SentryPropagator, SentrySpanProcessor
-
-from . import config
 
 logger = logging.getLogger(__name__)
 
@@ -21,21 +17,13 @@ _initialized = False
 
 
 def init_otel() -> None:
-    """Wire OpenTelemetry; Sentry export and propagation activated only when DSN is set."""
+    """Wire OpenTelemetry and auto-instrument httpx and SQLAlchemy."""
     global _initialized
     if _initialized:
         return
 
     provider = TracerProvider()
     trace.set_tracer_provider(provider)
-
-    if config.SENTRY_DSN:
-        provider.add_span_processor(SentrySpanProcessor())
-        set_global_textmap(SentryPropagator())
-        logger.info("OpenTelemetry initialized with Sentry exporter (httpx + sqlalchemy auto-instrumented)")
-    else:
-        logger.info("OpenTelemetry initialized without exporter (SENTRY_DSN empty)")
-
     HTTPXClientInstrumentor().instrument()
     SQLAlchemyInstrumentor().instrument()
 

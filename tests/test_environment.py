@@ -78,18 +78,13 @@ def test_only_review_apps_seed_fixtures(env, seeds):
     assert env.seeds_fixtures is seeds
 
 
-def test_config_reports_invalid_env_to_sentry(monkeypatch, mocker):
+def test_config_refuses_an_unknown_env(monkeypatch):
     monkeypatch.setenv("AUTOMETA_ENV", "live")
-    init = mocker.patch("sentry_sdk.init")
-    capture = mocker.patch("sentry_sdk.capture_exception")
-    mocker.patch("sentry_sdk.flush")
     from web import config
 
     try:
         with pytest.raises(ValueError):
             importlib.reload(config)
-        init.assert_called_once()
-        capture.assert_called_once()
     finally:
         monkeypatch.delenv("AUTOMETA_ENV", raising=False)
         importlib.reload(config)

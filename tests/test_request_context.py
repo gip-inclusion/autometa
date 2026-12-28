@@ -1,5 +1,4 @@
 import pytest
-import sentry_sdk
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -107,28 +106,13 @@ def test_middleware_logs_500_when_handler_raises(caplog):
     assert access[-1].__dict__["http.response.status_code"] == 500
 
 
-def test_set_conversation_id_updates_contextvar_and_sentry_tag():
+def test_set_conversation_id_updates_contextvar():
     token = set_conversation_id("conv-42")
     try:
         assert current_conversation_id.get() == "conv-42"
-        scope_tags = sentry_sdk.get_isolation_scope()._tags or {}
-        assert scope_tags.get("conversation_id") == "conv-42"
     finally:
         reset_conversation_id(token)
     assert current_conversation_id.get() is None
-
-
-def test_set_conversation_id_skips_sentry_tag_when_none():
-    scope = sentry_sdk.get_isolation_scope()
-    scope._tags = (scope._tags or {}) | {"conversation_id": "previous"}
-
-    token = set_conversation_id(None)
-    try:
-        # Tag is not overwritten when conversation_id is None — set_tag was not called.
-        assert (scope._tags or {}).get("conversation_id") == "previous"
-    finally:
-        reset_conversation_id(token)
-        scope._tags.pop("conversation_id", None)
 
 
 def test_reset_conversation_id_restores_previous_value():
