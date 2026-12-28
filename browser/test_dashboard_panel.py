@@ -735,6 +735,24 @@ def test_a_link_with_filters_leaves_what_is_being_written(
     expect(shown.locator("#a")).to_have_value("brouillon")
 
 
+def test_a_link_to_another_dashboard_leaves_what_is_being_written(
+    conversation: str, ask, page: Page, dashboard: str, another: str, sent: list
+):
+    ask(f"[les embauches](/interactive/{another}/)")
+    link = page.locator(".event-final-answer").last.get_by_role("link", name="les embauches")
+    expect(link).to_be_visible(timeout=15000)
+    shown = saving(page, dashboard, WITH_BUTTONS)
+    shown.locator("#a").press_sequentially("brouillon")
+    shown.locator("#version").click()
+
+    with page.context.expect_page() as beside:
+        link.click()
+
+    assert beside.value.url.endswith(f"/interactive/{another}/")
+    beside.value.close()
+    expect(shown.locator("#a")).to_have_value("brouillon")
+
+
 def test_a_new_version_that_leads_to_another_dashboard_opens_that_one(
     conversation: str, page: Page, dashboard: str, another: str
 ):
@@ -755,6 +773,33 @@ def test_a_dashboard_that_only_leads_to_another_opens_that_one(
     expect(page.locator("#dashboardTitle")).to_have_text("Embauches", timeout=15000)
     settled(page)
     assert page.evaluate("() => displayedDashboard().slug") == another
+
+
+@pytest.mark.parametrize("again", ["mended", "asked"])
+def test_a_dashboard_that_never_loaded_opens_once_mended_or_asked_again(
+    conversation: str, ask, page: Page, dashboard: str, again: str
+):
+    ask(f"[le tableau](/interactive/{dashboard}/)")
+    link = page.locator(".event-final-answer").last.get_by_role("link", name="le tableau")
+    expect(link).to_be_visible(timeout=15000)
+    page.evaluate("""() => {
+        const wait = window.setTimeout;
+        window.setTimeout = (then, time) => wait(then, time === DASHBOARD_TIMEOUT ? 2000 : time);
+    }""")
+    held = []
+    page.route("**/muet.js", lambda route: held.append(route))
+    serve(dashboard, {"index.html": INDEX.replace("app.js", "/muet.js")})
+    link.click()
+    expect(page.locator("#dashboardNote")).to_have_text("Le tableau de bord ne se charge pas.", timeout=15000)
+
+    if again == "mended":
+        change(page, dashboard, {"index.html": INDEX})
+    else:
+        serve(dashboard, {"index.html": INDEX})
+        link.click()
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 1", timeout=20000)
+    expect(page.locator("#dashboardNote")).to_be_empty()
 
 
 def test_a_version_that_could_not_be_fetched_is_tried_again(conversation: str, page: Page, dashboard: str):

@@ -65,6 +65,17 @@ function isHeldByReader(opened) {
   return Boolean(using || wouldLose(opened) || (wrote && (set.length || pressed.length)));
 }
 
+// Why: what they are writing there is not worth less than what a link shows.
+function isBeingWritten(opened) {
+  try {
+    return Boolean(opened?.frame && (isHeldByReader(opened) || draftsOf(opened.frame).length));
+  } catch (error) {
+    // Why: a page gone to another site cannot be read, and holds nothing of the dashboard any more.
+    console.warn('Dashboard not readable:', error);
+    return false;
+  }
+}
+
 function isDashboardKnown(opened = openedDashboard) {
   const record = opened?.frame && dashboardRecords.get(opened.frame);
   // Why: for one task after a page is left, the record is still that of the page before.
@@ -198,7 +209,7 @@ async function openDashboard(
   slug,
   { title = '', search = '', hash = '', state = null, view = 'conversation', known } = {},
 ) {
-  const opened = { slug, title, search, state, frame: null, busy: true };
+  const opened = { slug, title, search, hash, state, frame: null, busy: true };
   clearDashboardStage();
   openedDashboard = opened;
   putInAddress(slug, shownVariant());
@@ -254,6 +265,14 @@ async function openDashboard(
   }
   opened.busy = false;
   return true;
+}
+
+/**
+ * Open again a dashboard that did not load
+ */
+function reopenDashboard({ slug, title, search, hash, state }, known) {
+  const view = document.getElementById('section-explorations').dataset.view;
+  return openDashboard(slug, { title, search, hash, state, view, known });
 }
 
 /**
@@ -373,11 +392,13 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
-    if (!asks && address.searchParams.get('q') === shownVariant()) return showDashboardView('dashboard');
-    // Why: what they are writing there is not worth less than what the link shows.
-    const { frame } = openedDashboard;
-    if (frame && (isHeldByReader(openedDashboard) || draftsOf(frame).length)) return window.open(link.href, '_blank');
+    if (!asks && address.searchParams.get('q') === shownVariant()) {
+      showDashboardView('dashboard');
+      if (!openedDashboard.frame && !openedDashboard.busy) reopenDashboard(openedDashboard);
+      return;
+    }
   }
+  if (isBeingWritten(openedDashboard)) return window.open(link.href, '_blank');
   const known = await servedDashboard(slug);
   if (!link.isConnected) return;
   if (!known?.missing) {
@@ -419,10 +440,13 @@ document.addEventListener('visibilitychange', () => {
 async function watchDashboard() {
   const opened = openedDashboard;
   if (!opened) return;
-  if (opened.busy || !isDashboardKnown(opened)) {
-    if (opened.busy || opened.frame) lookAtDashboard();
+  if (!opened.busy && !opened.frame) {
+    const served = await servedDashboard(opened.slug);
+    const mended = served?.files && JSON.stringify(served.files) !== opened.print;
+    if (openedDashboard === opened && mended) await reopenDashboard(opened, served);
     return;
   }
+  if (opened.busy || !isDashboardKnown(opened)) return lookAtDashboard();
   opened.busy = true;
   try {
     const served = await servedDashboard(opened.slug);
