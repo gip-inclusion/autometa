@@ -241,3 +241,17 @@ def test_a_reading_never_lowers_a_window_nor_brings_the_previous_one_back(fake_r
     engine_limits.record_usage(_event(**{window: {**FIVE_HOUR, **later}}))
 
     assert getattr(engine_limits.claude_usage(), window).utilization == kept
+
+
+@pytest.mark.parametrize(("left", "kept"), [(timedelta(hours=2), 0.85), (timedelta(0), None)], ids=["running", "over"])
+@pytest.mark.parametrize(("missing", "other"), [("five_hour", "seven_day"), ("seven_day", "five_hour")])
+def test_a_window_missing_from_a_reading_is_kept_until_it_is_over(fake_redis, mocker, missing, other, left, kept):
+    mocker.patch("web.engine_limits.utcnow", return_value=NOW)
+    resets_at = int((NOW + left).timestamp())
+    engine_limits.record_usage(_event(**{missing: {"utilization": 0.85, "resetsAt": resets_at}}))
+
+    engine_limits.record_usage(_event(**{other: FIVE_HOUR}))
+
+    usage = engine_limits.claude_usage()
+    assert getattr(usage, other).utilization == FIVE_HOUR["utilization"]
+    assert (getattr(usage, missing) and getattr(usage, missing).utilization) == kept

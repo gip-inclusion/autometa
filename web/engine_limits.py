@@ -104,7 +104,10 @@ def record_usage(event: dict) -> None:
     known = claude_usage()
     for name in ("five_hour", "seven_day"):
         old, new = getattr(known, name), getattr(usage, name)
-        if not (old and new):
+        if not old:
+            continue
+        if not new:
+            setattr(usage, name, None if old.is_over else old)
             continue
         # Why: l'heure annoncée pour une même fenêtre bouge d'une seconde d'un relevé à l'autre.
         tolerance = timedelta(minutes=1)
