@@ -78,6 +78,7 @@ data/interactive/
 └── mon-dashboard/
     ├── index.html          # Point d'entrée
     ├── style.css           # Styles
+    ├── components.js       # Composants du gabarit (filtres, chiffres clés, graphiques, tableau)
     ├── app.js              # Logique applicative
     ├── data.json           # Données statiques (si besoin)
     └── cron.py             # Script de rafraîchissement des données (voir ci-dessous)
@@ -94,12 +95,15 @@ cp -r docs/dashboard-template data/interactive/mon-dashboard
 ```
 
 Le template fournit :
-- `index.html` — page minimale à enrichir, mention `generated-at` à compléter sur le pied de page
-- `style.css` — police Marianne, palette DSFR, styles de base
-- `app.js` — chargement de `data.json` et affichage de la date de fraîcheur
-- `cron.py` — stub à remplir avec les appels de `lib.dashboard_api`
+- `index.html` — un plan de page possible : titre, filtres, chiffres clés, un graphique principal et un secondaire, tableau de détail, date de fraîcheur
+- `style.css` — police Marianne, palette, styles des composants, du mobile et de l'impression
+- `components.js` — des composants prêts à reprendre ou à adapter (voir « Composants du gabarit »)
+- `app.js` — un exemple complet, des visites par mois et par appareil, à adapter
+- `cron.py` — la requête de cet exemple, à remplacer par des appels de `lib.dashboard_api`
 
 Ensuite : écrire la logique dans `app.js`, remplir (si besoin) `cron.py`.
+
+Le gabarit est un point de départ, pas une forme imposée : garder ce qui sert la question posée, retirer ou remplacer le reste. Ce qui est exigé, c'est le résultat (voir « Choisir et lire un graphique »).
 
 Si le dashboard n'utilise pas de données pré-calculées (requêtes live via `/api/query` uniquement, ou dashboard qui n'a pas besoin d'être rafraîchi), supprimer `cron.py` et mettre à jour `has_cron` et `has_api_access` via `update_dashboard`.
 
@@ -599,22 +603,88 @@ searchInput.addEventListener('input', debounce(async (e) => {
 }));
 ```
 
+## Composants du gabarit
+
+| Besoin | Fonction de `components.js` |
+|---|---|
+| Filtres sur une ligne, qui commandent toute la page | `mountFilters` |
+| Cartes de chiffres clés comparés à une référence | `renderKpis` |
+| Graphique Chart.js, mis à jour sans être recréé (`format: formatPercent` pour un taux) | `createChart`, `updateChart` |
+| Couleur et forme de point fixes par entité | `seriesStyles` |
+| Regrouper les petites catégories sous « Autres » | `topAndOthers` |
+| Tableau triable et paginé | `createTable` |
+
+**Chiffres clés** — Préciser quel sens est bon pour l'indicateur (`better`) : une hausse ne l'est pas toujours. Pour un taux, passer son effectif (`count`) ; son évolution s'écrit en points, pas en pourcentage. Sans référence, ou si un volume de référence vaut zéro, la carte le dit au lieu d'afficher une évolution.
+
+**« Autres »** — N'a de sens que pour des valeurs qui s'additionnent, jamais pour des taux.
+
+**Volumes** — La page ne charge que ce qu'elle affiche : agréger le reste dans `cron.py`.
+
+**TDB plus ancien** — Son `style.css` n'a ni les couleurs `--series-1` à `--series-8` ni les styles des composants : reprendre aussi ceux du gabarit en même temps que `components.js`.
+
+**Multi-sources** — `components.js` est chargé par ce gabarit aussi ; y ajouter la balise Chart.js ci-dessous et le plan de page si besoin.
+
 ## Mise en forme
 
 Police Marianne, palette DSFR et styles de base sont fournis par `style.css` du template. Ne pas réimporter la font ni redéfinir la palette. Pour toute extension, utiliser les variables CSS suivantes :
 
 - **Accents :** `--navy`, `--periwinkle`, `--orange`, `--orange-light`
-- **Palette étendue :** `--amber`, `--coral`, `--slate`, `--teal`, `--cyan`, `--red`
+- **Graphiques :** `--series-1` à `--series-8`, à prendre **dans cet ordre** : c'est lui qui garde les couleurs voisines distinctes, y compris pour un daltonien. `--context` grise les séries secondaires, `--grid` sert à la grille. Ne pas colorer une série avec un accent
+- **Évolutions :** `--green` (favorable), `--red` (défavorable), toujours avec un signe ou une flèche
 - **Sémantique :** `--text`, `--text-muted`, `--accent`, `--accent-hover`, `--link`
 
+## Choisir et lire un graphique
+
+Ces règles disent le résultat à atteindre, pas la manière. Un cas particulier peut justifier une autre forme, tant que le lecteur n'est pas trompé.
+
+### Ce que le lecteur doit pouvoir croire
+
+Ces points demandent de connaître les données : `verify_dashboard` n'en contrôle qu'un, en partie, l'effectif des taux.
+
+- **Période en cours** — Un mois entamé ne doit pas se lire comme une chute : l'exclure ou le distinguer.
+- **Donnée manquante** — Une panne de collecte n'est pas un zéro : passer `null`, la courbe s'interrompt. Le cron du gabarit écrit `metadata.last_month`, le dernier mois attendu, tiré du calendrier : sans lui, une panne des derniers mois ne se voit pas.
+- **Petits effectifs** — L'effectif se lit à côté de chaque taux. Ne pas classer un groupe de moins de 10 personnes.
+- **Confidentialité** — Aucun croisement qui rende un candidat identifiable, surtout sur un TDB public : ne pas afficher une case de moins de 10 personnes, ni la laisser dans `data.json` ou déductible d'un total. Regrouper les petites cases dans `cron.py` plutôt que les masquer par `null` : une catégorie masquée n'est pas tracée et empêche toute comparaison.
+- **Comparaisons justes** — Périodes de même durée, saison prise en compte, taux plutôt que volumes entre territoires de tailles différentes, même échelle entre graphiques à comparer. Si la définition ou le suivi d'un indicateur a changé, le signaler et ne pas comparer l'avant et l'après.
+- **Entonnoirs** — Préciser le dénominateur de chaque taux et suivre la même population d'une étape à l'autre.
+- **Contrôle** — Avant de livrer, comparer quelques valeurs affichées à la source.
+
+### Ce que le lecteur doit comprendre
+
+- **La réponse à sa question** — Partir de la question posée, pas du type de graphique. Un chiffre seul ou quelques valeurs à lire une à une n'ont pas besoin d'un graphique. Ne demander à l'utilisateur que ce que sa demande ne dit pas.
+- **L'ordre** — Par valeur, « Autres » en dernier, sauf ordre naturel (mois, tranches d'âge, étapes).
+- **Qui est qui** — Une couleur suit son entité : un filtre ne recolore pas les séries restantes. Ne jamais distinguer par la couleur seule.
+- **La valeur exacte et son unité** — Accessibles sans l'infobulle : tableau de données ou texte alternatif.
+- **Le contexte** — Une période, une référence ou un total ; les événements qui expliquent une variation ; un seuil nommé avec sa valeur.
+- **Ce que commande un filtre** — Tout ce qui se trouve sous lui, et rien d'autre.
+
+Toute donnée externe est échappée avant affichage (`textContent`, pas `innerHTML`).
+
+### Ce que `verify_dashboard` mesure
+
+| Constat | Verdict |
+|---|---|
+| Barres qui ne partent pas de zéro | Échec |
+| Double axe : deux échelles différentes superposées. Faire deux graphiques, ou mettre les séries en base 100 | Échec |
+| Série tracée sur un axe caché, à une autre échelle | Avertissement |
+| Données qui occupent moins du quart de l'axe | Avertissement |
+| Plus de 8 couleurs dans un graphique | Avertissement |
+| Taux sans effectif déclaré, ou calculé sur moins de 10 personnes | Avertissement |
+
+L'effectif d'un taux ne se devine pas à l'écran, il se déclare : `counts` sur la série Chart.js (un effectif par point), `data-count` sur l'élément HTML qui affiche le taux. `updateChart` et `renderKpis` le font à partir de `counts` et `count`.
+
+Ces mesures portent sur les graphiques Chart.js et, pour les taux, sur le texte hors tableaux. Avec D3 ou Plot, appliquer les mêmes exigences à la main.
+
 ## Graphiques
+
+Charger une version figée, avec son contrôle d'intégrité : reprendre les balises ci-dessous telles quelles.
 
 ### Chart.js (simple)
 
 Désactiver l'animation initiale de Chart.js : elle tend à déformer la lecture des données. Les animations sont utilisables avec parcimonie et à propos.
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.js" integrity="sha384-hfkuqrKeWFmnTMWN31VWyoe8xgdTADD11kgxmdpx2uyE6j5Az5uZq6u6AKYYmAOw" crossorigin="anonymous"></script>
 <canvas id="chart"></canvas>
 
 <script>
@@ -625,10 +695,11 @@ new Chart(document.getElementById('chart'), {
         datasets: [{
             label: 'Visites',
             data: [120, 150, 180],
-            backgroundColor: '#E57200'
+            backgroundColor: '#006ADC'
         }]
     },
     options: {
+        animation: false,
         plugins: {
             legend: { display: false }
         }
@@ -640,8 +711,8 @@ new Chart(document.getElementById('chart'), {
 ### D3.js / Observable Plot (complexe)
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@observablehq/plot@0.6.17/dist/plot.umd.min.js" integrity="sha384-JUpn2GgRr0gxU0xOBd8D8P634jhRCwobtG8G2MMEkX1RnGJ7/FJNnuukpfT+H2w1" crossorigin="anonymous"></script>
 
 <div id="chart"></div>
 
@@ -654,7 +725,7 @@ const data = [
 
 const chart = Plot.plot({
     marks: [
-        Plot.barY(data, { x: 'month', y: 'visits', fill: '#E57200' })
+        Plot.barY(data, { x: 'month', y: 'visits', fill: '#006ADC' })
     ],
     style: { fontFamily: 'Marianne' }
 });
@@ -707,7 +778,25 @@ Les dashboards sont servis sous `/interactive/{dossier}/`. Pas d'étape de build
 
 ## Modification
 
-Un dashboard peut être modifié depuis n'importe quelle conversation, du moment que l'utilisateur précise lequel. Identifier le dossier concerné dans `data/interactive/`, appliquer les changements, puis **toujours donner à l'utilisateur l'URL relative du dashboard** (`/interactive/{dossier}/`) pour qu'il puisse constater la mise à jour directement.
+Un dashboard peut être modifié depuis n'importe quelle conversation, du moment que l'utilisateur précise lequel. Identifier le dossier concerné dans `data/interactive/`, appliquer les changements, puis **toujours donner à l'utilisateur le lien relatif du dashboard**, seul sur sa ligne (`[titre](/interactive/{dossier}/)`), pour qu'il puisse constater la mise à jour directement.
+
+### À côté de la conversation
+
+« Discuter » (liste et fiche des tableaux de bord) ouvre une conversation avec le tableau de bord à côté ; un lien `/interactive/<slug>/` cliqué dans une conversation l'y ouvre aussi. Seul sur sa ligne ou dans son élément de liste, le lien d'un tableau de bord déclaré, ou son adresse nue, s'affiche comme une carte (titre, propriétaire, « Ouvrir à côté », « Plein écran ») ; dans une phrase, c'est un lien. La carte d'un lien vers une déclinaison, un filtre ou un onglet ajoute au titre le texte du lien : deux liens de textes différents se distinguent.
+
+L'adresse de la conversation dit ce qui est ouvert (`/c/<id>?tdb=<slug>`, et `&q=<jeton>` pour une déclinaison) : l'enregistrer ou l'envoyer rouvre le tableau de bord à côté ; sans elle, rien ne s'ouvre. Les filtres et le défilement ne sont gardés que dans l'onglet.
+
+Chaque question part avec ce que la page affiche : adresse, champs visibles, boutons choisis, onglet actif ; vingt réglages au plus, ceux que la personne a changés d'abord. Un champ sans `<label>` est dit par son nom dans le code : une étiquette se lit mieux. Pour les boutons, `aria-pressed` (ou la classe `active`) dit lequel est choisi, et `aria-selected` pour les onglets. Le texte d'un commentaire (`textarea`) n'est pas transmis. L'agent apprend aussi à qui est le tableau de bord, et si c'est la personne qui écrit.
+
+Au-dessus du champ de saisie, « Sur : <titre> » dit quel tableau de bord accompagne la question. Sa croix l'écarte : les questions partent sans lui jusqu'à ce que la personne le remette ou ouvre un tableau de bord depuis le fil. Suivre un lien dans le panneau ne le remet pas.
+
+Ce tableau de bord est aussi la **cible** : le seul qu'une demande peut modifier. Quand il n'y en a pas, l'agent la choisit lui-même par `update_dashboard` ou `create_dashboard` ; une ligne du fil le dit et le tableau de bord s'ouvre à côté pour la personne qui a posé la question, sauf si elle écrit dans celui qui est ouvert, en a ouvert ou fermé un entre-temps, ou si le tableau de bord est multi-sources (sa déclinaison reste à choisir). Un tableau de bord créé s'ajoute à la cible sans prendre la place de celui qui est ouvert. Passer à un autre demande l'accord de la personne. Une demande groupée, acceptée une fois, en a plusieurs. Tant que la réponse n'est pas finie, « Demande en cours » dit au-dessus du champ de saisie ce qu'elle modifie, si ce n'est pas le tableau de bord ouvert ; « Sur : <titre> » reste ce qui accompagne le message suivant. Les scripts refusent une autre cible ; une écriture directe dans les fichiers n'est pas encore contrôlée.
+
+À partir de 992 px de large (tablette en paysage comprise), la conversation et le tableau de bord sont côte à côte ; en dessous, un sélecteur passe de l'un à l'autre. Le menu de gauche se replie en une colonne d'icônes par un bouton, sur toutes les pages, et de lui-même côte à côte. Le choix est retenu dans le navigateur, à part pour le côte à côte.
+
+Pendant une réponse et juste après, la page ouverte se met à jour dès que les fichiers modifiés sont sur S3, sans rechargement visible : le défilement et les filtres changés par la personne sont gardés, et ceux qui n'ont pas pu être remis sont nommés en tête du panneau. Une version qui échoue laisse la précédente affichée. Dès qu'une page a enregistré quelque chose, qu'elle soit déclarée `has_persistence` ou non, plus aucun de ses champs n'est rejoué : la nouvelle version relit ce qui est enregistré, et la personne la demande elle-même si elle avait changé quelque chose, filtres compris. Un texte écrit depuis le dernier enregistrement, ou que le serveur a refusé, est remis dans son champ sans être enregistré. L'interface l'avertit de ce qui ne peut pas être gardé avant de montrer une nouvelle version ; un rechargement, lui, perd un texte écrit avant qu'un autre champ ne soit enregistré. Tant que la personne écrit dans un champ, la nouvelle version attend qu'elle la demande. Un bouton qui enregistre, envoie, exporte, supprime ou change de page n'est jamais recliqué, et les autres boutons de son groupe non plus.
+
+Limite : les scripts d'une nouvelle version s'exécutent une fois dans un cadre caché avant qu'elle ne s'affiche ; une page qui écrit dès son chargement écrit donc aussi à ce moment-là, même si la version n'est finalement pas montrée.
 
 ## Tags valides
 

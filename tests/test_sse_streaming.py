@@ -632,11 +632,11 @@ def test_a_turn_ending_just_before_the_stream_subscribes_closes_it_at_once(app, 
     assert time.monotonic() - started < 2
 
 
-def _end_turn(conv_id, outcome, delay=0.3):
-    """Le runner qui clôt un tour : la file part dans un tour de plus, ou revient à la page."""
+def _end_turn(conv_id, outcome, looked, patience=10):
+    """Le runner qui clôt un tour, une fois la file lue par le flux : elle part dans un tour de plus, ou revient à la page."""
 
     def _run():
-        time.sleep(delay)
+        looked.wait(patience)
         import redis as sync_redis
 
         from web import config
@@ -665,9 +665,18 @@ def _queued_stream(client, conv_id, *queued, outcome, email="test@example.com"):
 
     for text in queued:
         store.queue_message(conv_id, text)
-    thread = _end_turn(conv_id, outcome)
-    response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
-    thread.join()
+    looked, others_waiting = threading.Event(), store.others_waiting
+
+    def look(*args):
+        found = others_waiting(*args)
+        looked.set()
+        return found
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "others_waiting", look)
+        thread = _end_turn(conv_id, outcome, looked)
+        response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
+        thread.join()
     summary = {
         "queue": lambda data: [*(e["content"] for e in data["queue"]), *data["others"]],
         "returned": lambda data: [e["content"] for e in data["returned"]],
@@ -819,3 +828,25 @@ def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
     assert [e["event"] for e in _parse_sse_events(response.content)].count("queue") == 1
     assert rendered.call_count == 1
     assert on_the_loop and not any(on_the_loop)
+
+
+def test_the_stream_tells_which_dashboard_has_new_files(client, conversation):
+    def change_then_end():
+        r = _sync_redis()
+        while not r.pubsub_numsub(f"autometa:conv:{conversation.id}")[0][1]:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        r.publish("autometa:dashboards", "candidatures")
+        r.close()
+        time.sleep(0.3)
+        _end_turn(conversation.id, "clean", threading.Event(), 0).join()
+
+    t = threading.Thread(target=change_then_end, daemon=True)
+    t.start()
+    response = client.get(
+        f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
+    )
+    t.join()
+
+    events = _parse_sse_events(response.content)
+    assert [e["data"] for e in events if e["event"] == "dashboard"] == [{"slug": "candidatures"}]

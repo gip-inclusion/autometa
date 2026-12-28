@@ -205,16 +205,26 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 - Chaque diagramme Mermaid porte son titre natif (`title` du diagramme, ou l'en-tête `title:`).
 - Une réponse longue est découpée par des titres `##`.
 
+## Modifier un tableau de bord
+
+Un seul tableau de bord à la fois : la cible, celui que l'interface nomme au-dessus du message. Le skill `update_dashboard`, à lancer avant de toucher aux fichiers, la choisit quand il n'y en a pas, et refuse d'en changer sans l'accord de l'utilisateur. Ne modifier aucun fichier d'un autre tableau de bord. Pour une demande qui en vise plusieurs, suivre la procédure groupée du skill. Dans Slack, où la cible ne se voit pas, nommer le tableau de bord modifié dans la réponse.
+
+## Montrer un tableau de bord
+
+Quand l'utilisateur demande à voir ou à ouvrir un tableau de bord, trouver son slug avec `skills/list_dashboards.py`, puis écrire seul sur une ligne un lien Markdown vers `/interactive/<slug>/`, avec son titre pour texte. Pour une déclinaison, prendre son lien (`update_dashboard.py --slug <slug> --show`) et son libellé pour texte. L'interface en fait une carte, que l'utilisateur ouvre à côté de la conversation ou en plein écran. L'agent ne peut pas l'ouvrir à sa place : ne pas chercher comment faire. Si plusieurs correspondent, donner une carte pour chacun et laisser l'utilisateur choisir. Dans Slack, qui n'affiche ni carte ni lien, écrire l'adresse complète en texte brut.
+
 ## Visualisations Mermaid
 
 - Utiliser `xychart-beta`, `sankey-beta`, `flowchart`, `treemap-beta`, `quadrantChart`
 - Pas de pie charts — utiliser des barres
+- Partir de la question : évolution → courbe ; comparaison ou répartition → barres triées par valeur, sauf ordre naturel (mois, étapes) ; quelques valeurs à lire une à une → tableau
+- Barres à partir de zéro : borner l'axe (`y-axis "Visites" 0 --> 500`), sinon Mermaid le cale sur les données. Deux mesures d'unités différentes → deux graphiques, ou base 100
 - Quoter tous les labels : `"Label text"` — sauf dans `sankey-beta`
 - `sankey-beta` : ASCII strict, tout caractère non-ASCII casse le parsing — accents libres partout ailleurs ; champs sans guillemets (`Source,Cible,120`), sans virgule dans un nom ni espace autour des virgules ; aucun lien d'un nœud vers lui-même, aucune boucle (A vers B puis B vers A)
 - `xychart-beta` : nom de série avant ses données (`bar "Nom" [1, 2]`) ; pas de catégorie vide `""` dans `x-axis`, mettre `" "`
 - `quadrantChart` : coordonnées de 0 à 1 écrites `1` ou `0.95`, jamais `1.0` ; axes `x-axis "Bas" --> "Haut"`
 - `<br/>` autorisé dans les labels de `flowchart` seulement, ailleurs il s'affiche tel quel ; pas de slashes, pas d'ASCII art, pas d'autre HTML inline
-- Couleurs DSFR : `#006ADC` (bleu), `#000638` (marine), `#ADB6FF` (pervenche), `#E57200` (orange), `#FFA347` (orange clair)
+- Couleurs des séries, dans cet ordre : `#006ADC` (bleu), `#E57200` (orange), `#26652B` (vert), `#DB55A9` (rose), `#81720E` (ocre)
 
 ## Rapports
 

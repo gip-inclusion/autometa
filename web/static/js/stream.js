@@ -8,11 +8,14 @@
  *             render.js (drawBlock, showError)
  *             permalinks.js (permalinkTarget, showPermalinkTarget, outlineSection)
  *             chat.js (parseConversationPath)
+ *             dashboard-panel.js (openedDashboard, dashboardAskedAbout, dashboardChanged, dashboardOfMessage, followTargets,
+ *             lookAfterTurn, lookAtDashboard, mentionedAddress)
  */
 
 let currentConversationId = null;
 let conversationHold = null; // Aborted when the page leaves the conversation installed, or installs it again
 let installed = Promise.resolve(); // Settles once the latest installation has the thread up to date
+let caughtUp = false; // Whether the thread installed holds what was written before its page was loaded
 let brought = null; // Called once the stream being opened has brought what the page lacked, or failed to
 let readerMoved = false; // The reader has scrolled, clicked or typed since the conversation was installed
 
@@ -120,7 +123,12 @@ async function sendMessage() {
     return;
   }
 
+  // Why: files take time to leave; what its reader does of the dashboard meanwhile is for the next message.
+  const dashboard = dashboardOfMessage() ?? null;
+
   if (!currentConversationId) {
+    // Why: a dashboard still loading says nothing yet of what it displays; the next page will.
+    const isKnown = !dashboard || Boolean(openedDashboard.frame);
     setSending(true);
     try {
       const response = await fetch('/api/conversations', { method: 'POST' });
@@ -129,7 +137,9 @@ async function sendMessage() {
 
       const fullMessage = buildMessageWithFiles(message, await uploadPendingFiles(data.id));
       // Redirect to conversation page (refreshes sidebar with new conversation)
-      window.location.href = `/c/${data.id}?message=${encodeURIComponent(fullMessage)}`;
+      if (isKnown) sessionStorage.setItem(firstDashboardKey(data.id), JSON.stringify(dashboard));
+      const beside = dashboardInAddress().replace('?', '&');
+      window.location.href = `/c/${data.id}?message=${encodeURIComponent(fullMessage)}${beside}`;
     } catch (error) {
       console.error('Failed to create conversation:', error);
       showError('Impossible de créer la conversation');
@@ -155,7 +165,24 @@ async function sendMessage() {
   lastUserMessage = fullMessage;
   retryCount = 0;
 
-  await sendToAgent(fullMessage, { bubble, draft: message });
+  await sendToAgent(fullMessage, { bubble, draft: message, dashboard });
+}
+
+function firstDashboardKey(convId) {
+  return `autometa-first-dashboard:${convId}`;
+}
+
+/**
+ * Send the message that created the conversation, with the dashboard it was written about on the page before
+ */
+function sendFirstMessage(message) {
+  const kept = sessionStorage.getItem(firstDashboardKey(currentConversationId));
+  sessionStorage.removeItem(firstDashboardKey(currentConversationId));
+  lastUserMessage = message;
+  return sendToAgent(message, {
+    bubble: showPendingQuestion(message),
+    dashboard: kept ? JSON.parse(kept) : (dashboardOfMessage() ?? null),
+  });
 }
 
 /**
@@ -175,9 +202,9 @@ function buildMessageWithFiles(userMessage, fileContexts) {
 }
 
 /**
- * Send message to agent API and start streaming
+ * Send message to agent API and start streaming; `dashboard` is what it says of the one beside it, or null
  */
-async function sendToAgent(message, { bubble, draft } = {}) {
+async function sendToAgent(message, { bubble, draft, dashboard }) {
   const convId = currentConversationId;
   setSending(true);
 
@@ -186,10 +213,12 @@ async function sendToAgent(message, { bubble, draft } = {}) {
     await installed;
     if (currentConversationId !== convId) return;
 
+    // Why: the server renders the question with its dashboard; until then, only its bubble can say it to a retry.
+    if (bubble) bubble.dataset.dashboard = dashboard ? mentionedAddress(dashboard) : '';
     const response = await fetch(`/api/conversations/${convId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: message }),
+      body: JSON.stringify({ content: message, dashboard }),
     });
 
     const data = await response.json();
@@ -336,6 +365,7 @@ function showBlocks({ blocks, references, pills, settled, running, status }) {
   const charts = fresh.map(drawBlock);
   if (fresh.length) rebuildToc();
   if (pills) showPills(pills);
+  if (running) followTargets(fresh);
   if (running && turnState === 'idle') {
     setTurnState('running');
     showLoading();
@@ -383,6 +413,8 @@ function startStream({ quiet = false } = {}) {
     return handle(e);
   };
   const listen = (type, handle) => source.addEventListener(type, whileShown(handle));
+  // Why: what was announced while no stream was open reached nobody.
+  lookAtDashboard();
 
   // Blocks — reset retry counter (agent is alive and producing output)
   listen('blocks', (e) => {
@@ -396,6 +428,8 @@ function startStream({ quiet = false } = {}) {
     renderQueue(waiting.queue, waiting.others);
   });
   listen('returned', (e) => takeReturned(convId, JSON.parse(e.data).returned));
+
+  listen('dashboard', (e) => dashboardChanged(JSON.parse(e.data).slug));
 
   // Why: the reader lost the right to read while the turn ran. The stream stops there, and the page gives way to
   // the refusal, as it would at its next request.
@@ -520,6 +554,7 @@ async function recover({ createNew = false } = {}) {
     return;
   }
 
+  const dashboard = dashboardAskedAbout(asked);
   removeRecoveryMessage();
 
   if (createNew) {
@@ -562,7 +597,7 @@ async function recover({ createNew = false } = {}) {
     }
   }
 
-  await sendToAgent(message);
+  await sendToAgent(message, { dashboard });
 }
 
 /**
@@ -676,6 +711,7 @@ function setTurnState(state) {
   turnState = state;
 
   if (state === 'idle') {
+    lookAfterTurn();
     setSidebarSpinner(_sidebarSpinnerConvId, false);
     hideLoading();
   } else if (currentConversationId) {
@@ -854,6 +890,7 @@ async function install(convId) {
 
   closeEventSource();
   currentConversationId = convId;
+  caughtUp = false;
   readerMoved = false;
 
   // Why: a copy htmx put back also holds what the scripts added — a question not yet sent, indicators, alerts,
@@ -871,7 +908,7 @@ async function install(convId) {
   showPills('');
 
   const hash = window.location.hash;
-  const address = window.location.href;
+  const { pathname } = window.location;
   const opened = parseConversationPath(window.location.pathname);
   const message = opened?.conversation === convId && opened.message;
   const place = () => {
@@ -908,6 +945,7 @@ async function install(convId) {
     startStream({ quiet: true });
   });
   if (left()) return false;
+  caughtUp = true;
 
   // Why: a new conversation opens with ?message=, which a reload would send again. The path keeps a permalink's
   // message and element unless that message is none of the conversation's finished answers; the hash stays. Read
@@ -915,11 +953,11 @@ async function install(convId) {
   // was up to date stays where its reader may have moved it meanwhile.
   const target = chatOutput.childElementCount === shown ? placed : place();
   // Why: while the thread was brought up to date its reader may have put another address here, from the table of
-  // contents; that one is theirs to keep. And htmx restores on Back/Forward only an entry whose state it marked —
-  // replacing the state would unmark it.
-  if (window.location.href === address) {
+  // contents; that one is theirs to keep, as is the dashboard opened or closed beside it. And htmx restores on
+  // Back/Forward only an entry whose state it marked — replacing the state would unmark it.
+  if (window.location.pathname === pathname && window.location.hash === hash) {
     const path = target ? window.location.pathname : `/c/${convId}`;
-    window.history.replaceState(window.history.state, '', `${path}${hash}`);
+    window.history.replaceState(window.history.state, '', `${path}${dashboardInAddress()}${hash}`);
   }
   if (message && !target) showError('Ce lien ne correspond à aucune réponse de cette conversation.');
 
