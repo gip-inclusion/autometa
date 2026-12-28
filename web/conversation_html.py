@@ -1,4 +1,4 @@
-"""A conversation as the HTML of its page: questions, answers, report cards, limit notices, member lines, action pills; on open and as a turn runs."""
+"""A conversation as the HTML of its page: questions, answers, report cards, limit and model notices, member lines, action pills; on open and as a turn runs."""
 
 import functools
 import hashlib
@@ -323,7 +323,8 @@ def block(
             return {"html": slack_context(content)}
         if kind == "dashboard_context":
             return {"html": dashboard_mention(content)}
-        return {"html": Markup('<i class="ri-time-line" aria-hidden="true"></i><div>{}</div>').format(content)}
+        icon = "ri-information-line" if kind == "model_notice" else "ri-time-line"
+        return {"html": Markup('<i class="{}" aria-hidden="true"></i><div>{}</div>').format(icon, content)}
     except Exception:
         # Why: a message the renderer cannot read must not make its whole conversation impossible to open.
         # Why: the conversation's id comes from the address asked for, which a log must not repeat as it is; the
