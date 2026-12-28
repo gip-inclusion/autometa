@@ -297,7 +297,7 @@ def test_a_proposal_the_agent_never_showed_has_no_answer(mocker):
     proposal = conversation_sharing.change("add", people=[CAMILLE_R])["proposal"]
     turn.says("oui")
 
-    assert "jamais montrée" in refused(conversation_sharing.confirm, proposal)
+    assert "« Je fais ce changement ? », telle quelle" in refused(conversation_sharing.confirm, proposal)
     assert (state(conv_id), proposals()) == ((access.SHARED, set()), 1)
 
 
@@ -765,7 +765,7 @@ def test_the_command_prints_a_proposal_then_what_was_done_and_says_a_refusal_wit
     assert cli.main(["add", ZOE]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert (shown["status"], state(conv_id)) == ("proposed", (access.SHARED, set()))
-    store.add_message(conv_id, "assistant", "Je propose d'ajouter Zoé Leroy. Confirmez-vous ?")
+    store.add_message(conv_id, "assistant", f"Je propose d'ajouter Zoé Leroy. {shown['question']}")
     turn.says("oui")
     assert cli.main(["confirm", shown["proposal"]]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "done"

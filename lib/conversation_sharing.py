@@ -272,8 +272,12 @@ def confirm(proposal_id: str) -> dict:
                 .where(here, kind == "assistant", Message.id > proposal.after_message_id, Message.id < theirs[0])
                 .order_by(Message.id)
             )
-            if agents.words(proposal.payload["question"]) not in agents.words("\n".join(shown)):
-                raise ValueError(f"proposition {proposal_id} jamais montrée à la personne : la proposer à nouveau")
+            question = proposal.payload["question"]
+            if agents.words(question) not in agents.words("\n".join(shown)):
+                raise ValueError(
+                    f"proposition {proposal_id} jamais montrée à la personne : la proposer à nouveau et finir le tour "
+                    f"sur « {question} », telle quelle"
+                )
             # Why: une réponse de l'agent entre le premier message de la personne venu après la proposition et son
             # dernier dit qu'un de ses tours est passé sans oui.
             if session.scalar(replies.where(Message.id > theirs[0], Message.id < theirs[-1]).limit(1)):
