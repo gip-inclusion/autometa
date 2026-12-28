@@ -61,18 +61,28 @@
     --orange: #E57200;
     --orange-light: #FFA347;
 
-    --amber: #FFA800;
-    --coral: #FF7B91;
     --slate: #4A5F74;
-    --teal: #4498A6;
-    --cyan: #47D5EC;
-    --red: #FF395A;
+    --red: #C9203F;
+    --green: #26652B;
+    --grid: #E3E6EB;
+
+    /* Séries des graphiques, dans cet ordre : il garantit que deux couleurs voisines restent distinctes, y compris
+       pour un daltonien, et que chacune se détache du fond blanc. --context grise les séries secondaires. */
+    --series-1: #006ADC;
+    --series-2: #E57200;
+    --series-3: #26652B;
+    --series-4: #DB55A9;
+    --series-5: #81720E;
+    --series-6: #9174F9;
+    --series-7: #873741;
+    --series-8: #1AA598;
+    --context: #8A939E;
 
     --text: var(--navy);
     --text-muted: var(--slate);
     --accent: var(--orange);
     --accent-hover: var(--orange-light);
-    --link: var(--teal);
+    --link: var(--series-1);
 }
 
 *, *:after, *:before {
@@ -98,7 +108,7 @@ a {
 
 button, .btn {
     background: var(--accent);
-    color: white;
+    color: var(--navy);
     border: none;
     padding: 0.5rem 1rem;
     border-radius: 4px;
@@ -124,4 +134,203 @@ th, td {
 th {
     background: var(--navy);
     color: white;
+}
+
+
+[hidden] {
+    display: none !important;
+}
+
+.error {
+    padding: 0.75rem 1rem;
+    border-left: 4px solid var(--red);
+}
+
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.filters label {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 0.875rem;
+    color: var(--text-muted);
+}
+
+.filters select {
+    max-width: 100%;
+    font: inherit;
+    font-size: 1rem;
+    color: var(--text);
+    background: white;
+    padding: 0.5rem;
+    border: 1px solid var(--slate);
+    border-radius: 4px;
+}
+
+.filters-summary {
+    display: none;
+}
+
+.kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: 1rem;
+    margin-bottom: 2rem;
+}
+
+.kpi {
+    padding: 1rem;
+    border: 1px solid var(--grid);
+    border-radius: 4px;
+}
+
+.kpi h2 {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 400;
+    color: var(--text-muted);
+}
+
+.kpi p {
+    margin: 0;
+}
+
+.kpi .kpi-value {
+    font-size: 2rem;
+    font-weight: 700;
+}
+
+.kpi-trend {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+}
+
+.kpi-trend.good {
+    color: var(--green);
+}
+
+.kpi-trend.bad {
+    color: var(--red);
+}
+
+.charts {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 2rem;
+    margin-bottom: 2rem;
+}
+
+/* Sans min-width, un canvas empêche sa colonne de rétrécir avec la fenêtre. */
+.charts > section {
+    min-width: 0;
+}
+
+/* Hauteur posée par updateChart selon le nombre de barres. */
+.chart-box {
+    position: relative;
+}
+
+.charts h2 {
+    margin-top: 0;
+    font-size: 1rem;
+}
+
+.table-scroll {
+    overflow-x: auto;
+}
+
+caption {
+    padding-bottom: 0.5rem;
+    font-weight: 700;
+    text-align: left;
+}
+
+.numeric {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+th button, th button:hover {
+    padding: 0;
+    background: none;
+    color: inherit;
+    font-weight: inherit;
+}
+
+/* Le texte vide après la barre : l'ordre est déjà annoncé par aria-sort, la flèche ne se lit pas. */
+th[aria-sort="ascending"] button::after {
+    content: " ▲";
+    content: " ▲" / "";
+}
+
+th[aria-sort="descending"] button::after {
+    content: " ▼";
+    content: " ▼" / "";
+}
+
+.pager {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-top: 1rem;
+}
+
+button.secondary {
+    background: white;
+    border: 1px solid var(--slate);
+}
+
+button.secondary:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+@media (max-width: 800px) {
+    body {
+        padding: 1rem;
+    }
+
+    .charts {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media print {
+    body {
+        max-width: none;
+        padding: 0;
+    }
+
+    .filters label, .pager button {
+        display: none;
+    }
+
+    .filters-summary {
+        display: block;
+        margin: 0;
+    }
+
+    .charts {
+        grid-template-columns: 1fr;
+    }
+
+    .charts canvas {
+        max-width: 100%;
+        height: auto !important;
+    }
+
+    .kpi, .charts > section, tr {
+        break-inside: avoid;
+    }
+
+    th {
+        background: none;
+        color: var(--navy);
+    }
 }
