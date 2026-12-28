@@ -338,6 +338,48 @@ def test_a_question_about_a_dashboard_since_replaced_is_asked_again_without_one(
     assert left == [None]
 
 
+def test_a_question_about_a_variant_is_not_asked_again_about_another(
+    conversation: str, ask, page: Page, dashboard: str
+):
+    page.evaluate(f"openDashboard('{dashboard}', {{ search: '?q=lozere' }})")
+    settled(page)
+    ask("Et ce graphique ?")
+    expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+    left = said_of_dashboard(page)
+    page.route("**/messages", lambda route: route.fulfill(status=500, json={"error": "Refusé pour l'essai"}))
+
+    for variant in ("lozere", "bretagne"):
+        page.evaluate(f"openDashboard('{dashboard}', {{ search: '?q={variant}' }})")
+        settled(page)
+        with page.expect_request("**/messages"):
+            page.evaluate("recover()")
+
+    assert [bool(said) for said in left] == [True, False]
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["première question", "question suivante"])
+def test_a_click_while_files_leave_is_for_the_next_message(
+    fake_agent, visit, ask, page: Page, dashboard: str, first: bool
+):
+    visit("/c/new")
+    if not first:
+        ask("Bonjour")
+        expect(page.locator(".event-final-answer")).to_have_count(1, timeout=15000)
+    opened(page, dashboard)
+    page.locator("#chatFileInput").set_input_files({"name": "a.txt", "mimeType": "text/plain", "buffer": b"un"})
+    held: list[Route] = []
+    page.route("**/files", lambda route: held.append(route))
+    left = said_of_dashboard(page)
+    with page.expect_request("**/files"):
+        ask("Et ce graphique ?")
+    page.locator("#chatTargetToggle").click()
+    held[0].continue_()
+
+    expect(page.locator(".event-dashboard_context")).to_have_count(1, timeout=20000)
+    expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
+    assert [said and said["slug"] for said in left] == [dashboard]
+
+
 def test_a_dashboard_set_aside_stays_so_when_its_page_can_no_longer_be_read(
     conversation: str, page: Page, dashboard: str
 ):

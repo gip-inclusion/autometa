@@ -62,13 +62,23 @@ function dashboardOfMessage() {
 }
 
 /**
- * What a question asked again says of the open dashboard: something only if that is the one it was asked about
+ * The address of what a message says of a dashboard, as its mention links to it: its variant, but none of its filters
+ */
+function mentionedAddress({ slug, params }) {
+  const variant = params.find(([name, value]) => name === 'q' && /^[a-z0-9-]{1,64}$/.test(value))?.[1];
+  return dashboardBase(slug) + (variant ? `?q=${variant}` : '');
+}
+
+/**
+ * What a question asked again says of the open dashboard: something only if that is the one it was asked about, in the
+ * same variant
  */
 function dashboardAskedAbout(question) {
   const mention = question?.nextElementSibling;
   const link = mention?.matches('.event-dashboard_context') ? mention.querySelector('a') : null;
-  const slug = question?.dataset.dashboard ?? link?.pathname.split('/')[2];
-  return slug && openedDashboard?.slug === slug ? displayedDashboard() : null;
+  const address = question?.dataset.dashboard ?? link?.getAttribute('href');
+  const displayed = address && displayedDashboard();
+  return displayed && mentionedAddress(displayed) === address ? displayed : null;
 }
 
 /**
@@ -314,7 +324,7 @@ async function openDashboard(
  */
 function reopenDashboard({ slug, title, search, hash, state, aside }, known) {
   const view = document.getElementById('section-explorations').dataset.view;
-  return openDashboard(slug, { title, search, hash, state, view, known });
+  return openDashboard(slug, { title, search, hash, state, aside, view, known });
 }
 
 /**
@@ -362,7 +372,6 @@ function keepOpenedDashboard() {
   const known = lastState(opened);
   opened.state = known && toPutBack(known);
   try {
-    if (opened.frame) opened.state = toPutBack(changedInDashboard(opened));
     const { slug, title, search, state, aside } = opened;
     sessionStorage.setItem(
       dashboardStorageKey(currentConversationId),
