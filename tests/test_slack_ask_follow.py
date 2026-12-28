@@ -108,11 +108,11 @@ def test_a_verb_slack_rate_limits_tells_how_long_to_stay_quiet(mocker, world):
     ("outcome", "spoken"),
     [
         (CLEAN, []),
-        (EMPTY, [("assistant", "\n\n*Rien n'a été écrit.*")]),
-        (STOPPED, [("assistant", "Du texte déjà écrit."), ("assistant", "\n\n*Interrompu.*")]),
-        (FAILED, [("assistant", "Du texte."), ("assistant", "\n\n*Une erreur : 2 * 3\n*")]),
+        (EMPTY, [("assistant", "\n\n*Rien n'a été écrit.*\n\n")]),
+        (STOPPED, [("assistant", "Du texte déjà écrit."), ("assistant", "\n\n*Interrompu.*\n\n")]),
+        (FAILED, [("assistant", "Du texte."), ("assistant", "\n\n*Une erreur : 2 * 3\n*\n\n")]),
         (FAILED, [("assistant", "Du texte sans aucune note.")]),
-        (MEMORY, [("assistant", "Du texte."), ("assistant", "\n\n*Trop de mémoire.*")]),
+        (MEMORY, [("assistant", "Du texte."), ("assistant", "\n\n*Trop de mémoire.*\n\n")]),
         (LIMIT, [("assistant", "Début."), ("limit", "Limite atteinte")]),
     ],
 )

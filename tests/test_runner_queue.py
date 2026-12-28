@@ -160,7 +160,7 @@ def test_the_turn_of_someone_removed_while_it_waited_is_never_played_and_the_que
     said = [m.content for m in store.get_conversation(conv_id).messages if m.type in ("user", "assistant")]
     assert said[2:5] == [
         "de Bob",
-        "\n\n*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*",
+        "\n\n*Non envoyé : son auteur ne peut plus écrire dans cette conversation.*\n\n",
         "d'Alice",
     ]
 

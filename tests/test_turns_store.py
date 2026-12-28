@@ -76,6 +76,29 @@ def waits_for_a_lock() -> None:
     raise TimeoutError("aucune transaction n'attend de verrou")
 
 
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        ("Voici la réponse.", "<p>Voici la réponse.</p>"),
+        ("## Résultat\n\nTexte.", "<h2"),
+        ("| a | b |\n|---|---|\n| 1 | 2 |", "<table"),
+        ("---\ndate: 2026-01-05\n---\n## Résumé", '<div class="report-header">'),
+    ],
+    ids=["texte", "titre", "tableau", "rapport"],
+)
+def test_the_answer_of_a_relaunched_question_is_laid_out_apart_from_the_note_before_it(answer, shown):
+    conv_id, question_id = asked()
+    store.close_turn(conv_id, FAILED, note="*Une erreur.*")
+    store.restart_turn(conv_id, question_id, ALICE)
+    store.add_message(conv_id, "assistant", answer)
+    store.close_turn(conv_id, CLEAN)
+
+    html = "".join(block["html"] for block in thread(conv_id, store.get_thread_messages(conv_id))["blocks"])
+
+    assert "<p><em>Une erreur.</em></p>" in html
+    assert shown in html
+
+
 def returned(conv_id: str) -> list[str]:
     return [e["content"] for e in store.pending_messages(conv_id) if e["status"] == "returned"]
 
@@ -259,7 +282,7 @@ def test_any_other_end_hands_the_waiting_messages_back_and_leaves_its_note(outco
     conv = store.get_conversation(conv_id)
     assert closed.next is None and not conv.needs_response
     assert returned(conv_id) == ["q1"]
-    assert [(m.type, m.content) for m in conv.messages] == [("user", "q0"), ("assistant", "\n\n*Interrompu.*")]
+    assert [(m.type, m.content) for m in conv.messages] == [("user", "q0"), ("assistant", "\n\n*Interrompu.*\n\n")]
     assert turns(conv_id)[0].outcome == outcome
 
 
