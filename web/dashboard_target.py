@@ -56,8 +56,8 @@ def targets(conv_id: str) -> list[str]:
     return list(dict.fromkeys(told["slug"] for _, told in of_turn))
 
 
-def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
-    """Fait de ces tableaux la cible de la demande ; refuse d'en écarter une autre sans `replace`."""
+def choose(conv_id: str, slugs: list[str], replace: bool = False, by_variant: bool = False) -> None:
+    """Fait de ces tableaux la cible de la demande, `by_variant` s'ils vont avoir des déclinaisons ; refuse d'en écarter une autre sans `replace`."""
     known = store.name_dashboards(slugs)
     if unknown := [slug for slug in slugs if slug not in known]:
         raise ValueError(f"tableau de bord inconnu : {', '.join(unknown)}")
@@ -78,7 +78,10 @@ def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:
                 "ultérieur"
             )
         kept = store.name_dashboards(held) if joined else {}
-        chosen = [described(named, bool(list_variants(slug))) for slug, named in {**kept, **known}.items()]
+        chosen = [
+            described(named, by_variant and slug in known or bool(list_variants(slug)))
+            for slug, named in {**kept, **known}.items()
+        ]
         told = {"dashboards": chosen, **({"chosen": slugs} if kept else {})}
         insert_message(session, conv, "dashboard_target", json.dumps(told, ensure_ascii=False))
 

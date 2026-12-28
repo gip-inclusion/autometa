@@ -150,6 +150,13 @@ def test_the_dashboard_meant_is_chosen_after_one_was_created_but_no_third(conver
         dashboard_target.choose(conversation, ["visites"])
 
 
+def test_a_dashboard_about_to_get_its_first_variant_is_marked_by_variant(conversation):
+    dashboard_target.choose(conversation, ["candidatures"], by_variant=True)
+
+    told = json.loads(store.get_conversation(conversation).messages[-1].content)
+    assert told["dashboards"] == [{"slug": "candidatures", "title": "Candidatures", "by_variant": True}]
+
+
 def test_a_dashboard_by_variant_is_marked_so_in_the_thread(conversation):
     ask(conversation)
     dashboard_target.add_created(conversation, "embauches", by_variant=True)

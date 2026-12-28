@@ -118,7 +118,9 @@ def main() -> None:
         is_archived = False
 
     try:
-        dashboard_target.choose(conversation_id, [args.slug], replace=args.replace_target)
+        dashboard_target.choose(
+            conversation_id, [args.slug], replace=args.replace_target, by_variant=bool(args.add_variant)
+        )
         result = update_dashboard(
             slug=args.slug,
             updater_email=user_email,
