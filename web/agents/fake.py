@@ -30,6 +30,7 @@ class FakeBackend(AgentBackend):
         history: list[dict],
         session_id: str | None = None,
         user_email: str | None = None,
+        model: str | None = None,
     ) -> AsyncIterator[AgentMessage]:
         stop = self._stops[conversation_id] = asyncio.Event()
         markers = {

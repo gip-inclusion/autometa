@@ -252,6 +252,20 @@ def test_a_reading_never_lowers_a_window_nor_brings_the_previous_one_back(fake_r
     assert getattr(engine_limits.claude_usage(), window).utilization == kept
 
 
+@pytest.mark.parametrize(
+    ("windows", "busy"),
+    [
+        ({"five_hour": (0.84, timedelta(hours=2))}, None),
+        ({"five_hour": (0.85, timedelta(hours=2))}, "5 heures à 85 %"),
+        ({"week": (0.90, timedelta(days=3))}, "semaine à 90 %"),
+        ({"week": (0.90, timedelta(hours=12))}, None),
+        ({"five_hour": (0.95, timedelta(hours=2)), "limited_until": NOW + timedelta(hours=2)}, None),
+    ],
+)
+def test_new_conversations_open_on_the_lighter_model_near_the_limit_but_not_at_it(mocker, windows, busy):
+    assert _usage(mocker, **windows).opens_on_busy_model == busy
+
+
 @pytest.mark.parametrize(("left", "kept"), [(timedelta(hours=2), 0.85), (timedelta(0), None)], ids=["running", "over"])
 @pytest.mark.parametrize(("missing", "other"), [("five_hour", "seven_day"), ("seven_day", "five_hour")])
 def test_a_window_missing_from_a_reading_is_kept_until_it_is_over(fake_redis, mocker, missing, other, left, kept):

@@ -94,6 +94,28 @@ def test_the_summary_hook_prints_what_a_resumed_conversation_must_keep(mocker):
     assert len(said) < 10_000
 
 
+@pytest.mark.parametrize("resumed", [False, True])
+def test_the_model_of_a_conversation_is_named_on_every_turn(mocker, tmp_path, resumed):
+    session_file = tmp_path / "sess.jsonl"
+    if resumed:
+        session_file.write_text("{}")
+    captured = patch_cli(mocker, tmp_path, session_path=session_file)
+
+    run_turn(message="bonjour", history=[], session_id="sess", model="sonnet")
+
+    cmd = captured["cmd"]
+    assert cmd[cmd.index("--model") + 1] == "sonnet"
+    assert ("--resume" in cmd) is resumed
+
+
+def test_without_a_model_of_its_own_a_conversation_follows_the_environment(mocker, tmp_path):
+    captured = patch_cli(mocker, tmp_path)
+
+    run_turn(message="bonjour", history=[])
+
+    assert "--model" not in captured["cmd"]
+
+
 def test_dash_prompt_is_passed_after_double_dash_on_resume(mocker, tmp_path):
     """A '-'-leading prompt must be passed after '--' so the CLI keeps it positional."""
     session_file = tmp_path / "sess.jsonl"

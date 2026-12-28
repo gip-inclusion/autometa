@@ -25,7 +25,7 @@ from lib.api_signals import parse_api_signals
 from lib.failure_detection import extract_snippet, find_failure_marker, record_failure
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
-from web.engine_limits import limit_key
+from web.engine_limits import claude_usage, limit_key
 from web.stores.turns import (
     BUDGET,
     CLEAN,
@@ -41,7 +41,7 @@ from web.stores.turns import (
     Turn,
 )
 
-from . import complexity, config, memory_guard, session_sync, uploads
+from . import complexity, config, memory_guard, memory_introspect, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -56,6 +56,15 @@ logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
 PREFIX = "autometa"
+
+BUSY_MODEL_NOTICE = (
+    "L'usage de Claude est élevé : cette conversation utilise Sonnet, un modèle plus léger. "
+    "Vérifiez les chiffres importants."
+)
+REROUTED_BUSY_MODEL_NOTICE = (
+    "La limite d'usage de Claude est atteinte : un modèle de secours répond en attendant, puis cette conversation "
+    "utilisera Sonnet, un modèle plus léger. Vérifiez les chiffres importants."
+)
 
 
 def schema_ready() -> bool:
@@ -73,6 +82,7 @@ class EngineTurn:
     session_id: str
     history: list[dict]
     question_id: int
+    model: str | None = None
 
 
 @dataclass
@@ -315,13 +325,37 @@ class TaskRunner:
         await pubsub.subscribe(f"{PREFIX}:conv:{conv_id}")
         return pubsub
 
+    def has_room(self) -> bool:
+        """Vrai si un tour de plus peut partir : sous le plafond et, si un autre joue déjà, avec assez de mémoire."""
+        if len(self._running) >= config.MAX_CONCURRENT_AGENTS:
+            return False
+        pressure = memory_introspect.container_pressure() if self._running else None
+        if pressure is None:
+            return True
+        used, limit = pressure
+        guard = limit * config.MEMORY_GUARD_THRESHOLD
+        # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
+        # fixes que la mémoire remplace ; un de plus n'attend que si les 230 Mio que prend un agent à son démarrage
+        # menaient au seuil où le garde-fou tue le plus gros, donc le tour d'une autre personne.
+        if len(self._running) < 4 and limit > 1536 * memory_guard.MIB:
+            return used + 230 * memory_guard.MIB < guard
+        # Why: un agent prend jusqu'à 380 Mio (mesuré le 25/12/2026), par à-coups : son démarrage, puis chaque outil
+        # qu'il lance. Un tour garde donc la part que son agent n'occupe pas encore ; toute, si son moteur n'a pas de
+        # processus (en préparation, passage au secours, CLI relancé), sinon des agents légers grossiraient ensemble
+        # jusqu'au seuil où le garde-fou en tue un.
+        agent = 380 * memory_guard.MIB
+        taken = {conv: size for size, _, conv in memory_guard.agents([get_agent(name) for name in engines()])}
+        playing = [running.turn.conversation_id for running in self._running.values()]
+        expected = used + sum(max(0, agent - taken.get(conv, 0)) for conv in playing)
+        return expected < limit * 0.70 and expected + agent < guard
+
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
         while True:
             try:
                 self._wake.clear()
                 turn = None
-                if len(self._running) < config.MAX_CONCURRENT_AGENTS:
+                if self.has_room():
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
@@ -440,6 +474,8 @@ class TaskRunner:
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
             engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend(), turn.question_id)
             may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
+            if await asyncio.to_thread(open_on_busy_model, conversation_id, engine):
+                await self.notify(conversation_id)
             # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
             if running.revoked:
                 return
@@ -458,6 +494,11 @@ class TaskRunner:
                         "agent.limit_reset": end.limit_reset,
                     },
                 )
+                # Why: avant le contrôle d'Arrêter — un tour arrêté ici a bien atteint la limite, et le suivant ira au secours.
+                if engine.model:
+                    await asyncio.to_thread(
+                        store.rewrite_model_notice, conversation_id, turn.question_id, REROUTED_BUSY_MODEL_NOTICE
+                    )
                 engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback, turn.question_id)
                 # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
                 # streamerait une réponse dans un tour abandonné.
@@ -573,6 +614,7 @@ class TaskRunner:
                 history=turn.history,
                 session_id=turn.session_id,
                 user_email=user_email,
+                model=turn.model,
             )
             try:
                 async for event in stream:
@@ -926,7 +968,7 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], question_id)
+        return EngineTurn(backend, session_id, [], question_id, state["model"])
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -950,7 +992,20 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, question_id)
+    return EngineTurn(backend, session_id, history, question_id, state["model"])
+
+
+def open_on_busy_model(conv_id: str, engine: EngineTurn) -> int | None:
+    """Démarre une conversation neuve sur Sonnet quand l'usage de Claude est haut ; rend l'avis qui le dit dans le fil."""
+    if engine.backend != "cli" or not claude_usage().opens_on_busy_model:
+        return None
+    # Why: écrit avant le premier tour — une conversation reprise après un redémarrage garde son modèle.
+    notice_id = store.open_on_model(
+        conv_id, engine.backend, "sonnet", engine.session_id, engine.question_id, BUSY_MODEL_NOTICE
+    )
+    if notice_id:
+        engine.model = "sonnet"
+    return notice_id
 
 
 runner = TaskRunner()

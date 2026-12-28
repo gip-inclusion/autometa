@@ -196,13 +196,12 @@ def test_a_saved_report_shows_as_a_card(content, address, title):
     assert f'<span class="report-card-title">{title}</span>' in card["html"]
 
 
-def test_a_limit_notice_shows_its_text_escaped():
-    notice = blocks(CONV, [(1, "limit", "Limite <atteinte>")])[0]
+@pytest.mark.parametrize(("kind", "icon"), [("limit", "ri-time-line"), ("model_notice", "ri-information-line")])
+def test_a_notice_shows_its_text_escaped_between_two_answers(kind, icon):
+    found = blocks(CONV, [(1, A, "Avant"), (2, kind, "Usage <élevé>"), (3, A, "Après")])
 
-    assert (notice["kind"], notice["html"]) == (
-        "limit",
-        '<i class="ri-time-line" aria-hidden="true"></i><div>Limite &lt;atteinte&gt;</div>',
-    )
+    assert [block["kind"] for block in found] == [A, kind, A]
+    assert found[1]["html"] == f'<i class="{icon}" aria-hidden="true"></i><div>Usage &lt;élevé&gt;</div>'
 
 
 FILE = "[Uploaded file: {name}]\n- Size: {size} bytes\n- Type: {mime}\n- Path: /tmp/x\n"
@@ -784,6 +783,14 @@ def test_a_stream_reads_times_and_authors_again_only_when_a_message_comes_withou
     messages += [(2, A, "Réponse"), (3, CALL, "{}")]
     assert stream.look(True)["blocks"][0]["time"] == "09:06"
     assert read.call_count == 2
+
+
+def test_a_stream_says_when_a_notice_was_written(mocker):
+    stream = live(mocker, [(1, U, "Question"), (2, "model_notice", "Avis")], 0)
+    stream.details = {1: WRITTEN[1]}
+    mocker.patch.object(conversation_html.store, "get_thread_details", return_value=WRITTEN)
+
+    assert stream.look(True)["blocks"][1]["time"] == "09:06"
 
 
 @pytest.mark.parametrize(
