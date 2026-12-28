@@ -19,7 +19,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.exc import SQLAlchemyError
 
-from web import config, memory_introspect, process_tree, session_sync
+from web import config, engine_limits, memory_introspect, process_tree, session_sync
 from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
 
@@ -149,6 +149,8 @@ class CLIBackend(AgentBackend):
     # Nom lisible du modèle servi par ce backend, réutilisable pour l'affichage. Un backend dérivé
     # sur un autre modèle le surcharge (voir CLIOllamaBackend).
     model_label: str = "Claude"
+    # Seul le compte Claude a des fenêtres d'usage ; un backend dérivé sur un autre modèle n'en relève pas.
+    reports_claude_usage: bool = True
 
     def __init__(self):
         self._processes: dict[str, asyncio.subprocess.Process] = {}
@@ -412,6 +414,9 @@ class CLIBackend(AgentBackend):
                                 first_api_span = None
                         elif event_type in ("tool_result", "user") and turn_span is None:
                             turn_span = tracer.start_span("agent.cli.api_turn", context=process_ctx)
+                        elif event_type == "rate_limit_event" and self.reports_claude_usage:
+                            # Why: en tâche de fond — un Redis muet ferait attendre ce tour.
+                            asyncio.get_running_loop().run_in_executor(None, engine_limits.record_usage, event)
 
                         for agent_msg in self._parse_events(event):
                             logger.debug("Parsed event: %s", agent_msg.type)
