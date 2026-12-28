@@ -12,6 +12,9 @@ Deux modes, choisis par la variable `AUTH_MODE`, lue au même endroit par le scr
 | Port écouté par l'application | 8080, derrière le proxy | celui du routeur (`PORT`) |
 | Se déconnecter | par le proxy (`/oauth2/sign_out`) | lien « Se déconnecter » de la barre latérale |
 
+Dans les deux modes, le fournisseur d'identité est Inclusion Connect (`connect.inclusion.gouv.fr`), une
+instance d'Authentik.
+
 Toute lecture d'identité passe par `web/identity.py`.
 
 ## Mode `app`

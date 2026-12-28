@@ -121,7 +121,7 @@ Toutes les variables sont documentées dans `.env.example`. Voici les groupes pr
 | **Sources de données** | `MATOMO_API_KEY`, `METABASE_*_API_KEY`, `NOTION_TOKEN`, `GRIST_API_KEY` | Selon `config/sources.yaml` |
 | **Claude CLI** | `CLAUDE_CLI`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | Quand `AGENT_BACKEND=cli` |
 | **Environnement** | `AUTOMETA_ENV` (`prod` / `staging` ; `review` auto sur les review apps ; `dev` par défaut) | Scalingo / PaaS |
-| **OAuth2-Proxy** | `OAUTH2_PROXY_*` | Quand on utilise le buildpack oauth2-proxy |
+| **Connexion** | `AUTH_MODE`, `OAUTH2_PROXY_*` | Sur Scalingo (voir `docs/authentification.md`) |
 
 ## Déploiement
 
@@ -162,8 +162,9 @@ scalingo env-set S3_ENDPOINT=https://s3.fr-par.scw.cloud
 scalingo env-set S3_ACCESS_KEY=xxx
 scalingo env-set S3_SECRET_KEY=xxx
 
-# OAuth2-Proxy (optionnel — auth Google)
-scalingo env-set OAUTH2_PROXY_PROVIDER=google
+# Connexion par Inclusion Connect (Authentik), derrière oauth2-proxy
+scalingo env-set OAUTH2_PROXY_PROVIDER=oidc
+scalingo env-set OAUTH2_PROXY_OIDC_ISSUER_URL=https://connect.inclusion.gouv.fr/application/o/<app>/
 scalingo env-set OAUTH2_PROXY_CLIENT_ID=xxx
 scalingo env-set OAUTH2_PROXY_CLIENT_SECRET=xxx
 # ... voir .env.example pour la liste complète
