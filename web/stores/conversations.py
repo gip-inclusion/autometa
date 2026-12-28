@@ -1097,11 +1097,14 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
-        """Le type du dernier message, sans les lignes des membres : une question suivie d'une ligne reste sans réponse."""
+        """Le type du dernier message, sans les lignes des membres ni l'avis de modèle : une question suivie de l'un d'eux reste sans réponse."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
-                .where(MsgModel.conversation_id == conversation_id, MsgModel.type.not_in(MEMBER_LINES))
+                .where(
+                    MsgModel.conversation_id == conversation_id,
+                    MsgModel.type.not_in((*MEMBER_LINES, "model_notice")),
+                )
                 .order_by(MsgModel.id.desc())
                 .limit(1)
             ).first()

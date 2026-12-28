@@ -152,6 +152,23 @@ def test_a_turn_stopped_while_its_model_is_chosen_starts_no_engine_and_shows_no_
     assert thread(conv_id) == [("user", "q0"), ("assistant", "*Interrompu.*")]
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("panne"), None], ids=["raised", "silent"])
+def test_a_first_turn_that_wrote_nothing_still_ends_on_its_question(mocker, sends, failure):
+    async def nothing(**_):
+        if failure:
+            raise failure
+        return
+        yield
+
+    use(mocker, 0.90)
+    sends.side_effect = nothing
+
+    conv_id = ask("q0")
+
+    assert thread(conv_id) == [("user", "q0"), ("model_notice", BUSY_MODEL_NOTICE)]
+    assert store.get_last_message_role(conv_id) == "user"
+
+
 @pytest.fixture
 def limited(mocker, sends):
     """Le moteur principal refuse chaque tour à sa limite d'usage ; rend les tours joués par le secours."""
