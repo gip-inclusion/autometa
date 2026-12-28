@@ -505,7 +505,47 @@ def test_a_pass_cut_short_keeps_what_it_did_and_finishes_a_later_night(mocker, m
                 "criteria": {"observations": 1, "failed": True},
             },
         )
-        assert audit_weekly.since(session) == begun_at
+        assert audit_weekly.since(session) == stored.started_at > begun_at
+
+
+@pytest.mark.parametrize(
+    ("held_from", "read_until"),
+    [("Grouping", timedelta(days=7)), ("AuditOutput", timedelta(days=7)), ("Candidates", timedelta(days=3))],
+    ids=["before the grouping", "before the second look", "after the second look"],
+)
+def test_a_pass_finished_the_week_after_is_that_week_s_and_the_next_reads_on(mocker, held_from, read_until):
+    """Cut short on Thursday, finished on Monday: Tuesday has no pass to do, and nothing goes unread."""
+    make_week({"aaa": WORK})
+    make_observations(["bbb"])
+    make_finding()
+    with get_db() as session:
+        for run in session.scalars(select(AuditRun)):
+            run.finished_at = MONDAY + timedelta(days=2)
+    now = mocker.patch("web.audit_weekly.utcnow", return_value=MONDAY + timedelta(days=3))
+    mocker.patch("web.audit_weekly.redis.Redis.from_url", return_value=fakeredis.FakeRedis())
+    mocker.patch("web.audit_weekly.alerts.notify_alert_channel")
+    mocker.patch("web.audit_weekly.engine_limits.background_hold", return_value=None)
+    held = {"from": held_from}
+
+    def ask(prompt, model, kind, work, minutes):
+        if kind.__name__ == held["from"]:
+            raise audit_run.UsageLimit("12:00 UTC")
+        raise ValueError("model call failed")
+
+    mocker.patch("web.audit_run.ask", ask)
+    assert audit_weekly.weekly(seed=1).status == "incomplete"
+
+    held["from"] = None
+    now.return_value = MONDAY + timedelta(days=7)
+    assert audit_weekly.overdue() is True
+    assert audit_weekly.weekly(seed=1).status == "closed"
+
+    now.return_value = MONDAY + timedelta(days=8)
+    assert audit_weekly.overdue() is False
+    with get_db() as session:
+        assert audit_weekly.since(session) == MONDAY + read_until
+    now.return_value = MONDAY + timedelta(days=14)
+    assert audit_weekly.overdue() is True
 
 
 def test_a_hold_that_redis_cannot_announce_stays_a_hold(mocker, caplog):

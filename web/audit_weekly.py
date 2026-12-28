@@ -274,7 +274,7 @@ def compiles(pattern: str | None) -> bool:
 
 
 def since(session) -> datetime:
-    """Where the week starts: at the last finished pass, seven days ago when there is none."""
+    """Where the week starts: at what the last finished pass read, seven days ago when there is none."""
     last = session.scalar(
         select(func.max(AuditRun.started_at)).where(AuditRun.kind == "weekly", AuditRun.status == "closed")
     )
@@ -287,10 +287,12 @@ def this_monday() -> datetime:
 
 
 def overdue() -> bool:
-    """No weekly pass has started since Monday, or the one that did was cut short by a hold."""
+    """No weekly pass has started or been taken up since Monday, or the one that was got cut short by a hold."""
     with get_db() as session:
         last = session.scalar(
-            select(func.max(AuditRun.started_at)).where(AuditRun.kind == "weekly", AuditRun.status != "incomplete")
+            select(func.max(func.coalesce(AuditRun.heartbeat_at, AuditRun.started_at))).where(
+                AuditRun.kind == "weekly", AuditRun.status != "incomplete"
+            )
         )
     return last is None or last < this_monday()
 
@@ -435,6 +437,9 @@ def start(last: int) -> AuditRun:
         run.status, run.after_message_id, run.last_message_id = "running", after, last
         run.stats = {step: done for step, done in run.stats.items() if step != "limited"}
         run.heartbeat_at = utcnow()
+        # Why: the next pass reads from here; a second look already done read nothing after the first start.
+        if "second_look" not in run.stats:
+            run.started_at = run.heartbeat_at
         session.add(run)
         session.flush()
         session.expunge(run)

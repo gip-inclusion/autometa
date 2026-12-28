@@ -257,40 +257,51 @@ def stream_events(output: str) -> list[dict]:
     return events
 
 
-def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: int):
-    """One model call that can only read under `work`, and answers in the shape of `answer`."""
-    result = subprocess.run(
-        [
-            config.CLAUDE_CLI,
-            "-p",
-            prompt,
-            "--model",
-            model,
-            "--tools",
-            "Read,Grep,Glob",
-            "--strict-mcp-config",
-            # Why: reads outside `work` must stay refused whatever settings file or CLI default comes along.
-            "--setting-sources",
-            "",
-            "--permission-mode",
-            "dontAsk",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--json-schema",
-            json.dumps(answer.model_json_schema()),
-        ],  # fmt: skip
-        capture_output=True,
-        text=True,
-        timeout=minutes * 60,
-        cwd=work,
-        env=confined_env(work.parent / "home"),
-    )
-    events = stream_events(result.stdout)
+def recorded_events(output: str) -> list[dict]:
+    """The events of a model call's output, the usage they announce being recorded."""
+    events = stream_events(output)
     for event in events:
         # Why: at night nobody chats; without the audit's own readings, nothing would say how much it has used.
         if event.get("type") == "rate_limit_event":
             engine_limits.record_usage(event)
+    return events
+
+
+def ask(prompt: str, model: str, answer: type[BaseModel], work: Path, minutes: int):
+    """One model call that can only read under `work`, and answers in the shape of `answer`."""
+    try:
+        result = subprocess.run(
+            [
+                config.CLAUDE_CLI,
+                "-p",
+                prompt,
+                "--model",
+                model,
+                "--tools",
+                "Read,Grep,Glob",
+                "--strict-mcp-config",
+                # Why: reads outside `work` must stay refused whatever settings file or CLI default comes along.
+                "--setting-sources",
+                "",
+                "--permission-mode",
+                "dontAsk",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--json-schema",
+                json.dumps(answer.model_json_schema()),
+            ],  # fmt: skip
+            capture_output=True,
+            text=True,
+            timeout=minutes * 60,
+            cwd=work,
+            env=confined_env(work.parent / "home"),
+        )
+    except subprocess.TimeoutExpired as error:
+        # Why: what a timed-out process wrote comes as bytes, whatever `text` says, and may stop inside a character.
+        recorded_events((error.stdout or b"").decode(errors="replace"))
+        raise
+    events = recorded_events(result.stdout)
     reply = next((event for event in events if event.get("type") == "result"), {"is_error": True})
     if reply.get("is_error") and (reset := usage_limit_reset(reply.get("result") or "")):
         raise UsageLimit(reset.strftime("%H:%M UTC"))

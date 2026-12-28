@@ -49,6 +49,15 @@ def test_an_operator_can_simulate_then_clear_a_limit(fake_redis):
     assert not fake_redis.exists("autometa:limit:cli")
 
 
+@pytest.mark.parametrize(("backend", "forgotten"), [("cli", True), ("ollama", False)])
+def test_clearing_claude_also_forgets_its_usage(fake_redis, backend, forgotten):
+    engine_limits.record_usage(_event(seven_day=SEVEN_DAY))
+
+    engine_limits.main(["clear", backend])
+
+    assert (engine_limits.claude_usage() == engine_limits.Usage()) is forgotten
+
+
 FIVE_HOUR = {"utilization": 0.16, "resetsAt": 1798242000, "status": "allowed"}
 SEVEN_DAY = {"utilization": 0.31, "resetsAt": 1798257600, "status": "allowed"}
 
@@ -241,3 +250,17 @@ def test_a_reading_never_lowers_a_window_nor_brings_the_previous_one_back(fake_r
     engine_limits.record_usage(_event(**{window: {**FIVE_HOUR, **later}}))
 
     assert getattr(engine_limits.claude_usage(), window).utilization == kept
+
+
+@pytest.mark.parametrize(("left", "kept"), [(timedelta(hours=2), 0.85), (timedelta(0), None)], ids=["running", "over"])
+@pytest.mark.parametrize(("missing", "other"), [("five_hour", "seven_day"), ("seven_day", "five_hour")])
+def test_a_window_missing_from_a_reading_is_kept_until_it_is_over(fake_redis, mocker, missing, other, left, kept):
+    mocker.patch("web.engine_limits.utcnow", return_value=NOW)
+    resets_at = int((NOW + left).timestamp())
+    engine_limits.record_usage(_event(**{missing: {"utilization": 0.85, "resetsAt": resets_at}}))
+
+    engine_limits.record_usage(_event(**{other: FIVE_HOUR}))
+
+    usage = engine_limits.claude_usage()
+    assert getattr(usage, other).utilization == FIVE_HOUR["utilization"]
+    assert (getattr(usage, missing) and getattr(usage, missing).utilization) == kept

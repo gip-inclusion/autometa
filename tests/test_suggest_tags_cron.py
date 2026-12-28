@@ -5,6 +5,11 @@ import pytest
 from lib import tag_suggestions
 
 
+@pytest.fixture(autouse=True)
+def week_to_do(mocker):
+    mocker.patch.object(tag_suggestions, "caught_up_this_week", return_value=False)
+
+
 def outcome(processed=0, failed=0, deferred=0, error=None):
     result = {"processed": processed, "failed": failed, "deferred": deferred}
     return result | {"error": error} if error else result
