@@ -484,26 +484,26 @@ def test_a_held_catch_up_is_done_a_later_day_then_waits_for_the_next_week(db, mo
     mocker.patch("web.config.LLM_BACKEND", "cli")
     hold = mocker.patch("lib.tag_suggestions.engine_limits.background_hold", return_value="usage de Claude à 78 %")
     mocker.patch("lib.tag_suggestions.notify_alert_channel")
-    model = mocker.patch("web.llm.generate_text", return_value="territoire")
+    mocker.patch("web.llm.generate_text", return_value="territoire")
     task = cron.find_task("suggest-tags")
     monday = datetime(2026, 12, 21, 6, 5, tzinfo=timezone.utc)
     clock = mocker.patch.object(cron, "utcnow")
 
     catch_up()
-    assert not model.called
+    assert not _stored("attend")
 
     clock.return_value = monday + timedelta(days=1)
     assert cron.is_due(task["schedule"], task["batch"])
     hold.return_value = None
     catch_up()
-    assert model.call_count == 1
+    assert _stored("attend")
 
     with get_db() as session:
         _dashboard(session, slug="plus-tard")
     catch_up()
-    assert model.call_count == 1
+    assert not _stored("plus-tard")
 
     with get_engine().begin() as conn:
         conn.execute(update(tag_suggestions).values(suggested_at=datetime.now(timezone.utc) - timedelta(days=7)))
     catch_up()
-    assert model.call_count == 2
+    assert _stored("plus-tard")
