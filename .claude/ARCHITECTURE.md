@@ -2,7 +2,7 @@
 
 ## Vue d'ensemble
 
-FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) vivent dans PostgreSQL : la table `turns` dit quel tour joue, sur quel worker et au nom de qui, et chaque worker uvicorn y prend les tours prêts à jouer. Redis ne porte que des signaux : les notifications SSE passent par Redis pub/sub, donc n'importe quel worker peut servir n'importe quel flux. La concurrence est bornée par `MAX_CONCURRENT_AGENTS` par worker.
+FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) vivent dans PostgreSQL : la table `turns` dit quel tour joue, sur quel worker et au nom de qui, et chaque worker uvicorn y prend les tours prêts à jouer. Redis ne porte que des signaux : les notifications SSE passent par Redis pub/sub, donc n'importe quel worker peut servir n'importe quel flux. Un tour part tant que la mémoire du conteneur, avec celle que les agents en cours peuvent encore prendre, est sous 70 % de sa limite, jusqu'à `MAX_CONCURRENT_AGENTS` tours par worker ; les autres attendent et partent d'eux-mêmes.
 
 ## Couches
 
@@ -18,7 +18,7 @@ FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) viv
 
 ## Flux principaux
 
-**Conversation** : POST message → le magasin ouvre un tour (un seul ouvert par conversation) et y écrit la question → `runner.submit()` lui donne sa demande → un worker prend le tour dans la base → spawn agent CLI (stream-json) → parse events → persist en DB → publication pub/sub → SSE → navigateur. À la fin, le runner clôt le tour dans le magasin (`close_turn`), qui décide de la suite : libérer la conversation, ou ouvrir le tour des messages en attente. Arrêter clôt le tour dans le magasin, et un signal Redis le reprend aussitôt au worker qui le joue (à défaut, son battement suivant) ; un tour clos ne peut plus rien clore. Un tour dont le worker ne donne plus signe de vie est rendu par le balayage des autres. Le marqueur de fin de tour (clé `done`) et les signaux vers les pages passent par Redis ; les perdre ne perd aucun tour.
+**Conversation** : POST message → le magasin ouvre un tour (un seul ouvert par conversation) et y écrit la question → `runner.submit()` lui donne sa demande → un worker prend le tour dans la base → spawn agent CLI (stream-json) → parse events → persist en DB → publication pub/sub → SSE → navigateur. À la fin, le runner clôt le tour dans le magasin (`close_turn`), qui décide de la suite : libérer la conversation, ou ouvrir le tour des messages en attente. Arrêter clôt le tour dans le magasin, et un signal Redis le reprend aussitôt au worker qui le joue (à défaut, son battement suivant) ; un tour clos ne peut plus rien clore. Un tour dont le worker ne donne plus signe de vie est rendu par le balayage des autres. Un tour qui finit sans réponse laisse dans le fil une note qui dit pourquoi ; s'il a échoué sans qu'on l'ait arrêté, la page propose de reposer la question. Le marqueur de fin de tour (clé `done`) et les signaux vers les pages passent par Redis ; les perdre ne perd aucun tour.
 
 **Rendu d'une conversation** : le serveur produit le HTML, la page ne transforme plus de Markdown. `lib/answer_html.py` convertit le Markdown d'une réponse et le nettoie ; `web/conversation_html.py` assemble les blocs de la page (questions, réponses, cartes de rapport, appels d'outils). Le même rendu sert à l'ouverture de la page et pendant un tour, où le flux SSE envoie des blocs HTML prêts à poser. Ce qui reste au navigateur : dessiner les graphiques Mermaid et brancher les comportements.
 
