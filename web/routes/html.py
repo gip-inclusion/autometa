@@ -15,7 +15,7 @@ from starlette.convertors import IntegerConvertor, register_url_convertor
 
 from lib import permalinks
 from lib.answer_html import render_answer
-from web import access, audit_notify, conversation_html, helpers, sharing, slack_ask
+from web import access, audit_notify, conversation_html, engine_limits, helpers, sharing, slack_ask
 from web.can import can
 from web.database import store
 from web.deps import get_current_user, templates
@@ -207,6 +207,7 @@ def index(request: Request, user_email: str = Depends(get_current_user)):
             "current_conv": None,
             "pinned": pinned,
             "favorites": favorites,
+            "claude_usage": engine_limits.claude_usage() if data["is_admin"] else None,
             **data,
         },
     )
