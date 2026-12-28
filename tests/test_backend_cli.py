@@ -10,6 +10,7 @@ import pytest
 
 from web import config
 from web.agents.cli import CLIBackend
+from web.agents.cli_mistral import CLIMistralBackend
 from web.agents.cli_ollama import CLIOllamaBackend
 from web.environment import Environment
 
@@ -237,8 +238,11 @@ def answer_after_usage(mocker, tmp_path, backend, on_answer) -> None:
     asyncio.run(turn())
 
 
-@pytest.mark.parametrize("backend, recorded", [(CLIBackend, True), (CLIOllamaBackend, False)])
+@pytest.mark.parametrize(
+    "backend, recorded", [(CLIBackend, True), (CLIOllamaBackend, False), (CLIMistralBackend, False)]
+)
 def test_only_the_claude_engine_records_its_usage(mocker, tmp_path, backend, recorded):
+    mocker.patch("web.config.MISTRAL_API_KEY", "mistral-key")
     record = mocker.patch("web.agents.cli.engine_limits.record_usage")
 
     answers = []

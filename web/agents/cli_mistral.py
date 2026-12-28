@@ -16,6 +16,8 @@ RATE_LIMIT_RE = re.compile(r"API Error: (?:Request rejected \()?429\b")
 class CLIMistralBackend(CLIBackend):
     """CLIBackend that routes through Mistral instead of Anthropic."""
 
+    reports_claude_usage = False
+
     def __init__(self):
         if not config.MISTRAL_API_KEY:
             raise ValueError("Le moteur cli-mistral demande MISTRAL_API_KEY")
