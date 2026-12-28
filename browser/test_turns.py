@@ -113,6 +113,28 @@ def test_a_tab_left_behind_does_not_ask_again_a_question_answered_since_under_th
     assert not [url for url in sent if url.endswith("/messages")]
 
 
+def test_no_other_question_leaves_while_the_page_checks_whether_to_ask_again(
+    page: Page, visit, ask: Callable[[str], None]
+):
+    visit("/c/new")
+    ask("[error] attends")
+    offer = page.locator("#recoveryMessage")
+    expect(offer).to_be_visible(timeout=15000)
+    held = []
+    page.route("**/turn", lambda route: held.append(route))
+    page.locator("#chatInput").fill("une autre question")
+
+    with page.expect_request("**/turn"):
+        offer.get_by_role("button", name="Réessayer").click()
+
+    expect(page.locator("#chatSendBtn")).to_be_disabled()
+    page.locator("#chatInput").press("Enter")
+    expect(page.locator(".event-user")).to_have_count(1)
+    held[0].fulfill(json={"running": False, "question": None, "unanswered": False})
+    expect(page.locator("#chatSendBtn")).to_be_enabled()
+    expect(page.locator("#chatInput")).to_have_value("une autre question")
+
+
 def lose_the_connection(page: Page, context: BrowserContext) -> None:
     """Coupe le réseau et épuise les reprises du flux, sans attendre leurs délais."""
     context.set_offline(True)
@@ -171,6 +193,7 @@ def test_a_retry_clicked_offline_is_offered_again(
     offer.get_by_role("button", name="Réessayer").click()
     expect(page.get_by_text("Erreur de connexion")).to_be_visible()
     expect(offer).to_contain_text("La réponse n'a pas abouti.")
+    expect(page.locator("#chatSendBtn")).to_be_enabled()
 
     context.set_offline(False)
     offer.get_by_role("button", name="Réessayer").click()

@@ -542,16 +542,20 @@ async function recover({ createNew = false } = {}) {
   const convId = currentConversationId;
   const shown = Number(asked?.dataset.msgId?.split(' ').pop());
   if (!createNew && shown) {
+    // Why: another question sent meanwhile would leave first, and this one after it.
+    setSending(true);
     try {
       const response = await fetch(`/api/conversations/${convId}/turn`);
       const { running, question, unanswered } = response.ok ? await response.json() : {};
       if (currentConversationId !== convId) return;
       if (response.ok && (running || question !== shown || !unanswered)) {
         startStream({ quiet: true });
+        setSending(false);
         return;
       }
     } catch {
       if (currentConversationId !== convId) return;
+      setSending(false);
       showError('Erreur de connexion');
       appendRecoveryMessage({ unanswered: true });
       return;
