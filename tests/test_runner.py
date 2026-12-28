@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from web import complexity
 from web.agents.base import AgentMessage
+from web.agents.cli import CLIBackend
 from web.database import Message
 from web.runner import (
     EngineTurn,
@@ -28,7 +29,7 @@ from web.runner import (
     is_limited,
     turn_outcome,
 )
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, SHUTDOWN, STOPPED, Closed, Turn
+from web.stores.turns import BUDGET, CLEAN, EMPTY, FAILED, LIMIT, LOST, MEMORY, SHUTDOWN, STOPPED, Closed, Turn
 
 LIMIT_RESET = "2099-01-01T00:00:00+00:00"
 
@@ -64,6 +65,7 @@ def make_runner(mocker, redis, max_concurrent=2):
     if redis is not None:
         mocker.patch("web.runner.get_redis", return_value=redis)
     mocker.patch("web.runner.config.MAX_CONCURRENT_AGENTS", max_concurrent)
+    mocker.patch("web.runner.memory_introspect.container_pressure", return_value=None)
     mocker.patch("web.runner.session_sync")
     mocker.patch("web.runner.prepare_turn", return_value=make_engine_turn())
     mocker.patch("web.runner.uploads")
@@ -239,6 +241,165 @@ def test_consumer_takes_no_more_turns_than_max_concurrent_agents(mocker, fake_re
     assert asyncio.run(_run()) == 1
 
 
+def patch_memory(mocker, used, limit=4096):
+    """La mémoire du conteneur, en Mio."""
+    return mocker.patch(
+        "web.runner.memory_introspect.container_pressure", return_value=(used * 1024**2, limit * 1024**2)
+    )
+
+
+def consume(mocker, runner, scenario):
+    """Fait tourner le consommateur, avec des tours sans fin, le temps que `scenario` se déroule."""
+    mocker.patch.object(runner, "_run_turn", new=never_ends)
+
+    async def _run():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        await scenario()
+        await stop(consumer, *(running.task for running in runner._running.values() if running.task))
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(("limit", "started"), [(1024, 1), (2048, 4), (4096, 7), (16384, 12)])
+def test_turns_sent_together_count_for_the_memory_they_are_about_to_take(mocker, fake_redis, limit, started):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=220, limit=limit)
+    patch_store(mocker).take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in range(20)))
+
+    async def scenario():
+        await until(lambda: len(runner._running) >= started)
+        await asyncio.sleep(0.1)
+
+    consume(mocker, runner, scenario)
+
+    assert len(runner._running) == started
+
+
+def patch_agents(mocker, sizes):
+    """La mémoire de l'agent de chaque conversation, en Mio."""
+    backend = mocker.MagicMock(spec=CLIBackend)
+    backend.agent_pids.return_value = {conv_id: pid for pid, conv_id in enumerate(sizes, 1)}
+    mocker.patch("web.runner.get_agent", return_value=backend)
+    memory = [size * 1024**2 for size in sizes.values()]
+    mocker.patch("web.memory_guard.process_tree.tree_memory", side_effect=lambda pid: memory[pid - 1])
+
+
+@pytest.mark.parametrize(
+    ("playing", "size", "room"),
+    [
+        # Six agents légers : 220 + 6 × 380 = 2 500 Mio s'ils grossissent ensemble, sous les 70 % (2 867).
+        (6, 230, True),
+        (6, 380, True),
+        # Sept : 2 880 Mio, même si la mémoire lue n'en est qu'à 1 830.
+        (7, 230, False),
+        (7, 380, False),
+        (11, 230, False),
+    ],
+)
+def test_a_playing_turn_keeps_the_memory_its_agent_has_not_taken_yet(mocker, fake_redis, playing, size, room):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=220 + playing * size)
+    patch_agents(mocker, {f"c{n}": size for n in range(playing)})
+    runner._running = {n: make_running(f"c{n}", n) for n in range(playing)}
+
+    assert runner.has_room() is room
+
+
+@pytest.mark.parametrize("gone", [0, 1], ids=["tous-installés", "un-sans-processus"])
+def test_a_turn_whose_engine_has_no_process_counts_for_a_whole_agent(mocker, fake_redis, gone):
+    # Why: ainsi en est-il d'un tour en préparation, du passage au moteur de secours et d'un CLI relancé.
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=2600 - gone * 380)
+    patch_agents(mocker, {f"c{n}": 380 for n in range(gone, 5)})
+    runner._running = {n: make_running(f"c{n}", n) for n in range(5)}
+
+    assert runner.has_room()
+    patch_memory(mocker, used=2900 - gone * 380)
+    assert not runner.has_room()
+
+
+def test_an_agent_heavier_than_expected_frees_nothing_for_the_others(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=220 + 1200 + 4 * 100)
+    patch_agents(mocker, {"c0": 1200} | {f"c{n}": 100 for n in range(1, 5)})
+    runner._running = {n: make_running(f"c{n}", n) for n in range(5)}
+
+    assert not runner.has_room()
+
+
+@pytest.mark.parametrize("web", [220, 221, 300, 600])
+def test_on_2_gib_four_turns_start_at_once_whatever_the_web_process_takes(mocker, fake_redis, web):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=web, limit=2048)
+    patch_store(mocker).take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in range(20)))
+
+    async def scenario():
+        await until(lambda: len(runner._running) >= 4)
+        await asyncio.sleep(0.1)
+
+    consume(mocker, runner, scenario)
+
+    assert len(runner._running) == 4
+
+
+@pytest.mark.parametrize(
+    ("limit", "used", "room"),
+    # 85 % de 2 Gio : 1 740 Mio ; de 4 Gio : 3 481.
+    [(2048, 1500, True), (2048, 1520, False), (4096, 3240, True), (4096, 3460, False)],
+)
+def test_below_four_a_turn_waits_when_its_start_would_get_another_one_killed(mocker, fake_redis, limit, used, room):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=used, limit=limit)
+    runner._running = {n: make_running(f"c{n}", n) for n in range(3)}
+
+    assert runner.has_room() is room
+
+
+def test_turns_wait_for_memory_then_start_by_themselves(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    pressure = patch_memory(mocker, used=2900)
+    take_turn = patch_store(mocker).take_turn
+    take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in (1, 2)))
+    runner._running = {n: make_running(f"c{n}", n) for n in range(3, 8)}
+
+    async def scenario():
+        await until(lambda: pressure.call_count > 1)
+        take_turn.assert_not_called()
+        patch_memory(mocker, used=220)
+        await until(lambda: {1, 2} <= set(runner._running))
+
+    consume(mocker, runner, scenario)
+
+    assert {1, 2} <= set(runner._running)
+
+
+def test_a_turn_starts_under_memory_pressure_when_none_is_playing(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=4000)
+    patch_store(mocker).take_turn.side_effect = handing_out(*(make_running(f"c{n}", n).turn for n in (1, 2)))
+
+    async def scenario():
+        await until(lambda: runner._running)
+        await asyncio.sleep(0.1)
+        assert list(runner._running) == [1]
+        runner._running.pop(1).task.cancel()
+        runner.wake()
+        await until(lambda: runner._running)
+
+    consume(mocker, runner, scenario)
+
+    assert list(runner._running) == [2]
+
+
+def test_without_a_memory_limit_the_ceiling_alone_applies(mocker, fake_redis):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    runner._running = {n: make_running(f"c{n}", n) for n in range(11)}
+
+    assert runner.has_room()
+    runner._running[11] = make_running("c11", 11)
+    assert not runner.has_room()
+
+
 def test_consumer_tells_the_store_which_conversations_it_is_already_running(runner, mocker):
     mock_store = patch_store(mocker)
     runner._running[7] = make_running("c-busy", 7)
@@ -274,6 +435,7 @@ def test_startup_plays_a_turn_to_its_close_while_redis_is_down(mocker, refused_r
     runner = make_runner(mocker, None)
     mocker.patch("web.runner.schema_ready", return_value=True)
     mock_store = patch_store(mocker)
+    runner.backend.send_message = stream_of(make_event("assistant", "Bonjour"))
     mock_store.take_turn.side_effect = handing_out(make_running().turn)
 
     async def _run():
@@ -379,16 +541,48 @@ def test_run_turn_restores_the_attachments_before_the_engine_runs(runner, mocker
 
 
 @pytest.mark.parametrize(
-    ("events", "outcome"),
+    ("events", "outcome", "note"),
     [
-        ([], CLEAN),
-        ([make_event("assistant", "Bonjour")], CLEAN),
-        ([make_event("error", "Process exited with code 1")], FAILED),
-        ([RuntimeError("boom")], FAILED),
-        ([limit_event()], LIMIT),
+        ([], EMPTY, "*L'agent a terminé sans écrire de réponse.*"),
+        (
+            [make_event("tool_use", {"tool": "Bash"}), make_event("tool_result", "0")],
+            EMPTY,
+            "*L'agent a terminé sans écrire de réponse.*",
+        ),
+        ([make_event("system", "", {"compact_metadata": {"trigger": "manual"}})], CLEAN, None),
+        (
+            [make_event("system", "", {"compact_metadata": {"trigger": "auto"}})],
+            EMPTY,
+            "*L'agent a terminé sans écrire de réponse.*",
+        ),
+        ([make_event("assistant", "Bonjour")], CLEAN, None),
+        ([make_event("assistant", "Bonjour"), make_event("tool_use", {"tool": "Bash"})], CLEAN, None),
+        (
+            [make_event("error", "Process exited with code 1")],
+            FAILED,
+            "*Une erreur est survenue côté agent : Process exited with code 1*",
+        ),
+        ([RuntimeError("boom")], FAILED, "*Une erreur s'est produite, merci de réessayer.*"),
+        (
+            [make_event("error", "Session illisible"), make_event("error", "Process exited with code 1")],
+            FAILED,
+            "*Une erreur est survenue côté agent : Session illisible*\n\n"
+            "*Une erreur est survenue côté agent : Process exited with code 1*",
+        ),
+        (
+            [make_event("error", "Session illisible"), make_event("error", "Session illisible"), RuntimeError("boom")],
+            FAILED,
+            "*Une erreur est survenue côté agent : Session illisible*",
+        ),
+        (
+            [make_event("error", "Trop de mémoire.", {"memory_kill": 0})],
+            MEMORY,
+            "*Une erreur est survenue côté agent : Trop de mémoire.*",
+        ),
+        ([limit_event()], LIMIT, None),
     ],
 )
-def test_run_turn_closes_its_turn_once_with_how_the_stream_ended(runner, mocker, events, outcome):
+def test_run_turn_closes_its_turn_once_with_how_the_stream_ended_and_why(runner, mocker, events, outcome, note):
     mock_store = patch_store(mocker)
     mock_store.add_message.return_value = mocker.MagicMock(id=42)
     _, notify_done = patch_signals(mocker, runner)
@@ -396,7 +590,7 @@ def test_run_turn_closes_its_turn_once_with_how_the_stream_ended(runner, mocker,
 
     play(runner)
 
-    mock_store.close_turn.assert_called_once_with("c1", outcome, 4, None)
+    mock_store.close_turn.assert_called_once_with("c1", outcome, 4, note)
     notify_done.assert_awaited_once_with("c1", 9)
     assert runner._running == {}
 
@@ -524,8 +718,8 @@ def test_an_engine_is_put_away_before_its_turn_closes_even_when_the_session_mark
 
 
 def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runner, mocker):
-    patch_store(mocker)
-    alert = mocker.patch.object(runner, "_maybe_alert_complexity", new=mocker.AsyncMock())
+    mock_store = patch_store(mocker)
+    mock_store.get_conversation.return_value = mocker.MagicMock(messages=_complex_messages())
     running = make_running()
 
     async def stream(**kwargs):
@@ -536,7 +730,7 @@ def test_a_turn_taken_back_gets_no_complexity_alert_under_its_interruption(runne
 
     play(runner, running)
 
-    alert.assert_not_awaited()
+    mock_store.close_turn.assert_called_once_with("c1", STOPPED, 4, "*Interrompu.*")
 
 
 def test_a_finished_turn_leaves_the_slot_before_it_is_closed(runner, mocker):
@@ -568,6 +762,7 @@ def test_a_turn_the_store_could_not_close_leaves_the_slot_without_signalling(run
 def test_a_redis_failure_at_turn_end_still_closes_the_turn(runner, mocker, fake_redis):
     mock_store = patch_store(mocker)
     mocker.patch.object(fake_redis, "set", side_effect=ConnectionError("redis down"))
+    runner.backend.send_message = stream_of(make_event("assistant", "Bonjour"))
 
     play(runner)
 
@@ -583,8 +778,7 @@ def test_run_turn_surfaces_backend_error_event(runner, mocker):
 
     play(runner, make_running(prompt="- foo"))
 
-    stored = [str(c.args) for c in mock_store.add_message.call_args_list]
-    assert any("unknown option" in s for s in stored), "backend error event was dropped; user sees nothing"
+    assert "unknown option" in mock_store.close_turn.call_args.args[3], "backend error event was dropped"
 
 
 def test_a_revoked_turn_stops_writing_messages(runner, mocker):
@@ -967,8 +1161,11 @@ def test_sweep_survives_a_store_error(runner, mocker, caplog):
     ("end", "outcome"),
     [
         (StreamEnd(completed=True, status="ok"), CLEAN),
+        (StreamEnd(completed=True, status="ok", answered=False), EMPTY),
         (StreamEnd(completed=False, status="ok"), BUDGET),
+        (StreamEnd(completed=False, status="ok", answered=False), BUDGET),
         (StreamEnd(completed=True, status="error"), FAILED),
+        (StreamEnd(completed=True, status="error", memory_killed=True), MEMORY),
         (StreamEnd(completed=False, status="error"), FAILED),
         (StreamEnd(completed=True, status="error", limit_reset=LIMIT_RESET, limit_message="Limite."), LIMIT),
         (StreamEnd(completed=True, status="ok", limit_reset=LIMIT_RESET), LIMIT),
@@ -1287,16 +1484,15 @@ def test_run_turn_tool_call_budget_exceeded(mocker, fake_redis):
 
     async def _run():
         await runner._run_turn(make_running())
-        # The budget message should have been stored
-        budget_calls = [
-            call
-            for call in mock_store.add_message.call_args_list
-            if len(call.args) >= 3 and call.args[1] == "assistant" and "Budget" in str(call.args[2])
-        ]
-        assert len(budget_calls) == 1
-        assert "200" not in budget_calls[0].args[2]  # should use the mocked value 3
-        assert "3" in budget_calls[0].args[2]
-        mock_store.close_turn.assert_called_once_with("c1", BUDGET, 4, None)
+        mock_store.close_turn.assert_called_once_with(
+            "c1",
+            BUDGET,
+            4,
+            "*Budget de 3 appels d'outils dépassé — arrêt automatique. Relancez avec une question plus ciblée.*",
+        )
+        runner.backend.cancel.assert_awaited_once_with("c1")
+        assert [c.args[1] for c in mock_store.add_message.call_args_list] == ["tool_use", "tool_result"] * 2
+        assert await runner.is_done("c1", 9)
 
     asyncio.run(_run())
 
@@ -1324,12 +1520,7 @@ def test_run_turn_no_budget_when_disabled(mocker, fake_redis):
 
     async def _run():
         await runner._run_turn(make_running())
-        budget_calls = [
-            call
-            for call in mock_store.add_message.call_args_list
-            if len(call.args) >= 3 and "Budget" in str(call.args[2])
-        ]
-        assert len(budget_calls) == 0
+        mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
 
     asyncio.run(_run())
 
@@ -1433,47 +1624,60 @@ def _complex_messages(n=41):
     return [Message(type="user", content="q") for _ in range(n)]
 
 
-def test_maybe_alert_complexity_injects_once_when_complex(runner, mocker):
+@pytest.mark.parametrize(
+    ("events", "outcome", "alerted"),
+    [
+        ([make_event("assistant", "Bonjour")], CLEAN, True),
+        ([], EMPTY, False),
+        ([make_event("assistant", "Bonjour"), make_event("error", "boom")], FAILED, False),
+        ([limit_event()], LIMIT, False),
+    ],
+)
+def test_only_an_answered_turn_closes_on_the_complexity_alert(runner, mocker, events, outcome, alerted):
     mock_store = patch_store(mocker)
-    conv = mocker.MagicMock()
-    conv.messages = _complex_messages()
-    mock_store.get_conversation.return_value = conv
+    mock_store.get_conversation.return_value = mocker.MagicMock(messages=_complex_messages())
+    runner.backend.send_message = stream_of(*events)
 
-    asyncio.run(runner._maybe_alert_complexity("c1"))
+    play(runner)
 
-    mock_store.add_message.assert_called_once_with("c1", "assistant", complexity.ALERT_MESSAGE)
+    _, closed_as, _, note = mock_store.close_turn.call_args.args
+    assert closed_as == outcome
+    assert (note == complexity.ALERT_MESSAGE) is alerted
+    assert complexity.ALERT_MESSAGE not in [c.args[2] for c in mock_store.add_message.call_args_list]
 
 
-def test_maybe_alert_complexity_skips_when_already_alerted(runner, mocker):
+def test_a_turn_over_its_tool_budget_closes_on_both_its_notes_apart(runner, mocker):
+    mocker.patch("web.runner.config.MAX_TOOL_CALLS", 1)
     mock_store = patch_store(mocker)
-    conv = mocker.MagicMock()
-    conv.messages = _complex_messages() + [Message(type="assistant", content=complexity.ALERT_MESSAGE)]
-    mock_store.get_conversation.return_value = conv
+    mock_store.get_conversation.return_value = mocker.MagicMock(messages=_complex_messages())
+    runner.backend.send_message = stream_of(make_event("tool_use", {"tool": "Bash"}))
 
-    asyncio.run(runner._maybe_alert_complexity("c1"))
+    play(runner)
 
-    mock_store.add_message.assert_not_called()
+    budget, alert = mock_store.close_turn.call_args.args[3].split("\n\n")
+    assert budget.startswith("*Budget de 1 appels") and alert == complexity.ALERT_MESSAGE
 
 
-def test_maybe_alert_complexity_skips_when_simple(runner, mocker):
+@pytest.mark.parametrize(
+    "conversation",
+    [
+        {"messages": _complex_messages() + [Message(type="assistant", content=complexity.ALERT_MESSAGE)]},
+        {"messages": [Message(type="user", content="q")]},
+        None,
+    ],
+    ids=["already alerted", "simple", "database down"],
+)
+def test_an_answered_turn_closes_without_an_alert_that_is_not_due(runner, mocker, conversation):
     mock_store = patch_store(mocker)
-    conv = mocker.MagicMock()
-    conv.messages = [Message(type="user", content="q")]
-    mock_store.get_conversation.return_value = conv
+    if conversation:
+        mock_store.get_conversation.return_value = mocker.MagicMock(**conversation)
+    else:
+        mock_store.get_conversation.side_effect = RuntimeError("db blip")
+    runner.backend.send_message = stream_of(make_event("assistant", "Bonjour"))
 
-    asyncio.run(runner._maybe_alert_complexity("c1"))
+    play(runner)
 
-    mock_store.add_message.assert_not_called()
-
-
-def test_maybe_alert_complexity_swallows_errors(runner, mocker):
-    """A failure in the best-effort alert must not propagate and taint a successful turn."""
-    mock_store = patch_store(mocker)
-    mock_store.get_conversation.side_effect = RuntimeError("db blip")
-
-    asyncio.run(runner._maybe_alert_complexity("c1"))
-
-    mock_store.add_message.assert_not_called()
+    mock_store.close_turn.assert_called_once_with("c1", CLEAN, 4, None)
 
 
 def test_alert_usage_limit_once_fires_a_single_slack_message(runner, mocker):
