@@ -60,6 +60,7 @@ CATALOG_SQL = """
 SELECT table_id, table_description, column_name, column_description
 FROM documentation.doc_autometa_tables
 WHERE table_name = :table
+ORDER BY table_id
 """
 IDENTIFIER = re.compile(
     r"(^|[\W_])(id|uid|uuid|recordid|identifiant|n_individu|index_individu|hash|siret|siren|nir)([\W_]|$)",
@@ -164,6 +165,27 @@ def grain(columns: list[dict]) -> str:
     return identifiers
 
 
+def documentation(names: set[str], catalog: dict[int, dict]) -> tuple[str, dict[str, str], list[str]]:
+    """Description au catalogue, sens de chaque colonne, colonnes décrites mais absentes de `names`."""
+    if not catalog:
+        return "table non décrite", {}, []
+    best = max(len(names & entry["columns"].keys()) for entry in catalog.values())
+    closest = [entry for entry in catalog.values() if len(names & entry["columns"].keys()) == best]
+    senses: dict[str, list[str]] = {}
+    for entry in closest:
+        for name, sense in entry["columns"].items():
+            senses.setdefault(name, []).append(one_line(sense))
+    gone = sorted(senses.keys() - names)
+    description = one_line(closest[0]["description"]) or "table non décrite"
+    if len(closest) > 1 or (len(catalog) > 1 and gone):
+        cited = [f"« {one_line(e['description']) or 'sans description'} »" for e in catalog.values()]
+        description = (
+            f"sens incertain, plusieurs tables portent ce nom : {' ; '.join(cited)}."
+            " Vérifier que le sens des colonnes convient avant de s'y fier."
+        )
+    return description, {name: " / ".join(dict.fromkeys(filter(None, found))) for name, found in senses.items()}, gone
+
+
 def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dict]) -> str:
     # Why: une vue ou une table jamais analysée n'a ni volume ni statistiques.
     estimated = columns[0]["row_count"] and any(c["null_frac"] is not None for c in columns)
@@ -171,18 +193,16 @@ def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dic
     rows, analyzed_on = columns[0]["row_count"], columns[0]["analyzed_on"]
     exact = not estimated and failure is None
     analysis = "" if exact or rows is None else f", dernière analyse : {analyzed_on or 'date inconnue'}"
-    names = {c["name"] for c in columns}
-    entry = max(catalog.values(), key=lambda e: len(names & e["columns"].keys()), default=None)
-    documented = entry["columns"] if entry else {}
+    description, senses, gone = documentation({c["name"] for c in columns}, catalog)
     kind = "vue" if columns[0]["is_view"] else "table"
     lines = [
         f"## {schema}.{name} ({kind}, {number(rows, exact)} lignes{analysis})",
-        f"Catalogue : {(entry and one_line(entry['description'])) or 'table non décrite'}",
+        f"Catalogue : {description}",
         grain(columns),
     ]
     if failure:
         lines.append(f"Comptage impossible : {failure}")
-    if gone := sorted(documented.keys() - names):
+    if gone:
         lines.append(
             f"Au catalogue mais absentes de cette table, ne pas les utiliser : {', '.join(map(quoted, gone))}."
         )
@@ -190,7 +210,7 @@ def describe(schema: str, name: str, columns: list[dict], catalog: dict[int, dic
     for c in columns:
         lines.append(
             f"| {quoted(c['name'])} | {c['type']} | {share(c['null_frac'], exact)} "
-            f"| {number(c['distinct_count'], c.get('counted', False))} | {one_line(documented.get(c['name']))} |"
+            f"| {number(c['distinct_count'], c.get('counted', False))} | {senses.get(c['name'], '')} |"
         )
     return "\n".join(lines)
 

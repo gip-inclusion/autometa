@@ -232,6 +232,24 @@ def test_statistics_older_than_a_reload_are_dropped_when_the_count_fails(tables_
     assert describe.report("desc_illisible").splitlines()[-1] == "| `statut` | integer | ? | ? |  |"
 
 
+@pytest.mark.integration
+def test_catalog_entries_that_match_equally_are_all_cited(tables_db):
+    lines = describe.report("desc_homonyme").splitlines()
+
+    assert lines[1].startswith("Catalogue : sens incertain, plusieurs tables portent ce nom : ")
+    assert "« Utilisateurs de A » ; « Utilisateurs de B »" in lines[1]
+    assert lines[-1].endswith("| Type A / Type B |")
+
+
+@pytest.mark.integration
+def test_a_partial_match_among_several_catalog_entries_is_uncertain(tables_db):
+    lines = describe.report("desc_partielle").splitlines()
+
+    assert "sens incertain" in lines[1]
+    assert "« Fiche proche » ; « Fiche lointaine »" in lines[1]
+    assert lines[-1].endswith("| Clé proche |")
+
+
 @pytest.mark.parametrize(
     "name", ["uid", "identifiant_contrat", "N_INDIVIDU", "INDEX_INDIVIDU", "hash_numéro_pass_iae", "Submission ID"]
 )
