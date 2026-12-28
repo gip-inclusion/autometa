@@ -1294,7 +1294,7 @@ document.getElementById('region').addEventListener('change', () => {
   ask((names) => { for (const name of names) document.getElementById('departement').add(new Option(name)); });
 });
 </script></html>"""
-FILLED_AFTER = DEPENDENT.replace(".then(done)", ".then((names) => setTimeout(done, 200, names))")
+FILLED_AFTER = DEPENDENT.replace(".then(done)", ".then((names) => setTimeout(done, 600, names))")
 BY_XHR = DEPENDENT.replace(
     "fetch('departements.json').then((r) => r.json()).then(done);",
     """{
