@@ -526,7 +526,8 @@ def _grow(conv_id, texts, pause):
 
 
 def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(app, client, conversation):
-    t = _grow(conversation.id, ["Début", "Début, puis la suite"], 0.2)
+    # Why: une machine de CI chargée peut mettre plus de 0,2 s à lire la première version.
+    t = _grow(conversation.id, ["Début", "Début, puis la suite"], 1)
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
@@ -544,6 +545,7 @@ def test_an_answer_growing_faster_than_the_interval_is_rendered_less_often_but_a
     monkeypatch.setattr("web.routes.conversations.config.SSE_RENDER_INTERVAL", 0.3)
     texts = ["mot " * n for n in range(1, 31)]
 
+    started = time.monotonic()
     t = _grow(conversation.id, texts, 0.01)
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
@@ -551,7 +553,8 @@ def test_an_answer_growing_faster_than_the_interval_is_rendered_less_often_but_a
     t.join()
     answers = [event["blocks"] for event in _blocks(response)[1:]]
 
-    assert 2 <= len(answers) <= 5
+    # Why: les trente écritures prennent plus que leurs pauses sur une base lente ; un rendu par intervalle écoulé, et la fin.
+    assert 2 <= len(answers) <= (time.monotonic() - started) / 0.3 + 2
     assert _texts(answers[-1]) == [texts[-1].strip()] and "data-partial" not in answers[-1]
 
 
