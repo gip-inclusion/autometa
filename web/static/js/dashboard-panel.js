@@ -4,12 +4,13 @@
  * The address says which one is open (dashboard-address.js), and nothing else does.
  * Depends on: dashboard-address.js (dashboardInAddress, placeDashboard), menu.js (keepParagraphInPlace),
  *             dashboard-page.js (the page in its frame),
- *             render.js (showError), stream.js (currentConversationId, turnState)
+ *             render.js (showError), stream.js (caughtUp, currentConversationId, turnState)
  */
 
 let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, lacks, aside }
 let requestTargets = []; // { slug, title } of the dashboards the agent chose for the running request
 let panelMoves = 0; // how many times what is open changed, or the agent chose what to open
+let awaitedMove = null; // the move of the dashboard of the agent's that is about to open
 let dashboardLook = null; // the timer of the next look at what is served
 
 const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
@@ -118,7 +119,7 @@ function setDashboardAside(aside) {
 
 /**
  * Follow the agent when it chooses what a request changes: what it chose is named above the message until the turn
- * ends. One dashboard opens beside the conversation, and one just created only where none is
+ * ends. For whoever asked, one dashboard opens beside the conversation, and one just created only where none is
  */
 function followTargets(blocks) {
   for (const block of blocks) {
@@ -130,23 +131,29 @@ function followTargets(blocks) {
     if (!isNew) {
       requestTargets = [...links].map((link) => ({ slug: link.pathname.split('/')[2], title: link.textContent }));
     }
-    // Why: whoever only reads the conversation keeps the page they chose.
-    if (!toFollow || links.length > 1 || !document.getElementById('chatInput')) continue;
-    if (!isNew || !openedDashboard) openTarget(links[0]);
+    // Why: whoever only reads the conversation, or waits for someone else's answer, keeps the page they chose.
+    if (!toFollow || links.length > 1 || !isReaderAsking()) continue;
+    if (!isNew || (!openedDashboard && !awaitedMove)) openTarget(links[0]);
   }
   showMessageTarget();
 }
 
+// Why: a question still shown as typed bears no author; it is its reader's.
+function isReaderAsking() {
+  const asked = [...document.querySelectorAll('#chatOutput > .event-user')].at(-1);
+  return Boolean(document.getElementById('chatInput')) && (asked?.dataset.author ?? 'Vous') === 'Vous';
+}
+
 /**
  * Whether this tab has not followed this choice yet. Why: a reload during the turn brings the choice again, and what
- * its reader closed or opened since is theirs.
+ * its reader closed or opened since is theirs; so is the dashboard named by the address of a page that finds it made.
  */
 function isNewChoice(block) {
   const key = `autometa-target:${currentConversationId}`;
   const id = Number(block.dataset.msgId);
   if (id <= Number(sessionStorage.getItem(key))) return false;
   sessionStorage.setItem(key, id);
-  return true;
+  return caughtUp || !dashboardInAddress();
 }
 
 /**
@@ -163,12 +170,17 @@ async function openTarget(link) {
   if (link.matches('[data-by-variant]')) return;
   panelMoves++;
   const move = panelMoves;
-  for (let tries = 0; tries < 10; tries++) {
-    const known = await servedDashboard(slug);
-    if (currentConversationId !== convId || !thread.isConnected || known?.missing) return;
-    if (panelMoves !== move || isBeingWritten(openedDashboard)) return;
-    if (known?.files['index.html']) return openDashboard(slug, { title: link.textContent, known });
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+  awaitedMove = move;
+  try {
+    for (let tries = 0; tries < 10; tries++) {
+      const known = await servedDashboard(slug);
+      if (currentConversationId !== convId || !thread.isConnected || known?.missing) return;
+      if (panelMoves !== move || isBeingWritten(openedDashboard)) return;
+      if (known?.files['index.html']) return openDashboard(slug, { title: link.textContent, known });
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  } finally {
+    if (awaitedMove === move) awaitedMove = null;
   }
 }
 

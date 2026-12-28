@@ -1728,6 +1728,50 @@ def test_the_dashboard_that_goes_with_the_next_message_stays_named_beside_the_co
     expect(target).to_have_text("Sans ce tableau · Demande en cours : 2 tableaux")
 
 
+def test_only_whoever_asked_sees_the_agent_s_choice_open(turn: str, page_as, page: Page, dashboard: str, another: str):
+    store.update_conversation(turn, access="open")
+    other = page_as("collegue@inclusion.gouv.fr")
+    other.goto(f"/c/{turn}", wait_until="domcontentloaded")
+    expect(other.locator("#chatCancelBtn")).to_be_visible()
+    opened(other, another)
+
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+    stays(other, another)
+    expect(other.locator("#chatTargetText")).to_have_text(
+        "Sur : Embauches · Demande en cours : Candidatures par département"
+    )
+
+
+def test_a_page_opened_during_the_turn_keeps_the_dashboard_its_address_names(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    dashboard_target.choose(turn, [dashboard])
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
+
+    beside = page.context.new_page()
+    beside.goto(f"/c/{turn}?tdb={another}", wait_until="domcontentloaded")
+
+    stays(beside, another)
+
+
+def test_a_dashboard_created_does_not_open_in_place_of_the_one_still_awaited(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    address = f"**/api/dashboards/{dashboard}/version"
+    page.route(address, lambda route: route.fulfill(json={"title": "", "owner": "", "files": {}, "recent": []}))
+    with page.expect_response(address):
+        dashboard_target.choose(turn, [dashboard])
+    dashboard_target.add_created(turn, another)
+    expect(page.locator(".event-dashboard_target")).to_have_count(2)
+
+    page.unroute(address)
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département", timeout=10000)
+    stays(page, dashboard)
+
+
 def test_a_dashboard_by_variant_waits_for_its_reader_to_choose_one(turn: str, page: Page, dashboard: str):
     dashboard_target.add_created(turn, dashboard, by_variant=True)
     stays(page, None)
@@ -1737,6 +1781,19 @@ def test_a_dashboard_by_variant_waits_for_its_reader_to_choose_one(turn: str, pa
     page.locator(".event-dashboard_target a").click()
     page.wait_for_timeout(1000)
     assert page.evaluate("() => shownVariant()") == "48"
+
+
+def test_the_agent_s_choice_opens_in_place_of_a_page_gone_to_another_site(
+    turn: str, page: Page, dashboard: str, another: str
+):
+    opened(page, another)
+    page.route("https://ailleurs.example/", lambda route: route.fulfill(content_type="text/html", body="Ailleurs"))
+    page.locator(SHOWN).evaluate("frame => { frame.contentWindow.location.href = 'https://ailleurs.example/'; }")
+    expect(page.frame_locator(SHOWN).locator("body")).to_have_text("Ailleurs")
+
+    dashboard_target.choose(turn, [dashboard])
+
+    expect(page.locator("#dashboardTitle")).to_have_text("Candidatures par département")
 
 
 @pytest.mark.parametrize("to_new", [True, False], ids=["nouvelle", "autre"])
