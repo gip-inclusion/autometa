@@ -136,7 +136,7 @@ If a query times out, immediately switch to smaller date ranges.
 
 Run segmented queries one after the other, never in threads or parallel processes.
 
-`NoDataForAction` (transitions) means either that Matomo does not know this exact URL, or that the page has no data for that period. `pageUrl` must be the full URL (host included), identical to the recorded one, trailing slash included. Check it with `Actions.getPageUrls` over the same period (`flat=1`, `filter_limit=-1`, `url` field; `filter_pattern` to narrow it): use the URL found there, or record the page as empty if it is not listed. Never retry the same URL.
+`NoDataForAction` (transitions) means either that Matomo does not know this exact URL, or that the page has no data for that period. `pageUrl` must be the full URL (host included), identical to the recorded one, trailing slash included. Check it with `Actions.getPageUrls` over the same period (`flat=1`, `filter_limit=-1`, `url` field; `filter_pattern` to narrow it): use the URL found there, or say the page was not found if it is not listed: Matomo folds rarely visited pages into "Others", so an unlisted page may have traffic. Never report it as zero. Never retry the same URL.
 
 ## Available Methods
 
