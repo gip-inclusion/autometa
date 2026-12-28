@@ -185,9 +185,8 @@ def test_asking_again_sends_the_last_question_of_the_thread_even_on_a_page_that_
     conversation: str, page: Page
 ):
     store.add_message(conversation, "user", "Partie de la file")
-    store.add_message(conversation, "assistant", "Réponse à la file")
     page.reload(wait_until="domcontentloaded")
-    expect(page.locator(".event-final-answer")).to_have_count(2)
+    expect(page.locator(".event-user")).to_have_count(2)
 
     page.evaluate("recover()")
 

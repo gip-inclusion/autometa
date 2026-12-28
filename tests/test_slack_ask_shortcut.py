@@ -6,7 +6,7 @@ import pytest
 
 from tests.slack_ask_fakes import CHANNEL, OWNER, instance, refused, reply, slack
 from web import slack_ask
-from web.stores.turns import FAILED
+from web.stores.turns import CLEAN, FAILED
 
 THREAD = "1700000000.000100"
 CHOSEN = {"user": "U2", "ts": "1700000200.000100", "text": "Le message choisi", "cut": False}
@@ -204,7 +204,7 @@ def test_the_bot_message_says_who_asked_what_by_the_shortcut_while_it_works_and_
     first = web.chat_postMessage.call_args.kwargs["blocks"][0]
     assert first["type"] == "context" and first["elements"][0]["text"].endswith(" a demandé : Qu'en penser ?")
     world.store.add_message(conv_id, "assistant", "Du bien.")
-    world.store.close_turn(conv_id, FAILED)
+    world.store.close_turn(conv_id, CLEAN)
     _, blocks = slack_ask.answer(conv_id, world.store.last_user_message_id(conv_id))
     assert [block["type"] for block in blocks] == ["context", "rich_text", "context"]
     assert blocks[0] == first
