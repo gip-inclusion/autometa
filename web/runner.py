@@ -466,6 +466,12 @@ class TaskRunner:
                 end = await self._stream_turn(running, engine, final=True)
             outcome, note = turn_outcome(end), end.note
             if outcome == EMPTY:
+                # Why: le skill save_report écrit la carte du rapport dans le fil pendant le tour ; livré sans phrase
+                # de conclusion, un rapport est une réponse.
+                written = await asyncio.to_thread(store.get_message_kinds, conversation_id)
+                if any(kind == "report" and message_id > turn.question_id for message_id, kind in written):
+                    outcome = CLEAN
+            if outcome == EMPTY:
                 note = "*L'agent a terminé sans écrire de réponse.*"
             elif outcome in (CLEAN, BUDGET):
                 note = "\n\n".join(filter(None, (note, self._complexity_note(conversation_id)))) or None

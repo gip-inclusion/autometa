@@ -59,6 +59,53 @@ def test_a_turn_stopped_through_another_process_is_revoked_at_the_next_heartbeat
         assert session.scalars(select(Turn.outcome).where(Turn.conversation_id == conv_id)).all() == ["stopped"]
 
 
+class ReportingBackend(FakeBackend):
+    """Un moteur qui enregistre un rapport dans le fil, comme le skill `save_report`, puis joue le message."""
+
+    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None):
+        if "[report]" in message:
+            store.add_message(conversation_id, "report", '{"report_id": 1, "title": "Bilan"}')
+        async for event in super().send_message(conversation_id, message, history, session_id, user_email):
+            yield event
+
+
+@pytest.mark.parametrize(
+    ("asked", "outcomes", "kinds"),
+    [
+        (["[report] [silent] q0"], ["clean"], ["user", "report"]),
+        (["[report] q0", "[silent] q1"], ["clean", "empty"], ["user", "report", "assistant", "user", "assistant"]),
+        (["[report] [error] q0"], ["failed"], ["user", "report", "assistant"]),
+    ],
+    ids=["rapport-seul", "rapport-du-tour-d-avant", "rapport-puis-erreur"],
+)
+def test_a_turn_that_saved_a_report_without_a_word_is_answered(mocker, asked, outcomes, kinds):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.get_agent", return_value=ReportingBackend())
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    runner = TaskRunner()
+
+    async def scenario():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        for text in asked:
+            question = store.start_turn(conv_id, text)
+            await runner.submit(conv_id, question.id, text)
+            async with asyncio.timeout(10):
+                while store.get_conversation(conv_id, include_messages=False).needs_response:
+                    await asyncio.sleep(0.02)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    with get_db() as session:
+        played = session.scalars(select(Turn.outcome).where(Turn.conversation_id == conv_id).order_by(Turn.id)).all()
+    assert (played, [m.type for m in store.get_conversation(conv_id).messages]) == (outcomes, kinds)
+    assert store.left_unanswered(conv_id) == (outcomes[-1] != "clean")
+
+
 def test_a_resend_after_such_a_stop_is_played_only_once_the_stopped_engine_has_let_go(mocker):
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
