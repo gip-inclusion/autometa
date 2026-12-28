@@ -1,12 +1,12 @@
 ---
-source: metabase:stats
-verifie_le: 2026-03-05
+source: autometa_tables_db
+verifie_le: 2026-12-24
 ---
 # Support de La plateforme de l'inclusion (ex-Emplois)
 
 Données du support utilisateurs de La plateforme, issues de **Zendesk**.
 
-**Schéma :** `public` sur Metabase STATS (`database_id = 2`)
+**Tables :** schéma `public` d'`autometa_tables_db`, absentes du catalogue `documentation.doc_autometa_tables` : cette fiche en tient lieu
 **Mise à jour :** En temps réel via webhooks n8n à chaque création ou modification de ticket
 **Source :** Zendesk
 
