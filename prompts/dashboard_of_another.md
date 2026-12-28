@@ -1,0 +1,1 @@
+Ce tableau de bord appartient à « {owner} », pas à la personne qui écrit ce message. La règle d'`AGENT.md` sur le tableau de bord d'autrui s'applique : avant toute modification, avertis-la (« ce TDB appartient à {owner}, pas à vous ») et obtiens d'elle un oui explicite dans le tour courant. Sans ce oui, ne modifie rien.

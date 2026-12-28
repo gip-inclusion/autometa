@@ -4,6 +4,8 @@
 
 {% block content %}
 <section class="section-content" id="section-explorations">
+  {# Why: a dashboard that is about to open has its place from the first paint. #}
+  <script>document.currentScript.parentElement.classList.toggle('with-dashboard', dashboardInAddress() !== '');</script>
   <!-- Sticky section header -->
   <div class="section-header">
     <div class="container">
@@ -96,6 +98,25 @@
       </div>
     </div>
   </div>
+
+  {% if current_conv or is_new %}
+  <!-- On a narrow screen, the conversation and the dashboard beside it take turns -->
+  <div class="dashboard-switch" id="dashboardSwitch" role="group" aria-label="Affichage">
+    <button type="button" data-view="conversation" aria-pressed="true"><i class="ri-chat-3-line" aria-hidden="true"></i> Conversation</button>
+    <button type="button" data-view="dashboard" aria-pressed="false"><i class="ri-dashboard-line" aria-hidden="true"></i> Tableau de bord</button>
+  </div>
+  <aside class="dashboard-panel" id="dashboardPanel" aria-label="Tableau de bord ouvert" hx-disable>
+    <div class="dashboard-panel-header">
+      <h2 id="dashboardTitle"></h2>
+      <span class="dashboard-panel-owner" id="dashboardOwner"></span>
+      <span class="dashboard-panel-note" id="dashboardNote" role="status"></span>
+      <button type="button" class="dashboard-panel-offer" id="dashboardShowNew" aria-label="Afficher la nouvelle version" hidden>Afficher</button>
+      <a id="dashboardOpen" href="#" target="_blank" rel="noopener" title="Ouvrir dans un nouvel onglet" aria-label="Ouvrir dans un nouvel onglet"><i class="ri-external-link-line" aria-hidden="true"></i></a>
+      <button type="button" id="dashboardClose" title="Fermer le tableau de bord" aria-label="Fermer le tableau de bord"><i class="ri-close-line" aria-hidden="true"></i></button>
+    </div>
+    <div class="dashboard-stage" id="dashboardStage"></div>
+  </aside>
+  {% endif %}
 
   <!-- Main content area -->
   <div class="section-body" style="padding: 0; max-width: none;">

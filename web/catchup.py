@@ -2,9 +2,11 @@
 
 import json
 
+from web import dashboard_context
+
 TOTAL_CAP = 30000
 
-_KEPT_TYPES = ("user", "assistant", "tool_use", "tool_result")
+_KEPT_TYPES = ("user", "assistant", "tool_use", "tool_result", "dashboard_context")
 
 
 def _clip(text: str, cap: int) -> str:
@@ -18,6 +20,8 @@ def _render(msg) -> dict:
         return {"role": "user", "content": msg.content}
     if msg.type == "assistant":
         return {"role": "assistant", "content": msg.content}
+    if msg.type == "dashboard_context":
+        return {"role": "user", "content": dashboard_context.recalled(msg.content)}
 
     try:
         payload = json.loads(msg.content)
