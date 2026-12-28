@@ -33,25 +33,31 @@ Async uvicorn doesn't benefit from multiple workers. Set to 1, saves ~100MB RAM
 
 ### 2.2 Concurrent agent limit — **DONE**
 
-A waiting turn starts while the container's memory is under 70 % of its limit, up to
-`MAX_CONCURRENT_AGENTS` turns per web process (env var, default 12). Other turns wait and
-start by themselves when memory frees or a turn ends.
+A waiting turn starts while the container's memory, plus what the playing agents may still take, is
+under 70 % of its limit, up to `MAX_CONCURRENT_AGENTS` turns per web process (env var, default 12).
+Other turns wait and start by themselves when memory frees or a turn ends.
 
-- A turn whose agent started less than 20 s ago counts for 380 MiB on top of the memory read: an agent
-  takes 10 to 15 s to reach its size.
+- Each playing turn counts for at least 380 MiB, for as long as it plays: the memory its agent holds is
+  read, the rest is kept for it. An agent takes 10 to 15 s to reach its size, then grows with each tool.
 - A new turn never starts if its own 380 MiB would reach the memory guard's threshold (85 %).
 - One turn can always start when none is playing.
+- Above 1.5 GiB, four turns start whatever the web process holds, unless the guard's threshold is
+  already reached: 4 × 380 = 1520 MiB, which leaves 220 MiB for the web process under 85 % of 2 GiB. A
+  heavier web process does not make the fourth turn wait; the guard then stops the heaviest agent if
+  all four reach 380 MiB together.
 - The `turns` table tells how long each turn waited (`started_at - created_at`).
 - Without a readable memory limit (local, macOS), only the ceiling applies.
 
-With 220 MiB for the web process, turns sent together start at once as follows; more start
-after 20 s if the agents turn out lighter than 380 MiB:
+Turns playing at the same time, with 220 MiB for the web process:
 
-| Container | Turns started at once |
-|---|---|
-| 1 GiB | 1 |
-| 2 GiB | 4 |
-| 4 GiB | 7 |
+| Container | Turns | If every agent takes 380 MiB | Guard's threshold |
+|---|---|---|---|
+| 1 GiB | 1 | 600 MiB | 870 MiB |
+| 2 GiB | 4 | 1740 MiB | 1741 MiB |
+| 4 GiB | 7 | 2880 MiB | 3482 MiB |
+| 8 GiB | 12 (the ceiling) | 4780 MiB | 6963 MiB |
+
+On 4 GiB, seven turns hold up to 580 MiB for the web process.
 
 ### 2.3 Session retry on crash — **DONE**
 

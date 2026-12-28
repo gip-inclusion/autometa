@@ -76,7 +76,6 @@ class Running:
     turn: Turn
     task: asyncio.Task | None = None
     revoked: bool = False
-    engine_at: float | None = None
 
 
 @dataclass
@@ -304,15 +303,20 @@ class TaskRunner:
         if pressure is None:
             return True
         used, limit = pressure
-        # Why: un agent met 10 à 15 s à prendre sa mémoire, environ 380 Mio (mesuré le 25/12/2026). Tant que son moteur
-        # n'a pas 20 s, il compte pour ce total, en plus de la mémoire lue, sinon des tours envoyés ensemble
-        # partiraient tous avant qu'aucun ne pèse.
+        guard = limit * config.MEMORY_GUARD_THRESHOLD
+        # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
+        # fixes que la mémoire remplace ; seul le seuil où le garde-fou tue un agent fait attendre.
+        if len(self._running) < 4 and limit > 1536 * memory_guard.MIB:
+            return used < guard
+        # Why: un agent prend jusqu'à 380 Mio (mesuré le 25/12/2026), par à-coups : son démarrage, puis chaque outil
+        # qu'il lance. Un tour garde donc la part que son agent n'occupe pas encore ; toute, si son moteur n'a pas de
+        # processus (en préparation, passage au secours, CLI relancé), sinon des agents légers grossiraient ensemble
+        # jusqu'au seuil où le garde-fou en tue un.
         agent = 380 * memory_guard.MIB
-        now = time.monotonic()
-        starting = sum(turn.engine_at is None or now - turn.engine_at < 20 for turn in self._running.values())
-        expected = used + starting * agent
-        # Why: sur un petit conteneur, le tour de plus suffirait à passer le seuil où le garde-fou tue un agent.
-        return expected < limit * 0.70 and expected + agent < limit * config.MEMORY_GUARD_THRESHOLD
+        taken = {conv: size for size, _, conv in memory_guard.agents([get_agent(name) for name in engines()])}
+        playing = [running.turn.conversation_id for running in self._running.values()]
+        expected = used + sum(max(0, agent - taken.get(conv, 0)) for conv in playing)
+        return expected < limit * 0.70 and expected + agent < guard
 
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
@@ -519,7 +523,6 @@ class TaskRunner:
         tool_active_name: str | None = None
         tool_active_start: float | None = None
         agent_start = time.perf_counter()
-        running.engine_at = time.monotonic()
         agent_status = "ok"
         limit_reset: str | None = None
         limit_message: str | None = None
