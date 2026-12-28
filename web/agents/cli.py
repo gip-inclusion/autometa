@@ -224,6 +224,7 @@ class CLIBackend(AgentBackend):
         history: list[dict],
         session_id: str | None = None,
         user_email: str | None = None,
+        model: str | None = None,
     ) -> AsyncIterator[AgentMessage]:
         attempts = config.CLI_TRANSIENT_MAX_RETRIES + 1
         for attempt in range(1, attempts + 1):
@@ -240,7 +241,9 @@ class CLIBackend(AgentBackend):
             }
             # Why: fermer ce flux doit fermer la tentative, dont le `finally` arrête le processus et dépose la
             # session ; un `async for` nu la laisserait à une tâche du ramasse-miettes, après la fin du tour.
-            attempt_events = self._run_attempt(conversation_id, message, history, session_id, user_email, outcome)
+            attempt_events = self._run_attempt(
+                conversation_id, message, history, session_id, user_email, outcome, model
+            )
             async with contextlib.aclosing(attempt_events):
                 async for agent_msg in attempt_events:
                     yield agent_msg
@@ -275,6 +278,7 @@ class CLIBackend(AgentBackend):
         session_id: str | None,
         user_email: str | None,
         outcome: dict,
+        model: str | None = None,
     ) -> AsyncIterator[AgentMessage]:
         is_resume = session_id is not None and session_sync.get_session_path(session_id).exists()
         # Why: _build_prompt rend le message seul quand l'historique est vide — le cas « reprise
@@ -331,6 +335,8 @@ class CLIBackend(AgentBackend):
         cmd.extend(self._tool_permission_args())
 
         cmd.extend(self._extra_cmd_args())
+        if model:
+            cmd.extend(["--model", model])
         # Why: `--` ends option parsing so a prompt starting with `-` isn't read as a CLI flag.
         cmd.extend(["-p", "--", prompt])
 

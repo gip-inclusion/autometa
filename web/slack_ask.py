@@ -289,12 +289,13 @@ def answer(conv_id: str, question_id: int) -> tuple[str, list[dict]]:
             said = "Le rapport est prêt dans la conversation."
         text = {"type": "plain_text", "text": said, "emoji": False}
         return said, [*asked, {"type": "section", "text": text}, *kept, link(conv_id)]
+    notice = aside("".join(content for _, kind, content in spoken if kind == "model_notice"))
     blocks, cut = slack_excerpts.answer_blocks(final)
     more = [{"type": "section", "text": {"type": "plain_text", "text": "… suite dans Autometa", "emoji": False}}]
     first = next(iter(slack_excerpts.read(final[:4000])[0]), "Réponse d'Autometa")
     # Why: Slack lit le texte de notification d'un message ; rien de ce qu'a écrit l'agent ne doit y mentionner.
     notified = slack_excerpts.inert(slack_excerpts.shortened(first, 150))
-    return notified, [*asked, *blocks, *(more if cut else []), *kept, link(conv_id)]
+    return notified, [*asked, *blocks, *(more if cut else []), *notice, *kept, link(conv_id)]
 
 
 def retry_after(error: SlackApiError) -> int:
