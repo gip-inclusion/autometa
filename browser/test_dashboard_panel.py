@@ -338,6 +338,41 @@ def test_a_question_about_a_dashboard_since_replaced_is_asked_again_without_one(
     assert left == [None]
 
 
+def test_a_dashboard_set_aside_stays_so_when_its_page_can_no_longer_be_read(
+    conversation: str, page: Page, dashboard: str
+):
+    opened(page, dashboard)
+    page.locator("#chatTargetToggle").click()
+    page.route("https://ailleurs.example/", lambda route: route.fulfill(content_type="text/html", body="Ailleurs"))
+    page.locator(SHOWN).evaluate("frame => { frame.contentWindow.location.href = 'https://ailleurs.example/'; }")
+    expect(page.frame_locator(SHOWN).locator("body")).to_have_text("Ailleurs")
+
+    page.reload(wait_until="domcontentloaded")
+
+    settled(page)
+    expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
+
+
+def test_a_link_of_the_thread_puts_the_dashboard_back_but_one_of_its_page_does_not(
+    conversation: str, ask, page: Page, dashboard: str, another: str
+):
+    ask(f"[les embauches](/interactive/{another}/)")
+    link = page.locator(".event-final-answer").last.get_by_role("link", name="les embauches")
+    expect(link).to_be_visible(timeout=15000)
+    opened(page, dashboard)
+    page.locator("#chatTargetToggle").click()
+
+    page.locator(SHOWN).evaluate(
+        "(frame, slug) => { frame.contentWindow.location.href = `/interactive/${slug}/`; }", another
+    )
+    expect(page.locator("#dashboardTitle")).to_have_text("Embauches", timeout=15000)
+    settled(page)
+    expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
+
+    link.click()
+    expect(page.locator("#chatTarget")).to_have_text("Sur : Embauches")
+
+
 def test_an_unknown_dashboard_is_refused(visit, page: Page):
     visit("/c/new?tdb=nulle-part")
 

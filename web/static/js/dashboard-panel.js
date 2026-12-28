@@ -31,13 +31,7 @@ function dashboardStorageKey(convId) {
 function displayedDashboard() {
   const opened = openedDashboard;
   if (!opened) return undefined;
-  let state = opened.state;
-  try {
-    if (opened.frame) state = changedInDashboard(opened);
-  } catch (error) {
-    // Why: a page gone elsewhere cannot be read; the message leaves with what was last known of it.
-    console.warn('Dashboard not readable:', error);
-  }
+  const state = lastState(opened);
   const said = state ? describeDashboard(state) : [];
   return {
     slug: opened.slug,
@@ -46,6 +40,18 @@ function displayedDashboard() {
     controls: said.slice(0, 20),
     unsaid: Math.max(0, said.length - 20),
   };
+}
+
+/**
+ * What its reader set in the open dashboard; what was last known of it when its page went elsewhere, unreadable
+ */
+function lastState(opened) {
+  try {
+    if (opened.frame) return changedInDashboard(opened);
+  } catch (error) {
+    console.warn('Dashboard not readable:', error);
+  }
+  return opened.state;
 }
 
 /**
@@ -306,7 +312,7 @@ async function openDashboard(
 /**
  * Open again a dashboard that did not load
  */
-function reopenDashboard({ slug, title, search, hash, state }, known) {
+function reopenDashboard({ slug, title, search, hash, state, aside }, known) {
   const view = document.getElementById('section-explorations').dataset.view;
   return openDashboard(slug, { title, search, hash, state, view, known });
 }
@@ -327,7 +333,8 @@ async function followShownPage(frame) {
   const slug = pathname.match(DASHBOARD_PATH)?.[1];
   if (!slug || slug === opened.slug) return putInAddress(opened.slug, shownVariant());
   const view = document.getElementById('section-explorations').dataset.view;
-  if (!(await openDashboard(slug, { search, hash, view }))) showError('Ce tableau de bord est introuvable.');
+  const { aside } = opened;
+  if (!(await openDashboard(slug, { search, hash, view, aside }))) showError('Ce tableau de bord est introuvable.');
 }
 
 function clearDashboardStage() {
@@ -352,6 +359,8 @@ function closeDashboard() {
 function keepOpenedDashboard() {
   const opened = openedDashboard;
   if (!opened || !currentConversationId) return;
+  const known = lastState(opened);
+  opened.state = known && toPutBack(known);
   try {
     if (opened.frame) opened.state = toPutBack(changedInDashboard(opened));
     const { slug, title, search, state, aside } = opened;
@@ -438,6 +447,7 @@ document.addEventListener('click', async (e) => {
   if (openedDashboard?.slug === slug) {
     const asks = [...address.searchParams.keys()].some((name) => name !== 'q') || address.hash;
     if (!asks && address.searchParams.get('q') === shownVariant()) {
+      setDashboardAside(false);
       showDashboardView('dashboard');
       if (!openedDashboard.frame && !openedDashboard.busy) reopenDashboard(openedDashboard);
       return;
