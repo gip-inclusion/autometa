@@ -6,7 +6,7 @@
  *             render.js (showError), stream.js (currentConversationId, turnState)
  */
 
-let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned }
+let openedDashboard = null; // { slug, title, search, state, persists, frame, files, print, seen, tries, busy, offered, asked, warned, lacks }
 let dashboardLook = null; // the timer of the next look at what is served
 
 const DASHBOARD_PATH = /^\/interactive\/([a-z0-9_-]+)(?:\/(?:index\.html)?)?$/;
@@ -203,6 +203,16 @@ function dashboardNote(text, { offer = false, anyway = false } = {}) {
 }
 
 /**
+ * Name what its reader had set in a dashboard and that could not be put back; '' for nothing
+ */
+function sayLacks({ lacks = [] }) {
+  const names = [...new Set(lacks)];
+  if (!names.length) return '';
+  const more = names.length > 3 ? ` et ${names.length - 3} de plus` : '';
+  return `${names.length > 1 ? 'Filtres non remis' : 'Filtre non remis'} : ${names.slice(0, 3).join(', ')}${more}`;
+}
+
+/**
  * Open a dashboard beside the conversation. Resolves to whether it is one the server knows.
  */
 async function openDashboard(
@@ -248,15 +258,14 @@ async function openDashboard(
     // Why: a page opened for the first time is shown at once; one that is put back as it was, once it is.
     if (state && [...state.set, ...state.pressed, ...state.turned, ...state.scroll].some(Boolean)) {
       await still;
-      await restoreDashboard(frame, state);
-      await stillDashboard(frame);
+      opened.lacks = await restoreDashboard(frame, state);
       if (openedDashboard !== opened) return true;
       scrollDashboard(frame, state.scroll);
     }
     opened.frame = frame;
     frame.inert = false;
     frame.classList.add('is-shown');
-    dashboardNote('');
+    dashboardNote(sayLacks(opened));
     followShownPage(frame);
     await still;
   } catch (error) {
@@ -516,7 +525,7 @@ async function updateDashboard(opened, served) {
   else if (!(await swapFrames(opened))) return false;
   if (openedDashboard !== opened) return false;
   opened.files = served.files;
-  dashboardNote('');
+  dashboardNote(sayLacks(opened));
   return true;
 }
 
@@ -583,13 +592,13 @@ async function swapFrames(opened) {
     // Why: the reader may go on using the page shown meanwhile; what they set last is what the new one takes.
     let applied = null;
     let state = null;
+    let lacks = [];
     for (let round = 0; round < 3 && openedDashboard === opened; round++) {
       state = toPutBack(changedInDashboard(opened));
       const set = JSON.stringify([state.set, state.pressed, state.turned]);
       if (set === applied) break;
       applied = set;
-      await restoreDashboard(frame, state);
-      await stillDashboard(frame);
+      lacks = await restoreDashboard(frame, state);
     }
     const stays = openedDashboard === opened && dashboardRecords.get(old) === record;
     if (stays && opened.asked && mayPersist(opened) && fieldBeingUsed(old)) opened.asked = false;
@@ -614,7 +623,8 @@ async function swapFrames(opened) {
     frame.inert = false;
     old.inert = true;
     old.classList.replace('is-shown', 'is-leaving');
-    opened.frame = frame;
+    // Why: whoever asked for the new version all the same was told what it loses.
+    Object.assign(opened, { frame, lacks: opened.warned ? [] : lacks });
     if (key) {
       const same = dashboardControls(frame.contentDocument).find((found) => found.key === key);
       same?.control.focus({ preventScroll: true });

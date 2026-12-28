@@ -306,10 +306,9 @@ function fieldBeingUsed(frame) {
 }
 
 /**
- * Click the buttons of a group until they are selected as they were, each once at most
+ * Click the buttons of a group until they are selected as they were, each once at most: `clicked` holds those that were
  */
-async function pressButtons(frame, wanted) {
-  const clicked = new Set();
+async function pressButtons(frame, wanted, clicked) {
   const found = () => dashboardChoices(frame.contentDocument).flatMap(({ buttons }) => buttons);
   for (;;) {
     const now = new Map(found().map((button) => [button.key, button]));
@@ -327,34 +326,89 @@ async function pressButtons(frame, wanted) {
 }
 
 /**
+ * Whether a field holds a value it had
+ */
+function holds(control, chosen) {
+  if (typeof chosen === 'boolean') return control.checked === chosen;
+  if (!Array.isArray(chosen)) return control.value === chosen;
+  const selected = [...(control.selectedOptions ?? [])].map((option) => option.value);
+  return selected.length === chosen.length && selected.every((value) => chosen.includes(value));
+}
+
+/**
+ * Give a field a value it had. Returns whether it changed: not when the page no longer offers that value.
+ */
+function putBack(control, chosen) {
+  const options = [...(control.options ?? [])];
+  if (typeof chosen === 'boolean') {
+    if (control.checked === chosen) return false;
+    control.checked = chosen;
+  } else if (Array.isArray(chosen)) {
+    if (options.every((option) => option.selected === chosen.includes(option.value))) return false;
+    for (const option of options) option.selected = chosen.includes(option.value);
+  } else {
+    if (control.value === chosen) return false;
+    if (control.options && !options.some((option) => option.value === chosen)) return false;
+    control.value = chosen;
+  }
+  return true;
+}
+
+/**
+ * What a page still lacks of what its reader had changed: tabs, buttons and fields, each by its name
+ */
+function notPutBack(frame, { turned, pressed, set }) {
+  const page = frame.contentDocument;
+  const active = new Set(dashboardTabs(page).flatMap((tab) => (tab.active ? [tab.name] : [])));
+  const buttons = new Map(dashboardChoices(page).flatMap((choice) => choice.buttons.map((b) => [b.key, b.selected])));
+  const controls = new Map(dashboardControls(page).map(({ control, key }) => [key, control]));
+  return [
+    ...turned.filter((name) => !active.has(name)),
+    ...pressed.flatMap((group) => {
+      const differing = group.filter(({ key, selected }) => (buttons.get(key) ?? false) !== selected);
+      const wanted = differing.filter(({ selected }) => selected);
+      return (wanted.length ? wanted : differing).map(({ name }) => name);
+    }),
+    ...set
+      .filter(({ key, chosen }) => !controls.has(key) || !holds(controls.get(key), chosen))
+      .map(({ key, label }) => label || key),
+  ];
+}
+
+/**
  * Put back in a page what its reader had changed: tabs and buttons first, which may show other fields, then the
- * fields. A value the page no longer offers is left out.
+ * fields. Resolves to what it still lacks. Why: a filter may offer its choices only once another is set and a request
+ * answered, so the page is read again, once still, as long as that brings something back.
  */
 async function restoreDashboard(frame, state) {
-  const page = frame.contentDocument;
-  for (const { tab, name, active } of dashboardTabs(page)) {
+  const record = dashboardRecords.get(frame);
+  record.wrote ||= state.wrote;
+  const clicked = new Set();
+  let lacks = notPutBack(frame, state);
+  for (let round = 0; lacks.length && round < 10; round++) {
+    await putBackOnce(frame, state, clicked);
+    await stillDashboard(frame);
+    const before = String(lacks);
+    lacks = notPutBack(frame, state);
+    if (String(lacks) === before) break;
+  }
+  return lacks;
+}
+
+async function putBackOnce(frame, state, clicked) {
+  const record = dashboardRecords.get(frame);
+  for (const { tab, name, active } of dashboardTabs(frame.contentDocument)) {
     const leaves = tab.tagName === 'A' && !(tab.getAttribute('href') ?? '#').startsWith('#');
     if (!active && !leaves && state.turned.includes(name)) tab.click();
   }
-  for (const wanted of state.pressed) await pressButtons(frame, wanted);
-  const record = dashboardRecords.get(frame);
-  record.wrote ||= state.wrote;
-  const saved = new Map(state.set.map((control) => [control.key, control]));
-  for (const { control, key } of dashboardControls(page)) {
-    if (!saved.has(key)) continue;
-    const { chosen, draft } = saved.get(key);
-    if (typeof chosen === 'boolean') {
-      if (control.checked === chosen) continue;
-      control.checked = chosen;
-    } else if (Array.isArray(chosen)) {
-      const options = [...(control.options ?? [])];
-      if (options.every((option) => option.selected === chosen.includes(option.value))) continue;
-      for (const option of options) option.selected = chosen.includes(option.value);
-    } else {
-      if (control.value === chosen) continue;
-      if (control.options && ![...control.options].some((option) => option.value === chosen)) continue;
-      control.value = chosen;
-    }
+  for (const wanted of state.pressed) await pressButtons(frame, wanted, clicked);
+  const read = () => new Map(dashboardControls(frame.contentDocument).map(({ control, key }) => [key, control]));
+  let controls = read();
+  for (const { key, chosen, draft } of state.set) {
+    // Why: a page may build its fields again each time one changes.
+    if (controls.get(key)?.isConnected === false) controls = read();
+    const control = controls.get(key);
+    if (!control || !putBack(control, chosen)) continue;
     if (draft) {
       record.changed.add(key);
       record.unsaved.set(control, {});
@@ -449,6 +503,8 @@ function watchPage(frame, record) {
       const carried = noteWrite(record);
       this.addEventListener('loadend', () => noteAnswer(record, carried, this.status > 0 && this.status < 400, body));
     }
+    record.waiting++;
+    this.addEventListener('loadend', () => record.waiting--, { once: true });
     return pageSend.call(this, body);
   };
   // Why: a tab opened, a beacon sent or a file made are not changes of the page.
@@ -606,6 +662,7 @@ function recordPage(frame, { late = false } = {}) {
     late,
     errors: [],
     waiting: 0,
+    unanswered: false, // whether it was waited for too long
     touched: new Set(), // the keys its reader changed before its start was known
     beyond: new Set(), // the keys of the buttons seen doing more than choosing
     changed: new Set(), // the keys of the fields changed since it was loaded
@@ -665,7 +722,7 @@ async function loadDashboardFrame(address, title, onPage) {
 }
 
 /**
- * Wait until a page has stopped changing and asks for nothing more, a few seconds at most
+ * Wait until a page has stopped changing, a few seconds at most, and has the answers it asked for, half a minute at most
  */
 function stillDashboard(frame, quiet = 300) {
   const record = dashboardRecords.get(frame);
@@ -679,8 +736,12 @@ function stillDashboard(frame, quiet = 300) {
     });
     changes.observe(frame.contentDocument, { subtree: true, childList: true, attributes: true, characterData: true });
     const timer = setInterval(() => {
+      const waited = Date.now() - started;
       if (record.waiting) quietSince = Date.now();
-      if (Date.now() - quietSince < needed && Date.now() - started < 8000 && frame.isConnected) return;
+      // Why: a request that is never answered is waited for only once.
+      if (record.waiting && waited >= 30000) record.unanswered = true;
+      const longest = record.waiting && !record.unanswered ? 30000 : 8000;
+      if (Date.now() - quietSince < needed && waited < longest && frame.isConnected) return;
       clearInterval(timer);
       changes.disconnect();
       resolve();

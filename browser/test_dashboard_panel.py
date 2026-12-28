@@ -1252,3 +1252,95 @@ def test_what_a_reader_sets_in_a_page_that_never_gets_still_is_theirs(conversati
 
     changed = page.evaluate("() => changedInDashboard(openedDashboard).set.map(({ key, chosen }) => [key, chosen])")
     assert changed == [["departement", "Nord"], ["jour", "14"]]
+
+
+# Un filtre que la page reconstruit, puis remplit après une requête, quand un autre change.
+DEPENDENT = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p>
+<label>Région <select id="region"><option value="">Toutes</option><option>Bretagne</option></select></label>
+<span id="place"><label>Département <select id="departement"><option value="">Tous</option></select></label></span>
+<script>
+const ask = (done) => fetch('departements.json').then((r) => r.json()).then(done);
+const place = document.getElementById('place');
+document.getElementById('region').addEventListener('change', () => {
+  place.innerHTML = place.innerHTML;
+  ask((names) => { for (const name of names) document.getElementById('departement').add(new Option(name)); });
+});
+</script></html>"""
+BY_XHR = DEPENDENT.replace(
+    "fetch('departements.json').then((r) => r.json()).then(done);",
+    """{
+  const request = new XMLHttpRequest();
+  request.onload = () => done(JSON.parse(request.response));
+  request.open('GET', 'departements.json');
+  request.send();
+};""",
+)
+
+
+@pytest.mark.parametrize(
+    ("html", "seconds"), [(DEPENDENT, 0), (DEPENDENT, 12), (BY_XHR, 2)], ids=["fetch", "très lent", "XMLHttpRequest"]
+)
+def test_a_filter_that_depends_on_another_is_put_back_after_it(
+    conversation: str, page: Page, dashboard: str, html: str, seconds: int
+):
+    wait = [0]
+
+    def answer(route: Route) -> None:
+        time.sleep(wait[0])
+        route.fulfill(json=["Finistère", "Morbihan"])
+
+    page.route("**/departements.json", answer)
+    serve(dashboard, {"index.html": html})
+    shown = opened(page, dashboard)
+    shown.get_by_label("Région").select_option("Bretagne")
+    shown.get_by_label("Département").select_option("Finistère")
+    wait[0] = seconds
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=40000)
+    expect(panel(page).get_by_label("Région")).to_have_value("Bretagne")
+    expect(panel(page).get_by_label("Département")).to_have_value("Finistère")
+    expect(page.locator("#dashboardNote")).to_be_empty()
+
+
+def test_a_tab_inside_another_is_put_back(conversation: str, page: Page, dashboard: str):
+    html = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p>
+<div><button class="tab active">Synthèse</button><button class="tab">Détail</button></div>
+<div id="pane" hidden><button class="tab active">Table</button><button class="tab">Carte</button></div>
+<script>for (const tab of document.querySelectorAll('.tab')) tab.onclick = () => {
+  for (const other of tab.parentElement.children) other.classList.toggle('active', other === tab);
+  if (tab.textContent === 'Détail') setTimeout(() => { document.getElementById('pane').hidden = false; }, 100);
+};</script></html>"""
+    serve(dashboard, {"index.html": html})
+    shown = opened(page, dashboard)
+    shown.get_by_role("button", name="Détail").click()
+    shown.get_by_role("button", name="Carte").click()
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
+    active = "() => [...document.querySelectorAll('.active')].map((tab) => tab.textContent)"
+    assert panel(page).locator("body").evaluate(active) == ["Détail", "Carte"]
+
+
+def test_a_filter_that_cannot_be_put_back_is_named(conversation: str, page: Page, dashboard: str):
+    settle_filters(page, dashboard)
+
+    change(page, dashboard, {"index.html": INDEX.replace('<option value="48">Lozère</option>', "")})
+
+    expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département", timeout=25000)
+    expect(panel(page).get_by_label("Département")).to_have_value("")
+
+    change(page, dashboard, {"style.css": STYLE.replace("rgb(0, 0, 145)", "rgb(201, 25, 30)")})
+    expect(panel(page).locator("h1")).to_have_css("color", "rgb(201, 25, 30)", timeout=20000)
+    expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département")
+
+
+def test_a_filter_that_cannot_be_put_back_after_a_reload_is_named(conversation: str, page: Page, dashboard: str):
+    settle_filters(page, dashboard)
+    serve(dashboard, {"index.html": INDEX.replace('<option value="48">Lozère</option>', "")})
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département", timeout=25000)
