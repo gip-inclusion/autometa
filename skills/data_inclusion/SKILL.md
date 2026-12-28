@@ -81,7 +81,10 @@ Procédure systématique. À chaque étape, si la donnée est trouvée, passer �
 
 **Important** : une donnée peut être présente dans les marts mais absente des résultats de recherche Dora. L'API data·inclusion applique ses propres filtres (validité, géolocalisation, rayon, thématiques, etc.) en plus du contenu des tables. Quand la donnée est dans les marts mais pas dans les résultats :
 - Vérifier les flags (`_is_valid`, `_in_opendata`, `_has_valid_address` ; `_is_closed` pour les structures)
-- Hors services Dora, Dora écarte les résultats sous un score de qualité minimal, ceux en présentiel trop éloignés, et la source `mediation-numerique` dans les Vosges et la Somme (sauf France Services dans la Somme) ; aucune autre source n'est exclue ; il écarte aussi les doublons si `DATA_INCLUSION_EXCLUDE_DUPLICATES` est actif (`back/dora/services/search.py`, `gip-inclusion/dora`)
+- Vérifier les filtres que Dora ajoute (`back/dora/services/search.py`, `gip-inclusion/dora`) :
+  - services Dora seulement : le service doit être publié et non suspendu, et sa structure ni obsolète ni orpheline (aucun membre, aucune invitation) (`publicly_exposed()`) ;
+  - tous les services, Dora compris : un service en présentiel seul est écarté à plus de 50 km ou sans distance connue ; un doublon est écarté si `DATA_INCLUSION_EXCLUDE_DUPLICATES` est actif ;
+  - hors services Dora seulement : score de qualité minimal, et source `mediation-numerique` dans les Vosges et la Somme (sauf France Services dans la Somme). Aucune autre source n'est exclue
 - Vérifier que le géocodage a un score suffisant et que les coordonnées sont cohérentes avec la commune recherchée
 - Consulter le code source de l'API dans `gip-inclusion/data-inclusion` (dossier `api/`) pour comprendre les filtres appliqués par la route `/search/services` : filtrage géographique (rayon, département), filtrage par thématique, exclusions sur les flags qualité
 - Consulter le code dbt (`pipeline/dbt/models/`) pour comprendre les transformations et exclusions à chaque couche

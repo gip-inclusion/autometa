@@ -31,7 +31,7 @@ Parquet → S3 → API data·inclusion
 | `public_intermediate` | 140 | Mappings, unions, enrichissements, finals, dédup |
 | `public_marts` | 22 | Tables publiées |
 | `public_schema` | 18 | Tables d'énumération (thématiques, publics, modes, typologies) |
-| `public` | 20 | Événements d'usage de l'API : `api__search_services_events_v1`, `api__list_services_events_v1`, `api__list_structures_events_v1`, `api__consult_service_events_v1`, `api__consult_structure_events_v1` (`created_at`, `user`, puis les filtres ou l'identifiant consulté) |
+| `public` | 20 | Événements d'usage de l'API : `api__search_services_events_v1`, `api__list_services_events_v1`, `api__list_structures_events_v1`, `api__consult_service_events_v1`, `api__consult_structure_events_v1` (`created_at`, `"user"`, puis les filtres ou l'identifiant consulté). Guillemets doubles obligatoires : `user` seul rend le compte connecté à la base, sans erreur |
 | `processings` | | Fonctions PL/Python (géocodage, dédup, scoring) |
 
 ## Sources et volumes (public_marts)

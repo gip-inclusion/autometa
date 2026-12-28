@@ -8,19 +8,23 @@ Structures d'insertion par l'activité économique (SIAE) et autres employeurs i
 
 ## Source de données
 
-Table : `public.structures`, une ligne par fiche employeur de La plateforme. Elle ne les contient pas toutes : environ 1 240 SIAE et antennes présentes dans `raw_emplois` y manquent au 24/12/2026, selon un critère non établi.
+Table : `public.structures`, une ligne par fiche employeur de La plateforme. Les fiches dont la convention ASP est inactive en sont exclues : ne jamais présenter ces totaux comme toutes les SIAE, anciennes comprises (environ 1 240 fiches de `raw_emplois` y manquaient au 24/12/2026).
+
+Depuis les candidatures, les utilisateurs ou les PASS, joindre en `LEFT JOIN` et compter les lignes sans correspondance : un `JOIN` perd celles des fiches exclues.
 
 ## Choisir le grain
 
 Une fiche n'est pas une structure juridique. `source` dit ce qu'on compte ; toujours l'annoncer :
 
-- `Export ASP` : SIAE venues de l'export de l'ASP, actives ou non ;
+- `Export ASP` : SIAE venues de l'export de l'ASP ;
 - `Utilisateur (Antenne)` : antennes créées par un employeur, sans existence juridique, rattachées à une SIAE de l'export ASP ou à un GEIQ ;
 - `Export GEIQ`, `Utilisateur (OPCS)`, `Staff Itou (OPCS)`, `Staff Itou` : hors ASP.
 
 **SIRET partagés** : un même SIRET porte plusieurs fiches de types différents (240 SIRET pour 483 fiches au 24/12/2026). Un rapprochement par SIRET seul multiplie les lignes : ajouter le `type`, ou ramener d'abord à une ligne par SIRET.
 
-`active` (1 ou 0) dit si la fiche est active sur La plateforme ; `structure_conventionnee = 'Oui'` ne le garantit pas.
+**Convention** : `structure_conventionnee` vaut `Oui` (convention ASP active) ou `Sans convention` (GEIQ, OPCS…).
+
+`active` (1 ou 0) dit seulement qu'un membre s'est connecté dans les 7 jours avant l'export. Ne pas s'en servir pour compter des SIAE actives ou conventionnées.
 
 ## Types
 
@@ -34,11 +38,11 @@ Une fiche n'est pas une structure juridique. `source` dit ce qu'on compte ; touj
 | OPCS | Organisation porteuse de la clause sociale | 126 | 0 |
 | EITI | Entreprise d'insertion par le travail indépendant | 74 | 8 |
 
-Au 24/12/2026, actives et inactives.
+Au 24/12/2026, hors fiches à convention inactive.
 
 ```sql
--- SIAE par type, hors antennes ; `fiches` compte aussi les inactives, les conventions en cours se lisent dans `actives`
-SELECT type, COUNT(*) AS fiches, COUNT(*) FILTER (WHERE active = 1) AS actives
+-- SIAE par type, hors antennes
+SELECT type, COUNT(*) AS fiches, COUNT(*) FILTER (WHERE structure_conventionnee = 'Oui') AS conventionnees
 FROM public.structures
 WHERE source = 'Export ASP'
 GROUP BY type ORDER BY fiches DESC;
