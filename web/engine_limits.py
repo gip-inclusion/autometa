@@ -45,6 +45,11 @@ class Window(BaseModel):
     def is_over(self) -> bool:
         return self.resets_at <= utcnow()
 
+    @property
+    def percent(self) -> int:
+        """La part consommée telle qu'on la montre, 100 au plus."""
+        return min(round(self.utilization * 100), 100)
+
 
 def readable_or_none(value, validate) -> Window | None:
     """La fenêtre, ou rien si elle est illisible : l'autre reste utilisable."""
@@ -63,9 +68,30 @@ class Usage(BaseModel):
     seven_day: Annotated[Window | None, WrapValidator(readable_or_none)] = None
     limited_until: AwareDatetime | None = None
 
+    @property
+    def week_on_time(self) -> bool:
+        """La semaine est remplie, mais moins vite que le temps ne passe : elle ne compte pas."""
+        week = self.seven_day
+        return bool(week and 0.70 <= week.utilization <= 1 - (week.resets_at - utcnow()) / timedelta(days=7))
+
+    def filled(self, share: float) -> str | None:
+        """Les fenêtres remplies au moins à `share`, avec leur part ; la semaine ne compte que si elle va plus vite que le temps."""
+        if config.AGENT_BACKEND != "cli":
+            return None
+        windows = {"5 heures": self.five_hour, "semaine": None if self.week_on_time else self.seven_day}
+        filled = [
+            f"{name} à {w.percent} %" for name, w in windows.items() if w and not w.is_over and w.utilization >= share
+        ]
+        return ", ".join(filled) or None
+
+    @property
+    def holds_background(self) -> str | None:
+        """Les fenêtres pour lesquelles l'audit et les autres travaux de fond attendent."""
+        return self.filled(0.70)
+
 
 def record_usage(event: dict) -> None:
-    """Garde les fenêtres d'usage annoncées par un `rate_limit_event` de Claude Code."""
+    """Garde les fenêtres d'usage annoncées par un `rate_limit_event` de Claude Code, sans baisser ni remplacer par la précédente une fenêtre en cours."""
     info = event.get("rate_limit_info")
     windows = info.get("unifiedWindows") if isinstance(info, dict) else None
     if not isinstance(windows, dict):
@@ -74,6 +100,20 @@ def record_usage(event: dict) -> None:
     usage = Usage(taken_at=utcnow(), five_hour=windows.get("five_hour"), seven_day=windows.get("seven_day"))
     if not (usage.five_hour or usage.seven_day):
         return
+    # Why: l'audit ne lit le relevé de son appel qu'à la fin de celui-ci ; il est alors plus vieux que celui des conversations.
+    known = claude_usage()
+    for name in ("five_hour", "seven_day"):
+        old, new = getattr(known, name), getattr(usage, name)
+        if not old:
+            continue
+        if not new:
+            setattr(usage, name, None if old.is_over else old)
+            continue
+        # Why: l'heure annoncée pour une même fenêtre bouge d'une seconde d'un relevé à l'autre.
+        tolerance = timedelta(minutes=1)
+        ahead = old.resets_at - new.resets_at
+        if ahead > tolerance or (ahead >= -tolerance and old.utilization > new.utilization):
+            setattr(usage, name, old)
     try:
         with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
             client.set(USAGE_KEY, usage.model_dump_json(by_alias=True))
@@ -101,8 +141,16 @@ def claude_usage() -> Usage:
     return usage
 
 
+def background_hold() -> str | None:
+    """Pourquoi le travail de fond sur Claude doit attendre ; rien s'il peut partir."""
+    usage = claude_usage()
+    if usage.limited_until:
+        return "limite d'usage de Claude atteinte"
+    return f"usage de Claude élevé ({usage.holds_background})" if usage.holds_background else None
+
+
 def main(argv: list[str] | None = None) -> None:
-    """Simule ou lève la limite d'un moteur, pour tester la bascule ou sortir d'un faux positif."""
+    """Simule la limite d'un moteur, ou la lève et oublie son relevé d'usage, pour tester la bascule ou sortir d'un faux positif."""
     parser = argparse.ArgumentParser(prog="python -m web.engine_limits")
     parser.add_argument("action", choices=("simulate", "clear"))
     parser.add_argument("backend")
@@ -112,7 +160,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.action == "simulate":
             client.set(limit_key(args.backend), "1", ex=args.seconds)
         else:
-            client.delete(limit_key(args.backend))
+            client.delete(limit_key(args.backend), *([USAGE_KEY] if args.backend == "cli" else []))
 
 
 if __name__ == "__main__":
