@@ -284,6 +284,14 @@ def test_a_click_while_a_message_leaves_is_for_the_next_one(conversation: str, a
     expect(page.locator("#chatTarget")).to_contain_text("Sans ce tableau")
 
 
+def leave_unanswered(page: Page) -> None:
+    """Le serveur dit la dernière question sans réponse : elle peut être reposée."""
+    question = int(page.locator(".event-user").last.get_attribute("data-msg-id").split()[-1])
+    page.route(
+        "**/turn", lambda route: route.fulfill(json={"running": False, "question": question, "unanswered": True})
+    )
+
+
 @pytest.mark.parametrize("beside", [True, False], ids=["avec", "sans"])
 @pytest.mark.parametrize("rendered", [True, False], ids=["rendue", "pas encore rendue"])
 def test_a_question_asked_again_keeps_or_leaves_the_dashboard_as_the_first_time(
@@ -295,9 +303,12 @@ def test_a_question_asked_again_keeps_or_leaves_the_dashboard_as_the_first_time(
         toggle.click()
     if not rendered:
         page.route("**/stream*", lambda route: route.abort())
+        # Why: le tour finit ici sans que la page le voie ; sans cette panne, elle apprendrait que la question a sa réponse.
+        page.route("**/turn", lambda route: route.fulfill(status=503))
     ask("Et ce graphique ?")
     if rendered:
         expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+        leave_unanswered(page)
     toggle.click()
 
     left = said_of_dashboard(page)
@@ -331,6 +342,7 @@ def test_a_question_about_a_dashboard_since_replaced_is_asked_again_without_one(
     opened(page, dashboard)
     ask("Et ce graphique ?")
     expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+    leave_unanswered(page)
     opened(page, another)
 
     left = said_of_dashboard(page)
@@ -346,6 +358,7 @@ def test_a_question_about_a_variant_is_not_asked_again_about_another(
     settled(page)
     ask("Et ce graphique ?")
     expect(page.locator(".event-final-answer")).to_have_count(2, timeout=15000)
+    leave_unanswered(page)
     left = said_of_dashboard(page)
     page.route("**/messages", lambda route: route.fulfill(status=500, json={"error": "Refusé pour l'essai"}))
 
