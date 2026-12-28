@@ -39,6 +39,10 @@ def test_a_lone_link_to_a_dashboard_shows_as_its_card():
         ("[Lozère](/interactive/candidatures/?dept=48)", "Lozère"),
         ("[Employeurs](/interactive/candidatures/#employeurs)", "Employeurs"),
         ("/interactive/candidatures/?dept=48", "dept=48"),
+        ("/interactive/candidatures/?dept=Loz%C3%A8re+Nord", "dept=Lozère Nord"),
+        ("/interactive/candidatures/#%C3%A9tat", "état"),
+        ("[Candidatures](/interactive/candidatures/#employeurs)", "employeurs"),
+        ("[Candidatures](/interactive/candidatures/?q=48)", "48"),
         ("[/interactive/candidatures/?q=é](/interactive/candidatures/?q=é)", "é"),
         ("[Nord\n<b>Est</b>](/interactive/candidatures/?q=48)", "Nord Est"),
         ("[![](/x.png)](/interactive/candidatures/?q=48)", "48"),
@@ -54,9 +58,7 @@ def test_the_card_of_a_part_of_a_dashboard_tells_which_one_it_opens(line, varian
 
 
 def test_a_variant_named_as_its_dashboard_is_not_named_twice():
-    assert "Candidatures ·" not in answer(
-        "[Candidatures](/interactive/candidatures/?q=48)", named(title="Candidatures")
-    )
+    assert "Candidatures ·" not in answer("/interactive/candidatures/?q=Candidatures", named(title="Candidatures"))
 
 
 @pytest.mark.parametrize("line", ["/interactive/candidatures/", "- **/interactive/candidatures**"])
