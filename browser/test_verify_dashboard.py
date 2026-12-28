@@ -107,6 +107,14 @@ def test_dod_2_a_crashing_script_is_caught_with_its_message(page: Page, tmp_path
     assert any("forEach" in message for message in errors_seen(page, directory))
 
 
+# Why: dans le navigateur du skill, pas celui de pytest : la trace que garde la CI ne se termine pas sur une page qui boucle.
+def test_a_script_that_never_ends_is_reported_instead_of_blocking(tmp_path):
+    directory = make_dashboard(tmp_path, app_js=APP_JS + "setTimeout(() => { while (true) {} }, 50);")
+
+    messages = [issue["message"] for issue in run_skill(directory)["issues"]]
+    assert "la page ne répond plus : son JavaScript tourne sans fin" in messages
+
+
 def test_dod_3_missing_data_is_named(page: Page, tmp_path):
     directory = make_dashboard(tmp_path, data=None)
 
