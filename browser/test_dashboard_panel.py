@@ -750,6 +750,24 @@ def test_a_link_with_filters_leaves_what_is_being_written(
     expect(shown.locator("#a")).to_have_value("brouillon")
 
 
+def test_a_link_to_another_dashboard_leaves_what_is_being_written(
+    conversation: str, ask, page: Page, dashboard: str, another: str, sent: list
+):
+    ask(f"[les embauches](/interactive/{another}/)")
+    link = page.locator(".event-final-answer").last.get_by_role("link", name="les embauches")
+    expect(link).to_be_visible(timeout=15000)
+    shown = saving(page, dashboard, WITH_BUTTONS)
+    shown.locator("#a").press_sequentially("brouillon")
+    shown.locator("#version").click()
+
+    with page.context.expect_page() as beside:
+        link.click()
+
+    assert beside.value.url.endswith(f"/interactive/{another}/")
+    beside.value.close()
+    expect(shown.locator("#a")).to_have_value("brouillon")
+
+
 def test_a_new_version_that_leads_to_another_dashboard_opens_that_one(
     conversation: str, page: Page, dashboard: str, another: str
 ):
@@ -772,6 +790,33 @@ def test_a_dashboard_that_only_leads_to_another_opens_that_one(
     assert page.evaluate("() => displayedDashboard().slug") == another
 
 
+@pytest.mark.parametrize("again", ["mended", "asked"])
+def test_a_dashboard_that_never_loaded_opens_once_mended_or_asked_again(
+    conversation: str, ask, page: Page, dashboard: str, again: str
+):
+    ask(f"[le tableau](/interactive/{dashboard}/)")
+    link = page.locator(".event-final-answer").last.get_by_role("link", name="le tableau")
+    expect(link).to_be_visible(timeout=15000)
+    page.evaluate("""() => {
+        const wait = window.setTimeout;
+        window.setTimeout = (then, time) => wait(then, time === DASHBOARD_TIMEOUT ? 2000 : time);
+    }""")
+    held = []
+    page.route("**/muet.js", lambda route: held.append(route))
+    serve(dashboard, {"index.html": INDEX.replace("app.js", "/muet.js")})
+    link.click()
+    expect(page.locator("#dashboardNote")).to_have_text("Le tableau de bord ne se charge pas.", timeout=15000)
+
+    if again == "mended":
+        change(page, dashboard, {"index.html": INDEX})
+    else:
+        serve(dashboard, {"index.html": INDEX})
+        link.click()
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 1", timeout=20000)
+    expect(page.locator("#dashboardNote")).to_be_empty()
+
+
 def test_a_version_that_could_not_be_fetched_is_tried_again(conversation: str, page: Page, dashboard: str):
     opened(page, dashboard)
     refused = []
@@ -786,6 +831,15 @@ def test_a_version_that_could_not_be_fetched_is_tried_again(conversation: str, p
 
     expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
     assert len(refused) >= 2
+
+
+def test_a_request_that_fails_does_not_make_a_new_version_broken(conversation: str, page: Page, dashboard: str):
+    opened(page, dashboard)
+
+    optional = "fetch('facultatif.json').then((r) => (r.ok ? r.json() : null));"
+    change(page, dashboard, {"app.js": SCRIPT.replace("version 1", "version 2") + optional})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=20000)
 
 
 def test_the_mention_of_the_open_dashboard_leaves_it_as_it_is(conversation: str, ask, page: Page, dashboard: str):
@@ -969,6 +1023,19 @@ def test_a_page_reached_inside_the_dashboard_is_followed_like_the_first(conversa
     expect(page.locator("#dashboardNote")).to_be_empty()
 
 
+def test_a_reload_comes_back_to_the_page_of_the_dashboard_that_was_shown(conversation: str, page: Page, dashboard: str):
+    serve(dashboard, {"detail.html": INDEX.replace("<h1>", "<h1>Détail des ")})
+    opened(page, dashboard).locator("body").evaluate("() => { location.href = 'detail.html?id=3'; }")
+    expect(panel(page).locator("h1")).to_have_text("Détail des Candidatures")
+    settle_filters(page)
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(settled(page).locator("h1")).to_have_text("Détail des Candidatures")
+    expect(panel(page).get_by_label("Département")).to_have_value("48")
+    assert page.locator(SHOWN).evaluate("frame => frame.contentWindow.location.search") == "?id=3"
+
+
 # Trois façons de choisir par des boutons, et des boutons qui font plus que choisir ; `top.asked` compte leurs clics.
 BUTTONS = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p>
 <div class="one"><span>Période</span> <button class="active" data-p="jour">Par jour</button><button data-p="mois">Par mois</button></div>
@@ -1088,6 +1155,27 @@ def test_the_words_of_a_button_say_that_it_does_more_than_choose(conversation: s
     assert page.evaluate(chosen, [*names, "Corse", "Clearance", "Par région"]) == ["Corse", "Clearance", "Par région"]
 
 
+@pytest.mark.parametrize(
+    ("sql", "writes"),
+    [
+        ("\n\tSELECT 1", False),
+        ("-- total, last update\nSELECT 1", False),
+        ("/* total */ WITH a AS (SELECT 1) SELECT * FROM a", False),
+        ("(SELECT 1) UNION (SELECT 2)", False),
+        ("-- select\nDELETE FROM a", True),
+        ("(WITH a AS (DELETE FROM b RETURNING *) SELECT * FROM a)", True),
+        ("insert into a values (1)", True),
+    ],
+)
+def test_a_query_is_told_from_a_write_whatever_comes_before_it(conversation: str, page: Page, sql: str, writes: bool):
+    told = page.evaluate(
+        "sql => mayWrite('/api/query', { method: 'POST', body: JSON.stringify({ source: 'dashboard_storage', sql }) })",
+        sql,
+    )
+
+    assert told is writes
+
+
 def test_a_file_the_page_does_not_use_is_never_downloaded(conversation: str, page: Page, dashboard: str):
     serve(dashboard, {"export.csv": "a;b"})
     asked = []
@@ -1192,3 +1280,95 @@ def test_what_a_reader_sets_in_a_page_that_never_gets_still_is_theirs(conversati
 
     changed = page.evaluate("() => changedInDashboard(openedDashboard).set.map(({ key, chosen }) => [key, chosen])")
     assert changed == [["departement", "Nord"], ["jour", "14"]]
+
+
+# Un filtre que la page reconstruit, puis remplit après une requête, quand un autre change.
+DEPENDENT = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p>
+<label>Région <select id="region"><option value="">Toutes</option><option>Bretagne</option></select></label>
+<span id="place"><label>Département <select id="departement"><option value="">Tous</option></select></label></span>
+<script>
+const ask = (done) => fetch('departements.json').then((r) => r.json()).then(done);
+const place = document.getElementById('place');
+document.getElementById('region').addEventListener('change', () => {
+  place.innerHTML = place.innerHTML;
+  ask((names) => { for (const name of names) document.getElementById('departement').add(new Option(name)); });
+});
+</script></html>"""
+BY_XHR = DEPENDENT.replace(
+    "fetch('departements.json').then((r) => r.json()).then(done);",
+    """{
+  const request = new XMLHttpRequest();
+  request.onload = () => done(JSON.parse(request.response));
+  request.open('GET', 'departements.json');
+  request.send();
+};""",
+)
+
+
+@pytest.mark.parametrize(
+    ("html", "seconds"), [(DEPENDENT, 0), (DEPENDENT, 12), (BY_XHR, 2)], ids=["fetch", "très lent", "XMLHttpRequest"]
+)
+def test_a_filter_that_depends_on_another_is_put_back_after_it(
+    conversation: str, page: Page, dashboard: str, html: str, seconds: int
+):
+    wait = [0]
+
+    def answer(route: Route) -> None:
+        time.sleep(wait[0])
+        route.fulfill(json=["Finistère", "Morbihan"])
+
+    page.route("**/departements.json", answer)
+    serve(dashboard, {"index.html": html})
+    shown = opened(page, dashboard)
+    shown.get_by_label("Région").select_option("Bretagne")
+    shown.get_by_label("Département").select_option("Finistère")
+    wait[0] = seconds
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=40000)
+    expect(panel(page).get_by_label("Région")).to_have_value("Bretagne")
+    expect(panel(page).get_by_label("Département")).to_have_value("Finistère")
+    expect(page.locator("#dashboardNote")).to_be_empty()
+
+
+def test_a_tab_inside_another_is_put_back(conversation: str, page: Page, dashboard: str):
+    html = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><p id="version">version 1</p>
+<div><button class="tab active">Synthèse</button><button class="tab">Détail</button></div>
+<div id="pane" hidden><button class="tab active">Table</button><button class="tab">Carte</button></div>
+<script>for (const tab of document.querySelectorAll('.tab')) tab.onclick = () => {
+  for (const other of tab.parentElement.children) other.classList.toggle('active', other === tab);
+  if (tab.textContent === 'Détail') setTimeout(() => { document.getElementById('pane').hidden = false; }, 100);
+};</script></html>"""
+    serve(dashboard, {"index.html": html})
+    shown = opened(page, dashboard)
+    shown.get_by_role("button", name="Détail").click()
+    shown.get_by_role("button", name="Carte").click()
+
+    change(page, dashboard, {"index.html": html.replace("version 1", "version 2")})
+
+    expect(page.frame_locator(SHOWN).locator("#version")).to_have_text("version 2", timeout=25000)
+    active = "() => [...document.querySelectorAll('.active')].map((tab) => tab.textContent)"
+    assert panel(page).locator("body").evaluate(active) == ["Détail", "Carte"]
+
+
+def test_a_filter_that_cannot_be_put_back_is_named(conversation: str, page: Page, dashboard: str):
+    settle_filters(page, dashboard)
+
+    change(page, dashboard, {"index.html": INDEX.replace('<option value="48">Lozère</option>', "")})
+
+    expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département", timeout=25000)
+    expect(panel(page).get_by_label("Département")).to_have_value("")
+
+    change(page, dashboard, {"style.css": STYLE.replace("rgb(0, 0, 145)", "rgb(201, 25, 30)")})
+    expect(panel(page).locator("h1")).to_have_css("color", "rgb(201, 25, 30)", timeout=20000)
+    expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département")
+
+
+def test_a_filter_that_cannot_be_put_back_after_a_reload_is_named(conversation: str, page: Page, dashboard: str):
+    settle_filters(page, dashboard)
+    serve(dashboard, {"index.html": INDEX.replace('<option value="48">Lozère</option>', "")})
+
+    page.reload(wait_until="domcontentloaded")
+
+    expect(page.locator("#dashboardNote")).to_have_text("Filtre non remis : Département", timeout=25000)

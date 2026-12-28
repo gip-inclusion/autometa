@@ -313,3 +313,24 @@ def test_a_narrow_screen_keeps_its_own_menu(visit, page: Page, dashboard: str):
     expect(page.locator("#dashboardSwitch")).to_be_visible()
     expect(page.locator("#menuFold")).to_be_hidden()
     assert page.locator("#main").bounding_box()["x"] == 0
+
+
+def test_the_folded_menu_fits_its_rail_without_nested_rules(conversation: str, page: Page):
+    # Why: Safari avant 16.5 et Chrome avant 112 ignorent une règle écrite dans une autre.
+    page.evaluate("""() => {
+        const flatten = (rules) => {
+            for (const rule of rules) {
+                if (rule instanceof CSSStyleRule) while (rule.cssRules.length) rule.deleteRule(0);
+                else if (rule.cssRules) flatten(rule.cssRules);
+            }
+        };
+        const own = [...document.styleSheets].filter((sheet) => sheet.href?.includes('/style.css'));
+        for (const sheet of own) flatten(sheet.cssRules);
+    }""")
+    fold_button(page).click()
+
+    expect_folded(page)
+    expect(page.locator(".sidebar-tools")).to_be_hidden()
+    expect(page.locator("#sidebar-recents")).to_be_hidden()
+    button = fold_button(page).bounding_box()
+    assert button["x"] >= 0 and button["x"] + button["width"] <= RAIL
