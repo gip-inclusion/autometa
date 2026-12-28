@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, delete, select
+from sqlalchemy import JSON, Column, DateTime, MetaData, String, Table, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from lib.prompts import prompt
@@ -347,8 +347,18 @@ CATCH_UP_BUDGET_S = 600
 CATCH_UP_BATCH = (("dashboard", 50), ("report", 50), ("conversation", 50))
 
 
+def caught_up_this_week() -> bool:
+    """Des suggestions ont été gardées depuis lundi."""
+    ensure_schema()
+    monday = func.date_trunc("week", func.now(), "UTC")
+    with get_engine().begin() as conn:
+        return conn.scalar(select(func.max(tag_suggestions.c.suggested_at) >= monday)) or False
+
+
 def catch_up() -> None:
-    """Rattrape les objets restés sans suggestion, par petits lots et sur un budget de temps ; attend si l'usage de Claude est haut."""
+    """Rattrape une fois par semaine les objets restés sans suggestion, par petits lots et sur un budget de temps ; attend un jour où l'usage de Claude n'est pas haut."""
+    if caught_up_this_week():
+        return
     if llm.get_llm_backend() == "cli" and (hold := engine_limits.background_hold()):
         logger.warning("tag-suggestions: %s, le rattrapage attend", hold)
         return
