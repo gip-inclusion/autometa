@@ -1266,6 +1266,7 @@ document.getElementById('region').addEventListener('change', () => {
   ask((names) => { for (const name of names) document.getElementById('departement').add(new Option(name)); });
 });
 </script></html>"""
+FILLED_AFTER = DEPENDENT.replace(".then(done)", ".then((names) => setTimeout(done, 200, names))")
 BY_XHR = DEPENDENT.replace(
     "fetch('departements.json').then((r) => r.json()).then(done);",
     """{
@@ -1278,7 +1279,7 @@ BY_XHR = DEPENDENT.replace(
 
 
 @pytest.mark.parametrize(
-    ("html", "seconds"), [(DEPENDENT, 0), (DEPENDENT, 12), (BY_XHR, 2)], ids=["fetch", "très lent", "XMLHttpRequest"]
+    ("html", "seconds"), [(DEPENDENT, 0), (FILLED_AFTER, 12), (BY_XHR, 2)], ids=["fetch", "très lent", "XMLHttpRequest"]
 )
 def test_a_filter_that_depends_on_another_is_put_back_after_it(
     conversation: str, page: Page, dashboard: str, html: str, seconds: int
