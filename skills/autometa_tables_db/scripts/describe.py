@@ -156,6 +156,8 @@ def report(target: str) -> str:
     wanted, _, name = target.replace('"', "").rpartition(".")
     if wanted == "seeds":
         raise LookupError(f"{target} : le schéma seeds ne se lit jamais, même avec accord.")
+    if wanted and wanted not in READABLE_SCHEMAS and not wanted.startswith("raw"):
+        raise LookupError(f"{target} : le schéma {wanted} est hors périmètre.")
     relations: dict[str, list[dict]] = {}
     for row in read(COLUMNS_SQL, name):
         relations.setdefault(row["schema"], []).append(row)

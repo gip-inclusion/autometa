@@ -235,6 +235,7 @@ def test_a_bad_name_does_not_drop_the_following_ones(tables_db, capsys):
         ("esat.desc_visites", "Aucune table desc_visites dans esat ; elle existe dans : reporting."),
         ("desc_brute", "desc_brute existe seulement dans : raw_desc"),
         ("seeds.desc_referentiel", "ne se lit jamais"),
+        ("staging_desc.desc_double", "le schéma staging_desc est hors périmètre"),
         ("desc_disparue", "elle n'existe plus"),
         ("desc_inconnue", "Aucune table desc_inconnue dans la base"),
     ],
