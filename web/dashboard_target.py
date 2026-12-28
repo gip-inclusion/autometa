@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from web.database import store
 from web.db import get_db
-from web.models import Message
+from web.models import Message, Turn
 from web.stores.conversations import MEMBER_LINES, insert_message, lock_conversation
 
 
@@ -14,8 +14,8 @@ class TargetHeld(ValueError):
     """Une autre cible est en place : c'est à la personne de dire si l'on en change."""
 
 
-def targets(conv_id: str) -> list[str]:
-    """Les slugs que vise le tour en cours : ceux que l'agent a choisis, sinon les tableaux partis avec ses questions."""
+def aimed(conv_id: str) -> list[tuple[str, dict]]:
+    """Les tableaux partis avec les questions du tour en cours et les choix de l'agent, du plus ancien au plus récent."""
     with get_db() as session:
         # Why: des messages en attente partent ensemble en un tour ; entre ses questions, rien d'autre que ce qui les suit.
         question = select(func.max(Message.id)).where(Message.conversation_id == conv_id, Message.type == "user")
@@ -24,19 +24,34 @@ def targets(conv_id: str) -> list[str]:
             Message.id < question.scalar_subquery(),
             Message.type.not_in(("user", "dashboard_context", "slack_context", *MEMBER_LINES)),
         )
-        of_turn = session.execute(
+        # Why: un tour qui échoue avant de jouer n'écrit rien dans le fil ; seule sa ligne dit que sa question n'est plus en cours.
+        answered = select(func.coalesce(func.max(Turn.question_id), 0)).where(
+            Turn.conversation_id == conv_id, Turn.question_id < question.scalar_subquery()
+        )
+        first = select(func.min(Message.id)).where(
+            Message.conversation_id == conv_id,
+            Message.type == "user",
+            Message.id > func.greatest(before.scalar_subquery(), answered.scalar_subquery()),
+        )
+        found = session.execute(
             select(Message.type, Message.content)
             .where(
                 Message.conversation_id == conv_id,
-                Message.id > before.scalar_subquery(),
+                Message.id > first.scalar_subquery(),
                 Message.type.in_(("dashboard_context", "dashboard_target")),
             )
             .order_by(Message.id)
         ).all()
-    chosen = [json.loads(content)["dashboards"] for kind, content in of_turn if kind == "dashboard_target"]
+    return [(kind, json.loads(content)) for kind, content in found]
+
+
+def targets(conv_id: str) -> list[str]:
+    """Les slugs que vise le tour en cours : ceux que l'agent a choisis, sinon les tableaux partis avec ses questions."""
+    of_turn = aimed(conv_id)
+    chosen = [told["dashboards"] for kind, told in of_turn if kind == "dashboard_target"]
     if chosen:
         return [each["slug"] for each in chosen[-1]]
-    return list(dict.fromkeys(json.loads(content)["slug"] for _, content in of_turn))
+    return list(dict.fromkeys(told["slug"] for _, told in of_turn))
 
 
 def choose(conv_id: str, slugs: list[str], replace: bool = False) -> None:

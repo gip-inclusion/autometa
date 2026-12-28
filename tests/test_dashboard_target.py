@@ -15,6 +15,7 @@ from web.database import Message, store
 from web.db import get_db
 from web.helpers import utcnow
 from web.models import Dashboard
+from web.stores.turns import CLEAN, FAILED
 
 pytestmark = pytest.mark.integration
 
@@ -102,6 +103,37 @@ def test_the_dashboards_sent_with_messages_that_waited_together_are_all_targets(
             store.add_message(conversation, "dashboard_context", dashboard_context.attached(named, PAGE, ALICE))
 
     assert dashboard_target.targets(conversation) == ["embauches", "visites"]
+
+
+def test_a_failed_question_leaves_no_target_to_the_next_one(conversation):
+    for slug in ("candidatures", "embauches"):
+        beside = dashboard_context.attached(DASHBOARD._replace(slug=slug), PAGE, ALICE)
+        asked = store.start_turn(conversation, "Change le titre", ALICE, dashboard=beside)
+        if slug == "candidatures":
+            store.close_turn(conversation, FAILED, question_id=asked.id)
+
+    assert dashboard_target.targets(conversation) == ["embauches"]
+    with pytest.raises(dashboard_target.TargetHeld):
+        dashboard_target.choose(conversation, ["candidatures"])
+
+
+def test_questions_that_waited_together_keep_all_their_targets(conversation):
+    beside = [dashboard_context.attached(DASHBOARD._replace(slug=s), PAGE, ALICE) for s in ("embauches", "visites")]
+    store.start_turn(conversation, "Change le titre", ALICE)
+    for dashboard in beside:
+        store.queue_message(conversation, "Et ici", ALICE, dashboard)
+    store.close_turn(conversation, CLEAN)
+
+    assert dashboard_target.targets(conversation) == ["embauches", "visites"]
+
+
+def test_a_question_replayed_keeps_its_target(conversation):
+    beside = dashboard_context.attached(DASHBOARD, PAGE, ALICE)
+    asked = store.start_turn(conversation, "Change le titre", ALICE, dashboard=beside)
+    store.close_turn(conversation, FAILED)
+    store.restart_turn(conversation, asked.id, ALICE)
+
+    assert dashboard_target.targets(conversation) == ["candidatures"]
 
 
 def together(*calls: Callable[[], None]) -> list[Exception]:
