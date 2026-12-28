@@ -20,8 +20,10 @@ def test_sidebar_has_reordered_links_and_tools_section(client):
     html = client.get("/", headers=headers()).text
 
     assert 'href="/c/new"' in html
-    assert 'href="/conversations?show=convos"' in html
-    assert 'href="/conversations?show=reports"' in html
+    sidebar = html.split('id="nav-primary"')[1].split("</ul>")[0]
+    assert first_link_tag(sidebar, "/conversations")
+    assert "<span>Conversations et rapports</span>" in sidebar
+    assert "show=reports" not in sidebar
     assert 'href="/jobs"' in html
     assert 'href="/cron"' in html
     assert 'href="/tag-manager"' in html
@@ -54,21 +56,15 @@ def test_accueil_grid_drops_technical_tools_keeps_rapports(client):
     assert 'href="/dashboards" class="accueil-button"' in html
 
 
-@pytest.mark.parametrize(
-    ("url", "active_href", "inactive_href"),
-    [
-        ("/conversations?show=convos", "/conversations?show=convos", "/conversations?show=reports"),
-        ("/conversations?show=reports", "/conversations?show=reports", "/conversations?show=convos"),
-    ],
-)
-def test_active_tab_matches_current_view(client, url, active_href, inactive_href):
+@pytest.mark.parametrize("url", ["/conversations", "/conversations?show=convos", "/conversations?show=reports"])
+def test_conversations_and_reports_share_one_active_entry(client, url):
     html = client.get(url, headers=headers()).text
 
-    assert 'aria-current="page"' in first_link_tag(html, active_href)
-    assert 'aria-current="page"' not in first_link_tag(html, inactive_href)
+    assert 'aria-current="page"' in first_link_tag(html, "/conversations")
+    assert 'aria-current="page"' not in first_link_tag(html, "/dashboards")
 
 
-def test_report_detail_marks_reports_tab_active(app, client):
+def test_report_detail_marks_the_conversations_and_reports_entry_active(app, client):
     from web.database import store
 
     report = store.create_report(
@@ -80,5 +76,4 @@ def test_report_detail_marks_reports_tab_active(app, client):
     )
     html = client.get(f"/rapports/{report.id}", headers=headers()).text
 
-    assert 'aria-current="page"' in first_link_tag(html, "/conversations?show=reports")
-    assert 'aria-current="page"' not in first_link_tag(html, "/conversations?show=convos")
+    assert 'aria-current="page"' in first_link_tag(html, "/conversations")
