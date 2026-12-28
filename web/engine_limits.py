@@ -150,7 +150,7 @@ def background_hold() -> str | None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Simule ou lève la limite d'un moteur, pour tester la bascule ou sortir d'un faux positif."""
+    """Simule la limite d'un moteur, ou la lève et oublie son relevé d'usage, pour tester la bascule ou sortir d'un faux positif."""
     parser = argparse.ArgumentParser(prog="python -m web.engine_limits")
     parser.add_argument("action", choices=("simulate", "clear"))
     parser.add_argument("backend")
@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.action == "simulate":
             client.set(limit_key(args.backend), "1", ex=args.seconds)
         else:
-            client.delete(limit_key(args.backend))
+            client.delete(limit_key(args.backend), *([USAGE_KEY] if args.backend == "cli" else []))
 
 
 if __name__ == "__main__":

@@ -49,6 +49,15 @@ def test_an_operator_can_simulate_then_clear_a_limit(fake_redis):
     assert not fake_redis.exists("autometa:limit:cli")
 
 
+@pytest.mark.parametrize(("backend", "forgotten"), [("cli", True), ("ollama", False)])
+def test_clearing_claude_also_forgets_its_usage(fake_redis, backend, forgotten):
+    engine_limits.record_usage(_event(seven_day=SEVEN_DAY))
+
+    engine_limits.main(["clear", backend])
+
+    assert (engine_limits.claude_usage() == engine_limits.Usage()) is forgotten
+
+
 FIVE_HOUR = {"utilization": 0.16, "resetsAt": 1798242000, "status": "allowed"}
 SEVEN_DAY = {"utilization": 0.31, "resetsAt": 1798257600, "status": "allowed"}
 

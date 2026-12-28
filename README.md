@@ -308,7 +308,7 @@ Simuler une coupure (pour tester la bascule en staging) ou en lever une (faux po
 
 ```bash
 python -m web.engine_limits simulate cli --seconds 600   # ou : redis-cli SET autometa:limit:cli 1 EX 600
-python -m web.engine_limits clear cli                    # ou : redis-cli DEL autometa:limit:cli
+python -m web.engine_limits clear cli                    # ou : redis-cli DEL autometa:limit:cli autometa:usage:cli
 ```
 
 ### Usage de Claude
@@ -320,6 +320,8 @@ La semaine ne compte que si elle se remplit plus vite que le temps ne passe.
 |---|---|
 | 70 % | L'audit des conversations et le rattrapage des tags attendent |
 | Limite atteinte | Le moteur de secours, s'il y en a un |
+
+Après un changement de compte Claude, `python -m web.engine_limits clear cli` oublie le relevé de l'ancien.
 
 ### Evals
 
