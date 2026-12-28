@@ -1,6 +1,8 @@
 """Clé de limite partagée par les workers, lue par les prompts courts, pilotable à la main."""
 
 import threading
+import time
+from datetime import datetime, timezone
 
 import fakeredis
 import pytest
@@ -45,3 +47,102 @@ def test_an_operator_can_simulate_then_clear_a_limit(fake_redis):
 
     engine_limits.main(["clear", "cli"])
     assert not fake_redis.exists("autometa:limit:cli")
+
+
+FIVE_HOUR = {"utilization": 0.16, "resetsAt": 1798242000, "status": "allowed"}
+SEVEN_DAY = {"utilization": 0.31, "resetsAt": 1798257600, "status": "allowed"}
+
+
+def _event(**windows):
+    return {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": windows}}
+
+
+def test_a_recorded_usage_is_read_back_with_the_time_it_was_taken(fake_redis, mocker):
+    taken_at = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    mocker.patch("web.engine_limits.utcnow", return_value=taken_at)
+
+    engine_limits.record_usage(_event(five_hour=FIVE_HOUR, seven_day=SEVEN_DAY))
+    usage = engine_limits.claude_usage()
+
+    assert usage.taken_at == taken_at
+    assert (usage.five_hour.utilization, usage.seven_day.utilization) == (0.16, 0.31)
+    assert usage.five_hour.resets_at == datetime(2026, 12, 25, 23, 40, tzinfo=timezone.utc)
+    assert usage.limited_until is None
+
+
+@pytest.mark.parametrize(
+    "five_hour",
+    [
+        None,
+        "16 %",
+        {"utilization": 0.16},
+        {"resetsAt": 1798242000},
+        {"utilization": 16, "resetsAt": 1798242000},
+        {"utilization": float("nan"), "resetsAt": 1798242000},
+        {"utilization": 0.16, "resetsAt": "bientôt"},
+        {"utilization": 0.16, "resetsAt": 1e300},
+    ],
+)
+def test_an_unreadable_window_leaves_the_other_one_usable(fake_redis, five_hour):
+    engine_limits.record_usage(_event(five_hour=five_hour, seven_day=SEVEN_DAY))
+    usage = engine_limits.claude_usage()
+
+    assert usage.five_hour is None
+    assert usage.seven_day.utilization == 0.31
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "rate_limit_event"},
+        {"type": "rate_limit_event", "rate_limit_info": "allowed"},
+        {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": [1]}},
+        _event(),
+        _event(five_hour="?", seven_day="?"),
+    ],
+)
+def test_an_event_without_any_window_keeps_the_previous_reading(fake_redis, event):
+    engine_limits.record_usage(_event(five_hour=FIVE_HOUR))
+
+    engine_limits.record_usage(event)
+
+    assert engine_limits.claude_usage().five_hour.utilization == 0.16
+
+
+def test_without_reading_the_usage_is_empty(fake_redis):
+    assert engine_limits.claude_usage() == engine_limits.Usage()
+
+
+def test_a_corrupt_reading_counts_as_none(fake_redis):
+    fake_redis.set("autometa:usage:cli", "{pas du json")
+
+    assert engine_limits.claude_usage() == engine_limits.Usage()
+
+
+def test_a_window_past_its_limit_is_kept(fake_redis):
+    engine_limits.record_usage(_event(five_hour={**FIVE_HOUR, "utilization": 1.02}))
+
+    assert engine_limits.claude_usage().five_hour.utilization == 1.02
+
+
+def test_a_corrupt_reading_does_not_hide_a_reached_limit(fake_redis):
+    fake_redis.set("autometa:usage:cli", "{pas du json")
+    fake_redis.set("autometa:limit:cli", "1", ex=600)
+
+    assert engine_limits.claude_usage().limited_until
+
+
+def test_a_reached_limit_is_told_with_the_time_it_ends(fake_redis):
+    end = int(time.time()) + 600
+    fake_redis.set("autometa:limit:cli", "1", exat=end)
+
+    assert engine_limits.claude_usage().limited_until == datetime.fromtimestamp(end, timezone.utc)
+
+
+def test_a_silent_redis_neither_breaks_nor_holds_the_usage(silent_redis):
+    started = time.monotonic()
+
+    engine_limits.record_usage(_event(five_hour=FIVE_HOUR))
+
+    assert engine_limits.claude_usage() == engine_limits.Usage()
+    assert time.monotonic() - started < 2

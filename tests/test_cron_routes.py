@@ -82,7 +82,9 @@ def test_a_manual_run_of_an_unknown_task_returns_404(client, mocker):
 
 
 def test_a_manual_run_is_delegated_to_a_dedicated_container(client, mocker):
-    mocker.patch("web.routes.cron.find_task", return_value={"slug": "tdb1", "source": "s3"})
+    mocker.patch(
+        "web.routes.cron.find_task", return_value={"slug": "tdb1", "source": "s3", "batch": "tableaux-internes"}
+    )
     mocker.patch("web.routes.cron.scalingo.is_configured", return_value=True)
     start = mocker.patch("web.routes.cron.scalingo.start_one_off", return_value="ctr-42")
     execute = mocker.patch("web.cron.run_task_and_publications")
@@ -95,8 +97,21 @@ def test_a_manual_run_is_delegated_to_a_dedicated_container(client, mocker):
     execute.assert_not_called()
 
 
+@pytest.mark.parametrize(("batch", "size"), [("xl", "XL"), ("synchros", "M")])
+def test_a_manual_run_gets_a_container_of_the_size_of_its_batch(client, mocker, batch, size):
+    mocker.patch("web.routes.cron.find_task", return_value={"slug": "nightly", "batch": batch})
+    mocker.patch("web.routes.cron.scalingo.is_configured", return_value=True)
+    start = mocker.patch("web.routes.cron.scalingo.start_one_off", return_value="ctr-42")
+
+    client.post("/api/cron/nightly/run")
+
+    start.assert_called_once_with("python -m web.cron --app nightly", size)
+
+
 def test_a_manual_run_says_so_when_scalingo_is_not_configured(client, mocker):
-    mocker.patch("web.routes.cron.find_task", return_value={"slug": "tdb1", "source": "s3"})
+    mocker.patch(
+        "web.routes.cron.find_task", return_value={"slug": "tdb1", "source": "s3", "batch": "tableaux-internes"}
+    )
     mocker.patch("web.routes.cron.scalingo.is_configured", return_value=False)
 
     response = client.post("/api/cron/tdb1/run")
@@ -106,7 +121,9 @@ def test_a_manual_run_says_so_when_scalingo_is_not_configured(client, mocker):
 
 
 def test_a_manual_run_reports_a_refused_container(client, mocker):
-    mocker.patch("web.routes.cron.find_task", return_value={"slug": "tdb1", "source": "s3"})
+    mocker.patch(
+        "web.routes.cron.find_task", return_value={"slug": "tdb1", "source": "s3", "batch": "tableaux-internes"}
+    )
     mocker.patch("web.routes.cron.scalingo.is_configured", return_value=True)
     mocker.patch("web.routes.cron.scalingo.start_one_off", side_effect=scalingo.ScalingoError("refus"))
 
