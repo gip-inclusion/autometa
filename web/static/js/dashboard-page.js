@@ -722,7 +722,8 @@ async function loadDashboardFrame(address, title, onPage) {
 }
 
 /**
- * Wait until a page has stopped changing, a few seconds at most, and has the answers it asked for, half a minute at most
+ * Wait until a page has stopped changing, a few seconds at most besides those spent waiting for the answers it asked
+ * for, and half a minute at most in all
  */
 function stillDashboard(frame, quiet = 300) {
   const record = dashboardRecords.get(frame);
@@ -731,6 +732,8 @@ function stillDashboard(frame, quiet = 300) {
   return new Promise((resolve) => {
     let quietSince = Date.now();
     const started = quietSince;
+    let looked = started;
+    let asking = 0; // how long it waited for answers
     const changes = new MutationObserver(() => {
       quietSince = Date.now();
     });
@@ -738,10 +741,12 @@ function stillDashboard(frame, quiet = 300) {
     const timer = setInterval(() => {
       const waited = Date.now() - started;
       if (record.waiting) quietSince = Date.now();
+      if (record.waiting && !record.unanswered) asking += Date.now() - looked;
+      looked = Date.now();
       // Why: a request that is never answered is waited for only once.
       if (record.waiting && waited >= 30000) record.unanswered = true;
-      const longest = record.waiting && !record.unanswered ? 30000 : 8000;
-      if (Date.now() - quietSince < needed && waited < longest && frame.isConnected) return;
+      const isLate = waited - asking >= 8000 || waited >= 30000;
+      if (Date.now() - quietSince < needed && !isLate && frame.isConnected) return;
       clearInterval(timer);
       changes.disconnect();
       resolve();
