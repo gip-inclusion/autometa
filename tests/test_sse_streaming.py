@@ -651,7 +651,8 @@ def test_a_turn_ending_just_before_the_stream_subscribes_closes_it_at_once(app, 
     )
     events = [e["event"] for e in _parse_sse_events(response.content)]
 
-    assert events[-1] == "done" and "heartbeat" not in events
+    assert events[-1] == "done"
+    assert "heartbeat" not in events
 
 
 def _end_turn(conv_id, outcome, looked, patience=10):
