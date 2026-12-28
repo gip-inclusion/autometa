@@ -10,6 +10,13 @@ Table de référence pour toutes les analyses sur les candidatures de La platefo
 **Volumétrie :** ~2,9 millions de lignes, une par candidature
 **Mise à jour :** quotidienne
 
+⚠️ **Il y manque des candidatures passées** :
+
+- celles envoyées à un employeur qui n'est plus actif au jour de l'export : quand la convention d'une SIAE prend fin, toutes ses candidatures sortent de la table. Les EA et EATT ne comptent plus comme actives depuis le 11/05/2026 ;
+- celles des candidats anonymisés par la [purge RGPD](candidats.md#évolution-historique-volume).
+
+Un volume passé ne couvre donc que les employeurs actifs au jour de l'export : le dire, et ne pas présenter une évolution comme une tendance sans cette réserve.
+
 ## Champ clé : `état`
 
 Le champ `état` indique l'avancement du traitement par l'employeur destinataire, au jour de l'export : une candidature peut encore changer d'état.
