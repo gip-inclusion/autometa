@@ -2,14 +2,19 @@
 
 import json
 import re
+import unicodedata
 
 from lib import prompts
 from lib.variants import KEY_RE
 from web.redaction import SENSITIVE_NAME, redact
 from web.stores.dashboards import NamedDashboard
 
-# Why: l'étiquette d'un champ est écrite pour son lecteur, en français.
-SECRET_LABEL = re.compile(rf"{SENSITIVE_NAME}|(?i:(?:.*_)?(?:mot_de_passe|jeton|clé_(?:d_)?api|clé_secrète)(?:_.*)?)")
+# Why: l'étiquette d'un champ est écrite pour son lecteur, en français ; ses accents sont retirés avant la lecture.
+SECRET_LABEL = re.compile(
+    rf"{SENSITIVE_NAME}|(?i:(?:.*_)?(?:mot_de_passe|jeton|clef?_(?:d_)?(?:api|acces)|clef?_secrete)(?:_.*)?)"
+)
+# Why: « Pass IAE », `statut_pass` : ici, « pass » dans un nom plus long est le PASS IAE, sauf dans ces deux noms.
+PASS_IAE = re.compile(r"(?i)(?!^(?:(?:db|user)_)?pass$)^(.*_)?pass(_.*)?$")
 
 
 def line(value: object, limit: int) -> str:
@@ -22,7 +27,9 @@ def line(value: object, limit: int) -> str:
 
 def says_secret(name: str) -> bool:
     """Si un nom de paramètre ou l'étiquette d'un champ annonce un secret."""
-    return bool(SECRET_LABEL.fullmatch(re.sub(r"\W+", "_", name).strip("_")))
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    words = PASS_IAE.sub(r"\1\2", re.sub(r"\W+", "_", plain).strip("_"))
+    return bool(SECRET_LABEL.fullmatch(words.strip("_")))
 
 
 def pairs(found: object) -> list[tuple[str, str]]:
