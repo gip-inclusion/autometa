@@ -265,9 +265,14 @@ def confirm(proposal_id: str) -> dict:
                     f"proposition {proposal_id} faite pendant qu'un message attendait : la proposer à nouveau"
                 )
             replies = select(Message.id).where(here, kind == "assistant")
-            if not session.scalar(
-                replies.where(Message.id > proposal.after_message_id, Message.id < theirs[0]).limit(1)
-            ):
+            # Why: le serveur écrit aussi des messages de l'agent, sa note sous un tour sans réponse par exemple ;
+            # seule la question de la proposition dit que l'agent l'a montrée.
+            shown = session.scalars(
+                select(Message.content)
+                .where(here, kind == "assistant", Message.id > proposal.after_message_id, Message.id < theirs[0])
+                .order_by(Message.id)
+            )
+            if agents.words(proposal.payload["question"]) not in agents.words("\n".join(shown)):
                 raise ValueError(f"proposition {proposal_id} jamais montrée à la personne : la proposer à nouveau")
             # Why: une réponse de l'agent entre le premier message de la personne venu après la proposition et son
             # dernier dit qu'un de ses tours est passé sans oui.

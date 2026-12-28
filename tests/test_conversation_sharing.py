@@ -14,7 +14,7 @@ from web.db import get_db
 from web.helpers import utcnow
 from web.models import AgentProposal, Conversation, User
 from web.stores.conversations import insert_message
-from web.stores.turns import CLEAN
+from web.stores.turns import CLEAN, EMPTY, FAILED
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -296,6 +296,19 @@ def test_a_proposal_the_agent_never_showed_has_no_answer(mocker):
     turn.says("ajoute la bonne Camille")
     proposal = conversation_sharing.change("add", people=[CAMILLE_R])["proposal"]
     turn.says("oui")
+
+    assert "jamais montrée" in refused(conversation_sharing.confirm, proposal)
+    assert (state(conv_id), proposals()) == ((access.SHARED, set()), 1)
+
+
+@pytest.mark.parametrize("outcome", [EMPTY, FAILED])
+def test_the_note_of_a_turn_that_ended_without_an_answer_does_not_show_its_proposal(mocker, outcome):
+    conv_id = conversation()
+    turn = Turn(mocker, conv_id)
+    store.start_turn(conv_id, "ajoute la bonne Camille", OWNER)
+    proposal = conversation_sharing.change("add", people=[CAMILLE_R])["proposal"]
+    store.close_turn(conv_id, outcome, note="*L'agent a terminé sans écrire de réponse.*")
+    turn.says("ajoute la bonne Camille")
 
     assert "jamais montrée" in refused(conversation_sharing.confirm, proposal)
     assert (state(conv_id), proposals()) == ((access.SHARED, set()), 1)

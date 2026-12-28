@@ -44,7 +44,7 @@ proposition. Le changement se fait en trois temps, sur deux tours.
 2. **Montrer.** Dire à la personne le changement exact que la proposition contient : chaque nom de
    la liste, sans en retirer ni en résumer ; pour un réglage, celui d'aujourd'hui et celui demandé,
    et ce que cela change (qui lira, qui écrira ; pour Privé, que seuls les membres la liront) ; la conversation, si ce n'est pas celle en cours.
-   Lui demander si elle confirme, et finir le tour.
+   Finir le tour sur la `question` rendue par la commande, telle quelle.
 3. **Confirmer.** Au tour suivant, lire sa réponse. Si c'est un oui sans réserve à ce qui a été
    montré, lancer `confirm` avec la proposition. Si elle dit non, hésite, pose une question, ou
    veut autre chose (« oui mais sans Zoé »), ne pas confirmer : refaire une proposition avec ce
@@ -58,8 +58,8 @@ d'autre.
 
 Une proposition ne vaut que pour le tour qui la suit. Si la personne n'y a pas dit oui, elle est
 abandonnée : le code la refuse ensuite, même après un oui tardif. En refaire une et la montrer.
-Le code refuse aussi une proposition que l'agent n'a pas montrée (aucun message de sa part
-avant la réponse), et une proposition faite pendant qu'un message de la personne attendait la fin
+Le code refuse aussi une proposition que l'agent n'a pas montrée (sa `question` n'est dans aucun
+message avant la réponse), et une proposition faite pendant qu'un message de la personne attendait la fin
 du tour : ce message a été écrit avant qu'elle la voie. Dans les deux cas, la proposer à nouveau.
 Quand plusieurs propositions attendent, un `confirm` par proposition à laquelle la personne a dit
 oui, et seulement celles-là.
