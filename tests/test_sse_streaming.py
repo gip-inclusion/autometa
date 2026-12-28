@@ -550,16 +550,17 @@ def _grow(conv_id, texts, pause):
 
 
 def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(app, client, conversation):
-    t = _grow(conversation.id, ["Début", "Début, puis la suite"], 0.2)
+    t = _grow(conversation.id, ["Début", "Début, puis la suite"], 1)
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
     t.join()
-    answers = [event["blocks"] for event in _blocks(response)[1:]]
+    # Why: le premier envoi, avec la question, contient déjà la réponse si elle commence avant qu'il ne soit lu.
+    answers = [event["blocks"] for event in _blocks(response) if "event-assistant" in event["blocks"]]
 
-    assert [_texts(html) for html in answers] == [["Début"], ["Début, puis la suite"], ["Début, puis la suite"]]
+    assert [_texts(html)[-1] for html in answers] == ["Début", "Début, puis la suite", "Début, puis la suite"]
     assert ["data-partial" in html for html in answers] == [True, True, False]
-    assert len({re.search(r'data-msg-id="(\d+)"', html)[1] for html in answers}) == 1
+    assert len({re.findall(r'data-msg-id="(\d+)"', html)[-1] for html in answers}) == 1
 
 
 def test_an_answer_growing_faster_than_the_interval_is_rendered_less_often_but_always_at_its_end(
@@ -568,15 +569,17 @@ def test_an_answer_growing_faster_than_the_interval_is_rendered_less_often_but_a
     monkeypatch.setattr("web.routes.conversations.config.SSE_RENDER_INTERVAL", 0.3)
     texts = ["mot " * n for n in range(1, 31)]
 
+    started = time.monotonic()
     t = _grow(conversation.id, texts, 0.01)
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
     t.join()
-    answers = [event["blocks"] for event in _blocks(response)[1:]]
+    answers = [event["blocks"] for event in _blocks(response) if "event-assistant" in event["blocks"]]
 
-    assert 2 <= len(answers) <= 5
-    assert _texts(answers[-1]) == [texts[-1].strip()] and "data-partial" not in answers[-1]
+    # Why: les trente écritures prennent plus que leurs pauses sur une base lente ; un rendu par intervalle écoulé, et la fin.
+    assert 2 <= len(answers) <= (time.monotonic() - started) / 0.3 + 2
+    assert _texts(answers[-1])[-1] == texts[-1].strip() and "data-partial" not in answers[-1]
 
 
 def test_the_stream_rotation_sends_a_timeout_event(app, client, conversation, monkeypatch):
