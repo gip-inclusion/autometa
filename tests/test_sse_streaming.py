@@ -550,7 +550,9 @@ def _grow(looks, conv_id, texts, in_a_burst=False):
         row = store.add_message(conv_id, "assistant", texts[0])
         r.publish(f"autometa:conv:{conv_id}", "update")
         for text in texts[1:]:
-            if not in_a_burst:
+            if in_a_burst:
+                time.sleep(0.01)
+            else:
                 looks.acquire(timeout=10)
             store.update_message(row.id, text)
             r.publish(f"autometa:conv:{conv_id}", "update")
@@ -566,7 +568,11 @@ def _grow(looks, conv_id, texts, in_a_burst=False):
     return t
 
 
-def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(app, client, conversation, looks):
+def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(
+    app, client, conversation, looks, monkeypatch
+):
+    # Why: sans le sondage de secours, un signal que le flux ignorerait se voit.
+    monkeypatch.setattr("web.routes.conversations.config.SSE_MESSAGE_WAIT_TIMEOUT", 60)
     t = _grow(looks, conversation.id, ["Début", "Début, puis la suite"])
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
@@ -640,13 +646,12 @@ def test_a_turn_ending_just_before_the_stream_subscribes_closes_it_at_once(app, 
         return await subscribe(conv_id)
 
     monkeypatch.setattr(runner, "subscribe", end_turn_then_subscribe)
-    started = time.monotonic()
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
+    events = [e["event"] for e in _parse_sse_events(response.content)]
 
-    assert _parse_sse_events(response.content)[-1]["event"] == "done"
-    assert time.monotonic() - started < 2
+    assert events[-1] == "done" and "heartbeat" not in events
 
 
 def _end_turn(conv_id, outcome, looked, patience=10):
@@ -691,6 +696,8 @@ def _queued_stream(client, conv_id, *queued, outcome, email="test@example.com"):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(store, "others_waiting", look)
+        # Why: sans le sondage de secours, un signal que le flux ignorerait se voit.
+        patch.setattr("web.routes.conversations.config.SSE_MESSAGE_WAIT_TIMEOUT", 60)
         thread = _end_turn(conv_id, outcome, looked)
         response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
         thread.join()
@@ -805,12 +812,11 @@ def test_a_waiting_message_comes_with_the_html_of_its_bubble(app, client, conver
 
 
 def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
-    app, client, conversation, monkeypatch, mocker
+    app, client, conversation, monkeypatch, mocker, looks
 ):
     from web.database import store
     from web.routes import conversations
 
-    monkeypatch.setattr("web.routes.conversations.config.SSE_MAX_SECONDS", 0.5)
     store.queue_message(conversation.id, "plus tard")
     rendered = mocker.spy(conversations, "waiting_bubbles")
     on_the_loop = []
@@ -828,11 +834,12 @@ def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
 
     def signal_the_queue():
         r = _sync_redis()
-        while not r.pubsub_numsub(f"autometa:conv:{conversation.id}")[0][1]:
-            time.sleep(0.01)
+        looks.acquire(timeout=10)
         for _ in range(3):
             r.publish(f"autometa:conv:{conversation.id}", "queue")
-            time.sleep(0.05)
+            looks.acquire(timeout=10)
+        monkeypatch.setattr("web.routes.conversations.config.SSE_MAX_SECONDS", 0)
+        r.publish(f"autometa:conv:{conversation.id}", "update")
         r.close()
 
     t = threading.Thread(target=signal_the_queue, daemon=True)
