@@ -19,7 +19,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.exc import SQLAlchemyError
 
-from web import config, memory_introspect, process_tree, session_sync
+from web import config, engine_limits, memory_introspect, process_tree, session_sync
 from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
 
@@ -149,6 +149,8 @@ class CLIBackend(AgentBackend):
     # Nom lisible du modèle servi par ce backend, réutilisable pour l'affichage. Un backend dérivé
     # sur un autre modèle le surcharge (voir CLIOllamaBackend).
     model_label: str = "Claude"
+    # Seul le compte Claude a des fenêtres d'usage ; un backend dérivé sur un autre modèle n'en relève pas.
+    reports_claude_usage: bool = True
 
     def __init__(self):
         self._processes: dict[str, asyncio.subprocess.Process] = {}
@@ -222,6 +224,7 @@ class CLIBackend(AgentBackend):
         history: list[dict],
         session_id: str | None = None,
         user_email: str | None = None,
+        model: str | None = None,
     ) -> AsyncIterator[AgentMessage]:
         attempts = config.CLI_TRANSIENT_MAX_RETRIES + 1
         for attempt in range(1, attempts + 1):
@@ -238,7 +241,9 @@ class CLIBackend(AgentBackend):
             }
             # Why: fermer ce flux doit fermer la tentative, dont le `finally` arrête le processus et dépose la
             # session ; un `async for` nu la laisserait à une tâche du ramasse-miettes, après la fin du tour.
-            attempt_events = self._run_attempt(conversation_id, message, history, session_id, user_email, outcome)
+            attempt_events = self._run_attempt(
+                conversation_id, message, history, session_id, user_email, outcome, model
+            )
             async with contextlib.aclosing(attempt_events):
                 async for agent_msg in attempt_events:
                     yield agent_msg
@@ -273,6 +278,7 @@ class CLIBackend(AgentBackend):
         session_id: str | None,
         user_email: str | None,
         outcome: dict,
+        model: str | None = None,
     ) -> AsyncIterator[AgentMessage]:
         is_resume = session_id is not None and session_sync.get_session_path(session_id).exists()
         # Why: _build_prompt rend le message seul quand l'historique est vide — le cas « reprise
@@ -329,6 +335,8 @@ class CLIBackend(AgentBackend):
         cmd.extend(self._tool_permission_args())
 
         cmd.extend(self._extra_cmd_args())
+        if model:
+            cmd.extend(["--model", model])
         # Why: `--` ends option parsing so a prompt starting with `-` isn't read as a CLI flag.
         cmd.extend(["-p", "--", prompt])
 
@@ -412,6 +420,9 @@ class CLIBackend(AgentBackend):
                                 first_api_span = None
                         elif event_type in ("tool_result", "user") and turn_span is None:
                             turn_span = tracer.start_span("agent.cli.api_turn", context=process_ctx)
+                        elif event_type == "rate_limit_event" and self.reports_claude_usage:
+                            # Why: en tâche de fond — un Redis muet ferait attendre ce tour.
+                            asyncio.get_running_loop().run_in_executor(None, engine_limits.record_usage, event)
 
                         for agent_msg in self._parse_events(event):
                             logger.debug("Parsed event: %s", agent_msg.type)
@@ -456,6 +467,10 @@ class CLIBackend(AgentBackend):
                         child_span.end()
                 self._processes.pop(conversation_id, None)
                 outcome["memory_kill"] = self._memory_kills.pop(conversation_id, None)
+                # Why: lu et effacé ici, même quand le flux est fermé avant sa fin ; resté, il ferait passer pour une
+                # annulation le prochain arrêt de cette conversation par le système.
+                cancelled = conversation_id in self._cancelled
+                self._cancelled.discard(conversation_id)
                 if process.returncode is None:
                     await self._stop(process)
                 try:
@@ -485,22 +500,24 @@ class CLIBackend(AgentBackend):
             outcome["stderr"] = stderr_str
             outcome["last_events"] = list(last_events)
 
-            # Why: code 0, l'agent a fini normalement ; code négatif, c'est notre SIGTERM (annulation).
-            # Dans les deux cas la phrase n'était pas la limite du CLI, qui sort en code positif.
-            if held_limit is not None and process.returncode <= 0:
+            # Why: le CLI rattrape SIGTERM et sort lui-même en 143, et un shell rend 137 pour un SIGKILL.
+            received = {137: 9, 143: 15}.get(process.returncode, max(-process.returncode, 0))
+
+            # Why: code 0, l'agent a fini normalement ; un signal, on l'a arrêté.
+            # Dans les deux cas la phrase n'était pas la limite du CLI, qui sort de lui-même en erreur.
+            if held_limit is not None and (process.returncode == 0 or received):
                 outcome["usage_limit_reset"] = None
                 yield held_limit
 
-            # Why: a negative code is a signal; ours on cancel or memory guard, otherwise the system (memory) killed it.
-            if process.returncode < 0 and conversation_id not in self._cancelled and outcome["memory_kill"] is None:
-                outcome["killed"] = {"signal": -process.returncode, "memory": memory_introspect.container_memory()}
+            # Why: a signal is ours on cancel or memory guard, otherwise the system (memory, restart) sent it.
+            if received and not cancelled and outcome["memory_kill"] is None:
+                outcome["killed"] = {"signal": received, "memory": memory_introspect.container_memory()}
                 logger.error(
                     "CLI tué par le système : conversation=%s signal=%s memoire_conteneur=%s",
                     conversation_id,
-                    -process.returncode,
+                    received,
                     outcome["killed"]["memory"],
                 )
-            self._cancelled.discard(conversation_id)
 
             if process.returncode != 0:
                 stderr_tail = stderr_str[-2000:] if len(stderr_str) > 2000 else stderr_str
@@ -549,11 +566,17 @@ class CLIBackend(AgentBackend):
                 raw={"stderr": stderr, "code": outcome["exit_code"], "memory_kill": memory},
             )
         if killed := outcome["killed"]:
+            # Why: le noyau à court de mémoire envoie SIGKILL ; SIGTERM est la demande d'arrêt d'un serveur qui s'éteint.
+            cause = (
+                "probablement parce que le serveur redémarrait"
+                if killed["signal"] == signal.SIGTERM
+                else "probablement faute de mémoire dans le conteneur"
+            )
             return AgentMessage(
                 type="error",
                 content=(
                     f"L'agent a été tué par le système (signal {killed['signal']}, {signal_name(killed['signal'])}), "
-                    "probablement faute de mémoire dans le conteneur. Relancez votre demande ; "
+                    f"{cause}. Relancez votre demande ; "
                     "si cela se reproduit, signalez-le à l'équipe."
                 ),
                 raw={"stderr": stderr, "code": outcome["exit_code"], **killed},

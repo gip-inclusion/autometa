@@ -25,10 +25,23 @@ from lib.api_signals import parse_api_signals
 from lib.failure_detection import extract_snippet, find_failure_marker, record_failure
 from lib.tool_taxonomy import classify_tool
 from web.catchup import build_catchup
-from web.engine_limits import limit_key
-from web.stores.turns import BUDGET, CLEAN, FAILED, LIMIT, LOST, REFUSED, SHUTDOWN, STOPPED, Turn
+from web.engine_limits import claude_usage, limit_key
+from web.stores.turns import (
+    BUDGET,
+    CLEAN,
+    EMPTY,
+    FAILED,
+    LIMIT,
+    LOST,
+    MEMORY,
+    REFUSED,
+    SHUTDOWN,
+    STOPPED,
+    UNEXPECTED_ERROR,
+    Turn,
+)
 
-from . import complexity, config, memory_guard, session_sync, uploads
+from . import complexity, config, memory_guard, memory_introspect, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -43,6 +56,15 @@ logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
 PREFIX = "autometa"
+
+BUSY_MODEL_NOTICE = (
+    "L'usage de Claude est élevé : cette conversation utilise Sonnet, un modèle plus léger. "
+    "Vérifiez les chiffres importants."
+)
+REROUTED_BUSY_MODEL_NOTICE = (
+    "La limite d'usage de Claude est atteinte : un modèle de secours répond en attendant, puis cette conversation "
+    "utilisera Sonnet, un modèle plus léger. Vérifiez les chiffres importants."
+)
 
 
 def schema_ready() -> bool:
@@ -60,6 +82,7 @@ class EngineTurn:
     session_id: str
     history: list[dict]
     question_id: int
+    model: str | None = None
 
 
 @dataclass
@@ -80,22 +103,29 @@ class Running:
 
 @dataclass
 class StreamEnd:
-    """Comment le flux d'un moteur a fini : allé au bout, sans erreur, et la limite qu'il a pu atteindre."""
+    """Comment le flux d'un moteur a fini : allé au bout, sans erreur, avec une réponse, et la limite atteinte."""
 
     completed: bool
     status: str
     limit_reset: str | None = None
     limit_message: str | None = None
+    answered: bool = True
+    note: str | None = None
+    memory_killed: bool = False
 
 
 def turn_outcome(end: StreamEnd) -> str:
     """Comment un tour a fini, d'après la fin du flux de son moteur ; seule une fin propre fait partir la file."""
     if end.limit_reset is not None:
         return LIMIT
+    if end.memory_killed:
+        return MEMORY
     if end.status != "ok":
         return FAILED
     # Why: le budget d'outils sort du flux avant sa fin — un tour arrêté là n'est pas fini.
-    return CLEAN if end.completed else BUDGET
+    if not end.completed:
+        return BUDGET
+    return CLEAN if end.answered else EMPTY
 
 
 async def woken(event: asyncio.Event, timeout: float) -> bool:
@@ -295,13 +325,37 @@ class TaskRunner:
         await pubsub.subscribe(f"{PREFIX}:conv:{conv_id}")
         return pubsub
 
+    def has_room(self) -> bool:
+        """Vrai si un tour de plus peut partir : sous le plafond et, si un autre joue déjà, avec assez de mémoire."""
+        if len(self._running) >= config.MAX_CONCURRENT_AGENTS:
+            return False
+        pressure = memory_introspect.container_pressure() if self._running else None
+        if pressure is None:
+            return True
+        used, limit = pressure
+        guard = limit * config.MEMORY_GUARD_THRESHOLD
+        # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
+        # fixes que la mémoire remplace ; un de plus n'attend que si les 230 Mio que prend un agent à son démarrage
+        # menaient au seuil où le garde-fou tue le plus gros, donc le tour d'une autre personne.
+        if len(self._running) < 4 and limit > 1536 * memory_guard.MIB:
+            return used + 230 * memory_guard.MIB < guard
+        # Why: un agent prend jusqu'à 380 Mio (mesuré le 25/12/2026), par à-coups : son démarrage, puis chaque outil
+        # qu'il lance. Un tour garde donc la part que son agent n'occupe pas encore ; toute, si son moteur n'a pas de
+        # processus (en préparation, passage au secours, CLI relancé), sinon des agents légers grossiraient ensemble
+        # jusqu'au seuil où le garde-fou en tue un.
+        agent = 380 * memory_guard.MIB
+        taken = {conv: size for size, _, conv in memory_guard.agents([get_agent(name) for name in engines()])}
+        playing = [running.turn.conversation_id for running in self._running.values()]
+        expected = used + sum(max(0, agent - taken.get(conv, 0)) for conv in playing)
+        return expected < limit * 0.70 and expected + agent < guard
+
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
         while True:
             try:
                 self._wake.clear()
                 turn = None
-                if len(self._running) < config.MAX_CONCURRENT_AGENTS:
+                if self.has_room():
                     # Why: un tour arrêté peut mettre quelques secondes à lâcher son moteur ; le tour suivant de
                     # la même conversation attend ici qu'il l'ait fait, pour ne jamais en avoir deux à la fois.
                     busy = [running.turn.conversation_id for running in self._running.values()]
@@ -392,26 +446,27 @@ class TaskRunner:
             # Why: alerte best-effort — une panne Redis/Slack ne doit pas casser la boucle consumer.
             logger.exception("usage-limit Slack alert failed")
 
-    async def _maybe_alert_complexity(self, conv_id: str):
+    def _complexity_note(self, conv_id: str) -> str | None:
+        """L'alerte à écrire sous une réponse si la conversation vient de se révéler complexe, une seule fois."""
         # Why: best-effort suggestion — a failure here must never turn a successful turn into an error.
         try:
             conv = store.get_conversation(conv_id, include_messages=True)
             if not conv or complexity.already_alerted(conv.messages):
-                return
+                return None
             reasons = complexity.evaluate(conv.messages)
             if not reasons:
-                return
+                return None
             logger.info("Conversation %s jugée complexe (%s)", conv_id, ", ".join(reasons))
-            store.add_message(conv_id, "assistant", complexity.ALERT_MESSAGE)
-            await self.notify(conv_id)
+            return complexity.ALERT_MESSAGE
         except Exception:
             logger.exception("complexity alert failed (conv=%s)", conv_id)
+            return None
 
     async def _run_turn(self, running: Running):
         turn = running.turn
         conversation_id = turn.conversation_id
         fallback = config.AGENT_FALLBACK_BACKEND
-        outcome, note = FAILED, "*Une erreur s'est produite, merci de réessayer.*"
+        outcome, note = FAILED, UNEXPECTED_ERROR
 
         try:
             # Why: le disque des serveurs est vidé à chaque redémarrage, et l'agent lit les pièces jointes par leur chemin ;
@@ -419,6 +474,8 @@ class TaskRunner:
             await asyncio.to_thread(uploads.restore_conversation_files, conversation_id)
             engine = await asyncio.to_thread(prepare_turn, conversation_id, await pick_backend(), turn.question_id)
             may_reroute = bool(fallback) and engine.backend != fallback and not await is_limited(fallback)
+            if await asyncio.to_thread(open_on_busy_model, conversation_id, engine):
+                await self.notify(conversation_id)
             # Why: Arrêter a pu clore le tour pendant sa préparation ; son moteur ne démarre alors pas.
             if running.revoked:
                 return
@@ -437,13 +494,28 @@ class TaskRunner:
                         "agent.limit_reset": end.limit_reset,
                     },
                 )
+                # Why: avant le contrôle d'Arrêter — un tour arrêté ici a bien atteint la limite, et le suivant ira au secours.
+                if engine.model:
+                    await asyncio.to_thread(
+                        store.rewrite_model_notice, conversation_id, turn.question_id, REROUTED_BUSY_MODEL_NOTICE
+                    )
                 engine = await asyncio.to_thread(prepare_turn, conversation_id, fallback, turn.question_id)
                 # Why: gate strict — Arrêter a déjà clos le tour et affiché « Interrompu » ; rejouer ici
                 # streamerait une réponse dans un tour abandonné.
                 if running.revoked:
                     return
                 end = await self._stream_turn(running, engine, final=True)
-            outcome, note = turn_outcome(end), None
+            outcome, note = turn_outcome(end), end.note
+            if outcome == EMPTY:
+                # Why: le skill save_report écrit la carte du rapport dans le fil pendant le tour ; livré sans phrase
+                # de conclusion, un rapport est une réponse.
+                written = await asyncio.to_thread(store.get_message_kinds, conversation_id)
+                if any(kind == "report" and message_id > turn.question_id for message_id, kind in written):
+                    outcome = CLEAN
+            if outcome == EMPTY:
+                note = "*L'agent a terminé sans écrire de réponse.*"
+            elif outcome in (CLEAN, BUDGET):
+                note = "\n\n".join(filter(None, (note, self._complexity_note(conversation_id)))) or None
         except asyncio.CancelledError:
             outcome, note = SHUTDOWN, "*Interrompu (redémarrage serveur).*"
             raise
@@ -503,7 +575,10 @@ class TaskRunner:
         agent_status = "ok"
         limit_reset: str | None = None
         limit_message: str | None = None
+        notes: list[str] = []
+        memory_killed = False
         completed = False
+        summarised = False
         relaying = False
         run_usage = RunUsage()
 
@@ -539,6 +614,7 @@ class TaskRunner:
                 history=turn.history,
                 session_id=turn.session_id,
                 user_email=user_email,
+                model=turn.model,
             )
             try:
                 async for event in stream:
@@ -574,13 +650,10 @@ class TaskRunner:
                                     level="warning",
                                 )
                                 await backend.cancel(conversation_id)
-                                store.add_message(
-                                    conversation_id,
-                                    "assistant",
+                                notes.append(
                                     f"*Budget de {config.MAX_TOOL_CALLS} appels d'outils dépassé "
-                                    "— arrêt automatique. Relancez avec une question plus ciblée.*",
+                                    "— arrêt automatique. Relancez avec une question plus ciblée.*"
                                 )
-                                await self.notify(conversation_id)
                                 break
                             _close_tool_log()
                             tool_spans.pop()
@@ -617,6 +690,9 @@ class TaskRunner:
                                 conversation_id, "system", json.dumps({"subtype": "status", "status": status})
                             )
                             await self.notify(conversation_id)
+                        # Why: un /compact demandé par la personne ne rend aucun texte ; il a pourtant fait son travail.
+                        if (event.raw.get("compact_metadata") or {}).get("trigger") == "manual":
+                            summarised = True
                         _log_relay(conversation_id, event.raw, turn.backend)
                         if event.raw.get("type") == "result" and event.raw.get("usage"):
                             _record_thinking_tail(conversation_id, event.raw["usage"], run_usage, turn.backend)
@@ -637,12 +713,10 @@ class TaskRunner:
                             await self.notify(conversation_id)
 
                     elif event.type == "error":
-                        store.add_message(
-                            conversation_id,
-                            "assistant",
-                            f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*",
-                        )
-                        await self.notify(conversation_id)
+                        said = f"*Une erreur est survenue côté agent : {str(event.content)[:500]}*"
+                        if said not in notes:
+                            notes.append(said)
+                        memory_killed = memory_killed or event.raw.get("memory_kill") is not None
                         agent_status = "error"
 
                     # Why: raw holds the full CLI JSON event — can be MBs for tool results
@@ -658,10 +732,6 @@ class TaskRunner:
                 if full_response:
                     _check_failure(conversation_id, full_response)
 
-                # Why: un tour repris (Arrêter) a déjà son « Interrompu » ; rien ne s'écrit plus sous lui.
-                if not running.revoked:
-                    await self._maybe_alert_complexity(conversation_id)
-
                 span.set_status(Status(StatusCode.OK))
 
             # Why: top-level agent error handler — the turn ends as failed, its task never crashes.
@@ -669,7 +739,7 @@ class TaskRunner:
                 logger.exception("Agent error for %s", conversation_id)
                 span.set_status(Status(StatusCode.ERROR))
                 sentry_sdk.capture_exception()
-                agent_status = "error"
+                agent_status, notes = "error", notes or [UNEXPECTED_ERROR]
             finally:
                 try:
                     _close_tool_log()
@@ -700,7 +770,9 @@ class TaskRunner:
                     # pour que le tour suivant de la conversation ne démarre jamais sous ce rangement.
                     await stream.aclose()
 
-        return StreamEnd(completed, agent_status, limit_reset, limit_message)
+        answered = summarised or bool("".join(all_assistant_texts).strip())
+        note = "\n\n".join(notes) or None
+        return StreamEnd(completed, agent_status, limit_reset, limit_message, answered, note, memory_killed)
 
 
 def _serialize_tool_event(event, conversation_id: str, user_email: str | None) -> str:
@@ -896,7 +968,7 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], question_id)
+        return EngineTurn(backend, session_id, [], question_id, state["model"])
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -920,7 +992,20 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, question_id)
+    return EngineTurn(backend, session_id, history, question_id, state["model"])
+
+
+def open_on_busy_model(conv_id: str, engine: EngineTurn) -> int | None:
+    """Démarre une conversation neuve sur Sonnet quand l'usage de Claude est haut ; rend l'avis qui le dit dans le fil."""
+    if engine.backend != "cli" or not claude_usage().opens_on_busy_model:
+        return None
+    # Why: écrit avant le premier tour — une conversation reprise après un redémarrage garde son modèle.
+    notice_id = store.open_on_model(
+        conv_id, engine.backend, "sonnet", engine.session_id, engine.question_id, BUSY_MODEL_NOTICE
+    )
+    if notice_id:
+        engine.model = "sonnet"
+    return notice_id
 
 
 runner = TaskRunner()
