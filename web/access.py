@@ -158,6 +158,8 @@ RULES: dict[tuple[str, str], Callable[..., bool]] = {
     ("read", "agent"): signed_in,
     # Why: toute personne décide d'un envoi ; celle dont ce n'est pas l'agent est avertie avant (agent_delivery.warning).
     ("decide", "delivery"): signed_in,
+    # Why: la proposition dit à qui elle est faite ; memories.decide refuse toute autre personne.
+    ("decide", "memory"): signed_in,
     ("read", "source"): signed_in,
     ("read", "tag_manager"): signed_in,
     ("run", "query"): signed_in,

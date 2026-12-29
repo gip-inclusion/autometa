@@ -5,6 +5,8 @@ import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 
+from web import memories
+
 from .base import AgentBackend, AgentMessage
 
 
@@ -18,7 +20,7 @@ async def stopped(stop: asyncio.Event, timeout: float) -> bool:
 
 
 class FakeBackend(AgentBackend):
-    """Répond sans modèle selon [tools:N], [slow:N], [hang], [error], [limit], [silent], [who] ; sinon une réponse factice."""
+    """Répond sans modèle selon [tools:N], [slow:N], [hang], [error], [limit], [silent], [who], [memory] ; sinon une réponse factice."""
 
     def __init__(self):
         self._stops: dict[str, asyncio.Event] = {}
@@ -35,7 +37,7 @@ class FakeBackend(AgentBackend):
         stop = self._stops[conversation_id] = asyncio.Event()
         markers = {
             name: int(count or 1)
-            for name, count in re.findall(r"\[(slow|tools|error|limit|hang|silent|who)(?::(\d+))?\]", message)
+            for name, count in re.findall(r"\[(slow|tools|error|limit|hang|silent|who|memory)(?::(\d+))?\]", message)
         }
         try:
             for i in range(markers.get("tools", 0)):
@@ -48,6 +50,9 @@ class FakeBackend(AgentBackend):
             if "hang" in markers:
                 await stop.wait()
                 return
+            if "memory" in markers:
+                said = memories.Change("add", section="other", text=message.replace("[memory]", ""))
+                await asyncio.to_thread(memories.change, conversation_id, user_email, said, False)
             if "error" in markers:
                 yield AgentMessage(type="error", content="Erreur factice.")
             elif "limit" in markers:

@@ -50,6 +50,7 @@ THREAD_KINDS = (
     "slack_context",
     "dashboard_context",
     "dashboard_target",
+    "memory_proposal",
 )
 # Ce que porte, à la place d'une adresse, la ligne unique des membres venus ensemble d'un canal privé Slack.
 FROM_CHANNEL = "slack-channel"
@@ -1120,13 +1121,19 @@ class ConversationsMixin:
             return [model_to_message(m) for m in models]
 
     def get_last_message_role(self, conversation_id: str) -> Optional[str]:
-        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableaux de bord ouvert ou choisis, avis de modèle)."""
+        """Le type du dernier message, sans ce qui accompagne une question (lignes des membres, tableaux de bord, carte de mémoire, avis de modèle)."""
         with get_db() as session:
             m = session.scalars(
                 select(MsgModel)
                 .where(
                     MsgModel.conversation_id == conversation_id,
-                    MsgModel.type.not_in((*MEMBER_LINES, "dashboard_context", "dashboard_target", "model_notice")),
+                    MsgModel.type.not_in((
+                        *MEMBER_LINES,
+                        "dashboard_context",
+                        "dashboard_target",
+                        "memory_proposal",
+                        "model_notice",
+                    )),
                 )
                 .order_by(MsgModel.id.desc())
                 .limit(1)

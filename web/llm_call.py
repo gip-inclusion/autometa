@@ -1,5 +1,6 @@
 """`claude --print` one-shot pour complétions courtes (titres, tags)."""
 
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -27,6 +28,9 @@ def llm_call(prompt: str, *, model: str | None = None, timeout: float = 60.0) ->
             text=True,
             timeout=timeout,
             cwd=str(CWD),
+            # Why: transmission de l'environnement complet, pas une lecture de configuration ; les notes que Claude Code
+            # prend de lui-même sont communes à toutes les personnes.
+            env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},  # noqa: TID251
         )
     except subprocess.TimeoutExpired as exc:
         raise LLMError("Claude CLI timed out") from exc

@@ -166,6 +166,26 @@ privée que la personne du tour lit seule : ce qu'il écrit reste dans la conver
 Ce n'est pas une barrière contre l'agent lui-même, qui a la base à sa portée, ni contre un tableau de bord servi
 sous `/interactive/`, dont le code tourne au nom de qui l'ouvre.
 
+## Mémoire
+
+Chaque personne a une mémoire : des souvenirs d'une phrase, dans la table `memories`, que l'agent reçoit à chacun de
+ses messages sur le site. Les règles vivent dans `web/memories.py`, les consignes de l'agent dans `prompts/memory*.md`.
+
+- **Seule la personne écrit dans sa mémoire.** Un message qui commence par `/my_memory` écrit directement, par le skill
+  du même nom ; le reste passe par une carte (table `memory_proposals`, message de type `memory_proposal`) qu'elle
+  garde ou ignore. Un admin n'y a pas plus de droit.
+- **Le texte d'une carte n'est montré qu'à la personne concernée.** Les autres lecteurs de la conversation n'en voient
+  que l'état.
+- **Une conversation née sur Slack n'a pas de mémoire**, même reprise sur le site.
+- **Taille** : 300 caractères par souvenir, 4 000 en tout, avertissement à partir de 3 600. Un souvenir échu ne compte
+  plus et n'est plus transmis. Deux adresses fusionnées par `rename` gardent tous leurs souvenirs, même au-delà.
+- **Doublons** : un modèle compare le sens de chaque nouveau souvenir à ceux qui valent. S'il ne répond pas, seul un
+  texte identique est refusé.
+- **Journaux** : le contenu de la mémoire n'y entre pas. Une erreur de base de données qui le citerait n'y laisse que
+  son nom ; l'alerte d'un tour qui échoue nomme les derniers événements de l'agent sans les citer (la conversation se
+  relit par son identifiant), et Sentry ne reçoit plus les variables de la pile d'appels.
+- La mémoire automatique de Claude Code, commune à toutes les personnes d'un serveur, est coupée par le code.
+
 ## Qui peut faire quoi
 
 Tout se lit dans `web/access.py` : une table `RULES` dont chaque ligne associe un geste sur une chose à qui peut le

@@ -3152,6 +3152,39 @@ body.has-sidebar {
   font-weight: 500;
 }
 
+/* A change of memory the agent proposes, in the thread */
+.event-memory_proposal {
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+
+.memory-card {
+  max-width: 34rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.memory-card p {
+  margin: 0 0 0.5rem;
+}
+
+.memory-card p:last-child {
+  margin-bottom: 0;
+}
+
+.memory-card-title {
+  font-weight: 500;
+}
+
+.memory-card-state,
+.memory-card small {
+  color: var(--bs-gray-700);
+}
+
 /* Sidebar conversation list */
 .sidebar-conversations {
   margin-top: 1rem;

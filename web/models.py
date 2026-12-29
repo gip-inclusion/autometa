@@ -1,12 +1,13 @@
 """SQLAlchemy models — single source of truth for the database schema."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -920,3 +921,49 @@ class AuditCriterion(Base):
     about_content: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     added_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     added_by: Mapped[str] = mapped_column(Text, nullable=False, server_default="", info=EMAIL)
+
+
+class Memory(Base):
+    """Ce qu'une personne veut qu'Autometa sache d'elle, une phrase par ligne ; écrit ou accepté par elle seule."""
+
+    __tablename__ = "memories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
+    # Une clé de web.memories.SECTIONS.
+    section: Mapped[str] = mapped_column(Text, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Why: le dernier jour où le souvenir vaut, à l'heure de Paris.
+    expires_at: Mapped[date | None] = mapped_column(Date)
+
+    __table_args__ = (Index("idx_memories_email", "email"),)
+
+
+class MemoryProposal(Base):
+    """Un changement de mémoire que l'agent propose dans une conversation : sa carte, que la personne garde ou ignore."""
+
+    __tablename__ = "memory_proposals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    # Why: unique — une réponse porte au plus une carte.
+    turn_id: Mapped[int] = mapped_column(ForeignKey("turns.id", ondelete="CASCADE"), nullable=False, unique=True)
+    proposed_to: Mapped[str] = mapped_column(Text, nullable=False, info=EMAIL)
+    # add, replace, remove
+    operation: Mapped[str] = mapped_column(Text, nullable=False)
+    # Why: sans clé étrangère — le souvenir visé peut être supprimé avant la décision ; la carte le dit alors.
+    memory_id: Mapped[int | None] = mapped_column(Integer)
+    section: Mapped[str | None] = mapped_column(Text)
+    text: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[date | None] = mapped_column(Date)
+    # pending, kept, ignored, failed
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (Index("idx_memory_proposals_conversation", "conversation_id"),)
