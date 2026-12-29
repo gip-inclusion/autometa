@@ -75,8 +75,9 @@ def test_dod_5_a_replacement_and_a_removal_name_the_memory_they_change(desk, cli
     desk.says("oublie mon rôle", conv=conv)
     removal = proposed(desk, "propose-remove", memory_id)
     assert "Responsable data" in card(conv) and held() == ["Responsable data"]
-    click(client, removal)
+    answer = click(client, removal).text
     assert held() == []
+    assert "Retiré de la mémoire" in answer and "Gardé" not in answer
 
 
 def test_dod_5_ignoring_saves_nothing(desk, client):

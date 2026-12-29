@@ -3182,7 +3182,7 @@ body.has-sidebar {
 
 .memory-card-state,
 .memory-card small {
-  color: var(--bs-gray-700);
+  color: var(--bs-gray-800);
 }
 
 /* Sidebar conversation list */

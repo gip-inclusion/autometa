@@ -83,6 +83,23 @@ def test_dod_3_in_a_shared_conversation_each_message_carries_only_its_author_s_m
     assert ROLE not in bob and "Développeur Dora" in bob
 
 
+@pytest.mark.parametrize("backend", [CLIBackend, CLIOllamaBackend])
+@pytest.mark.parametrize("resumed", [False, True])
+def test_dod_3_a_resumed_conversation_never_replays_the_memory_of_its_first_message(mocker, tmp_path, backend, resumed):
+    captured = patch_cli(mocker, tmp_path)
+    mocker.patch("web.agents.cli.session_sync.get_session_path").return_value.exists.return_value = resumed
+
+    async def turn():
+        async for _ in backend().send_message("c1", message="q", history=[], session_id="s1"):
+            pass
+
+    asyncio.run(turn())
+
+    cmd = captured["cmd"]
+    assert ("--resume" in cmd) is resumed
+    assert cmd[cmd.index("--system-prompt-snapshot") + 1] == "off"
+
+
 @pytest.mark.integration
 def test_dod_4_in_a_conversation_born_on_slack_the_agent_gets_no_memory(desk, told):
     put(ROLE)

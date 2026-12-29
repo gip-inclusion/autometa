@@ -351,6 +351,8 @@ def memory_card(card: dict | None) -> Markup:
         )
     else:
         state = DECIDED.get(card["status"]) or f"Impossible : {card['reason']}"
+        if (card["operation"], card["status"]) == ("remove", "kept"):
+            state = "Retiré de la mémoire"
         lines.append(Markup('<p class="memory-card-state">{}</p>').format(state))
     return Markup('<div class="memory-card">{}</div>').format(Markup().join(lines))
 

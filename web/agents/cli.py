@@ -352,6 +352,9 @@ class CLIBackend(AgentBackend):
                 context.append(f"\n{memory}")
         if context:
             cmd.extend(["--append-system-prompt", "\n".join(context)])
+        # Why: par défaut, une reprise rejoue le prompt système du premier message ; dans une conversation à plusieurs,
+        # l'agent recevrait l'adresse et la mémoire de quelqu'un d'autre que l'auteur du message.
+        cmd.extend(["--system-prompt-snapshot", "off"])
 
         cmd.extend(self._tool_permission_args())
 
