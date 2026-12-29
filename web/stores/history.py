@@ -157,14 +157,14 @@ class HistoryMixin:
         with get_db() as session:
             return session.execute(stmt.order_by(numbered.c.position)).all()
 
-    def list_titles_before(self, user_id: str, conv_id: str, limit: int, before: datetime | None = None) -> list:
-        """Dernières conversations de la personne ouvertes avant `before`, ou avant celle-ci : date, identifiant, titre."""
+    def list_titles_before(self, user_id: str, conv_id: str, limit: int) -> list:
+        """Dernières conversations de la personne ouvertes avant celle-ci : date, identifiant, titre."""
         opened = select(ConvModel.created_at).where(ConvModel.id == conv_id).scalar_subquery()
         with get_db() as session:
             session.execute(STATEMENT_TIMEOUT)
             return session.execute(
                 select(ConvModel.created_at, ConvModel.id, ConvModel.title)
-                .where(tellable(session, user_id, conv_id), ConvModel.created_at < (before or opened))
+                .where(tellable(session, user_id, conv_id), ConvModel.created_at < opened)
                 .order_by(ConvModel.created_at.desc())
                 .limit(limit)
             ).all()

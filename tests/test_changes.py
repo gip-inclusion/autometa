@@ -334,6 +334,26 @@ def test_a_private_title_is_never_told_even_where_its_owner_is_alone(sends, cloc
     assert [title for title in titles if title in received(sends)] == expected
 
 
+def test_who_is_given_their_conversations_afresh_sees_the_one_they_last_wrote_in_first(sends, clock):
+    resumed = other("Reprise", owner=BOB)
+    for n in range(15):
+        clock.wait(minutes=1)
+        other(f"n{n}", owner=BOB)
+    conv_id = begun()
+    clock.wait(days=1)
+    store.add_message(resumed, "user", "Suite")
+    dated()
+    clock.wait(minutes=1)
+
+    ask(conv_id, author=BOB)
+
+    listed = [line for line in received(sends).splitlines() if "/c/" in line]
+    assert listed[0] == f'  - 2026-12-16  /c/{resumed}  "Reprise"'
+    assert len(listed) == 15
+    assert '"n0"' not in received(sends)
+    assert "de plus" not in received(sends)
+
+
 @pytest.mark.parametrize("author, expected", [(ALICE, QUESTION), (BOB, note(writer(BOB)))])
 def test_a_conversation_born_on_slack_is_told_its_writer_but_no_title(sends, clock, author, expected):
     conv_id = begun(slack_thread=("C0123456789", "1765000000.000100"))

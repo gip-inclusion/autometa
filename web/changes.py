@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -28,13 +28,11 @@ def titled(at: datetime, conv_id: str, title: str | None) -> str:
 
 def conversations(conv: Conversation, author: str, since: datetime | None) -> list[str]:
     """Les autres conversations de la personne ouvertes ou reprises depuis `since` ; ses récentes si rien ne lui a été dit."""
-    if since is None:
-        found, others = store.list_titles_before(author, conv.id, limit=15, before=utcnow()), 0
-    else:
-        found = store.list_titles_since(author, conv.id, since, limit=10)
-        others = found[0].total - len(found) if found else 0
+    ever = datetime.fromtimestamp(0, timezone.utc)
+    found = store.list_titles_since(author, conv.id, since or ever, limit=10 if since else 15)
     if not found:
         return []
+    others = found[0].total - len(found) if since else 0
     listed = [f"  {titled(at, conv_id, title)}" for at, conv_id, title, *_ in found]
     if others:
         listed.append(f"  - et {others} de plus")
