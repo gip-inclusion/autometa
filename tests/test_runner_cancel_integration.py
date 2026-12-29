@@ -53,10 +53,57 @@ def test_a_turn_stopped_through_another_process_is_revoked_at_the_next_heartbeat
     assert not backend.is_running(conv_id)
     assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
         ("user", "[hang] q0"),
-        ("assistant", "*Interrompu.*"),
+        ("assistant", "\n\n*Interrompu.*\n\n"),
     ]
     with get_db() as session:
         assert session.scalars(select(Turn.outcome).where(Turn.conversation_id == conv_id)).all() == ["stopped"]
+
+
+class ReportingBackend(FakeBackend):
+    """Un moteur qui enregistre un rapport dans le fil, comme le skill `save_report`, puis joue le message."""
+
+    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None, model=None):
+        if "[report]" in message:
+            store.add_message(conversation_id, "report", '{"report_id": 1, "title": "Bilan"}')
+        async for event in super().send_message(conversation_id, message, history, session_id, user_email, model):
+            yield event
+
+
+@pytest.mark.parametrize(
+    ("asked", "outcomes", "kinds"),
+    [
+        (["[report] [silent] q0"], ["clean"], ["user", "report"]),
+        (["[report] q0", "[silent] q1"], ["clean", "empty"], ["user", "report", "assistant", "user", "assistant"]),
+        (["[report] [error] q0"], ["failed"], ["user", "report", "assistant"]),
+    ],
+    ids=["rapport-seul", "rapport-du-tour-d-avant", "rapport-puis-erreur"],
+)
+def test_a_turn_that_saved_a_report_without_a_word_is_answered(mocker, asked, outcomes, kinds):
+    truncate_all_tables()
+    mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.get_agent", return_value=ReportingBackend())
+    conv_id = store.create_conversation(user_id="alice@example.com").id
+    runner = TaskRunner()
+
+    async def scenario():
+        consumer = asyncio.create_task(runner._consumer_loop())
+        for text in asked:
+            question = store.start_turn(conv_id, text)
+            await runner.submit(conv_id, question.id, text)
+            async with asyncio.timeout(10):
+                while store.get_conversation(conv_id, include_messages=False).needs_response:
+                    await asyncio.sleep(0.02)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    with get_db() as session:
+        played = session.scalars(select(Turn.outcome).where(Turn.conversation_id == conv_id).order_by(Turn.id)).all()
+    assert (played, [m.type for m in store.get_conversation(conv_id).messages]) == (outcomes, kinds)
+    assert store.left_unanswered(conv_id) == (outcomes[-1] != "clean")
 
 
 def test_a_resend_after_such_a_stop_is_played_only_once_the_stopped_engine_has_let_go(mocker):
@@ -109,7 +156,7 @@ class LingeringBackend(FakeBackend):
         super().__init__()
         self.seen: list[tuple[str, str]] = []
 
-    async def _run_attempt(self, conversation_id, message, history, session_id, user_email, outcome):
+    async def _run_attempt(self, conversation_id, message, history, session_id, user_email, outcome, model):
         self.seen.append(("start", message))
         try:
             async for event in FakeBackend.send_message(
@@ -203,7 +250,7 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
     assert [call.kwargs["message"] for call in started.call_args_list] == ["q1"]
     assert [(m.type, m.content) for m in store.get_conversation(conv_id).messages] == [
         ("user", "[hang] q0"),
-        ("assistant", "*Interrompu.*"),
+        ("assistant", "\n\n*Interrompu.*\n\n"),
         ("user", "q1"),
         ("assistant", "Réponse factice : q1"),
     ]
@@ -212,7 +259,7 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
 class Chatty(FakeBackend):
     """Un moteur qui appelle des outils sans fin, un à chaque passage de la boucle, jusqu'à son arrêt."""
 
-    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None):
+    async def send_message(self, conversation_id, message, history, session_id=None, user_email=None, model=None):
         stop = self._stops[conversation_id] = asyncio.Event()
         try:
             while not stop.is_set():
@@ -248,7 +295,7 @@ def test_nothing_is_written_under_the_stop_note_when_this_process_runs_the_turn(
 
     asyncio.run(scenario())
 
-    assert store.get_conversation(conv_id).messages[-1].content == "*Interrompu.*"
+    assert store.get_conversation(conv_id).messages[-1].content == "\n\n*Interrompu.*\n\n"
 
 
 def stop_closing(mocker, effect):
@@ -297,7 +344,7 @@ def test_a_turn_reaching_its_own_close_before_a_slow_stop_ends_interrupted(mocke
         return stopped
 
     assert asyncio.run(scenario()) is True
-    assert ends(conv_id) == (["stopped"], "*Interrompu.*")
+    assert ends(conv_id) == (["stopped"], "\n\n*Interrompu.*\n\n")
 
 
 def database_down():
@@ -341,7 +388,7 @@ def test_a_turn_stopped_while_it_prepares_ends_interrupted_whoever_closes_it(moc
 
     asyncio.run(scenario())
 
-    assert ends(conv_id) == (["stopped"], "*Interrompu.*")
+    assert ends(conv_id) == (["stopped"], "\n\n*Interrompu.*\n\n")
 
 
 def test_a_stale_stop_naming_a_turn_already_stopped_is_told_nothing_runs(mocker):

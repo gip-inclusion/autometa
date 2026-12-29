@@ -1,7 +1,7 @@
 /**
  * Autometa Chat Interface
  * Init, uploads, auth, htmx event wiring.
- * Depends on: utils.js, actions.js, render.js, stream.js
+ * Depends on: utils.js, actions.js, render.js, stream.js, dashboard-panel.js
  */
 
 // File upload state
@@ -135,6 +135,7 @@ function initChat() {
   // Fork button and sidebar work on all conversation pages (including readonly)
   initForkButton();
   initActionsSidebar();
+  initDashboardPanel();
 
   const input = document.getElementById('chatInput');
   const sendBtn = document.getElementById('chatSendBtn');
@@ -547,17 +548,15 @@ function updatePendingFilesUI() {
 
   if (pendingFiles.length === 0) {
     container.innerHTML = '';
-    container.style.display = 'none';
     return;
   }
 
-  container.style.display = 'flex';
   container.innerHTML = pendingFiles
     .map(
       (file, index) => `
     <div class="pending-file" data-index="${index}">
       <i class="ri-file-line"></i>
-      <span class="pending-file-name" title="${escapeHtml(file.name)}">${escapeHtml(truncateFilename(file.name))}</span>
+      <span class="pending-file-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
       <span class="pending-file-size">(${formatFileSize(file.size)})</span>
       <button type="button" class="pending-file-remove" onclick="removePendingFile(${index})" title="Supprimer">
         <i class="ri-close-line"></i>

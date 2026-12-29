@@ -162,6 +162,13 @@ def test_the_option_to_see_every_conversation_says_whether_it_is_on(client, quer
     assert ('type="checkbox" checked' in box) is checked
 
 
+def test_the_option_is_named_private_conversations_and_marked_for_admins(client):
+    box = page(client, "/conversations", ADMIN).split('id="everyConversation"')[1].split("</label>")[0]
+
+    assert "Conversations privées" in box
+    assert '<span class="badge badge-xs bg-secondary">ADMIN</span>' in box
+
+
 # 2. La recherche par mots
 
 

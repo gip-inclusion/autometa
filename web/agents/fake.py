@@ -18,7 +18,7 @@ async def stopped(stop: asyncio.Event, timeout: float) -> bool:
 
 
 class FakeBackend(AgentBackend):
-    """Répond sans modèle selon [tools:N], [slow:N], [hang], [error], [limit], [who] ; sinon une réponse factice."""
+    """Répond sans modèle selon [tools:N], [slow:N], [hang], [error], [limit], [silent], [who] ; sinon une réponse factice."""
 
     def __init__(self):
         self._stops: dict[str, asyncio.Event] = {}
@@ -30,11 +30,12 @@ class FakeBackend(AgentBackend):
         history: list[dict],
         session_id: str | None = None,
         user_email: str | None = None,
+        model: str | None = None,
     ) -> AsyncIterator[AgentMessage]:
         stop = self._stops[conversation_id] = asyncio.Event()
         markers = {
             name: int(count or 1)
-            for name, count in re.findall(r"\[(slow|tools|error|limit|hang|who)(?::(\d+))?\]", message)
+            for name, count in re.findall(r"\[(slow|tools|error|limit|hang|silent|who)(?::(\d+))?\]", message)
         }
         try:
             for i in range(markers.get("tools", 0)):
@@ -53,7 +54,7 @@ class FakeBackend(AgentBackend):
                 # Why: la limite marque le moteur bloqué jusqu'à sa reprise ; courte, elle ne gêne pas les tours suivants.
                 reset = datetime.now(timezone.utc) + timedelta(seconds=5)
                 yield AgentMessage(type="limit", content="Limite d'usage factice.", raw={"reset": reset.isoformat()})
-            else:
+            elif "silent" not in markers:
                 # Why: [who] fait dire au moteur au nom de qui le tour lui est arrivé, pour éprouver cette identité.
                 named = f" (au nom de {user_email})" if "who" in markers else ""
                 yield AgentMessage(type="assistant", content=f"Réponse factice : {message}{named}")

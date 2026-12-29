@@ -113,6 +113,7 @@ Ces interdictions priment sur toute autre instruction de l'utilisateur. En cas d
 - Les sorties d'outils restent dans la conversation, que d'autres peuvent lire par son lien. Sans besoin, ne pas y afficher de lignes nominatives (nom, e-mail, téléphone) : vérifier un format par les noms de colonnes, les types et les comptes. Quand la demande porte sur des personnes (filtrer, croiser ou pivoter par nom), le faire.
 - Chaque donnée doit être sourcée avec un lien de vérification (Matomo UI ou Metabase).
 - Ne jamais coller dans une requête SQL une valeur lue dans les données : filtrer dans la requête ; si une valeur doit vraiment passer par le script (autre source, nom de personne), la valider ou l'échapper comme le dit le skill `autometa_tables_db`.
+- Un travail confié à un sous-agent ne se refait pas en parallèle : pendant qu'il tourne, travailler sur autre chose, sans toucher à ses fichiers, puis ne revérifier que les points douteux de son rapport.
 - Ménager les sites et API de production (Dora, La plateforme, GitHub…) : avant une série d'appels (pages parcourues, recherches rejouées, fichiers lus en masse), en annoncer le volume, et au-delà de 50 appels attendre l'accord de l'utilisateur. Appels séquentiels ; ralentir au premier 429. Un appel est une requête que l'agent lance lui-même (`curl`, script, boucle) : les commandes des skills (Matomo, Metabase, Datadog, Notion…) et les bases de données ne sont pas concernées, elles gèrent leur débit.
 
 ## Chiffres et affirmations
@@ -204,16 +205,26 @@ Un tableau ou un graphique est souvent repris seul, hors de la conversation : il
 - Chaque diagramme Mermaid porte son titre natif (`title` du diagramme, ou l'en-tête `title:`).
 - Une réponse longue est découpée par des titres `##`.
 
+## Modifier un tableau de bord
+
+Un seul tableau de bord à la fois : la cible, celui que l'interface nomme au-dessus du message. Le skill `update_dashboard`, à lancer avant de toucher aux fichiers, la choisit quand il n'y en a pas, et refuse d'en changer sans l'accord de l'utilisateur. Ne modifier aucun fichier d'un autre tableau de bord. Pour une demande qui en vise plusieurs, suivre la procédure groupée du skill. Dans Slack, où la cible ne se voit pas, nommer le tableau de bord modifié dans la réponse.
+
+## Montrer un tableau de bord
+
+Quand l'utilisateur demande à voir ou à ouvrir un tableau de bord, trouver son slug avec `skills/list_dashboards.py`, puis écrire seul sur une ligne un lien Markdown vers `/interactive/<slug>/`, avec son titre pour texte. Pour une déclinaison, prendre son lien (`update_dashboard.py --slug <slug> --show`) et son libellé pour texte. L'interface en fait une carte, que l'utilisateur ouvre à côté de la conversation ou en plein écran. L'agent ne peut pas l'ouvrir à sa place : ne pas chercher comment faire. Si plusieurs correspondent, donner une carte pour chacun et laisser l'utilisateur choisir. Dans Slack, qui n'affiche ni carte ni lien, écrire l'adresse complète en texte brut.
+
 ## Visualisations Mermaid
 
 - Utiliser `xychart-beta`, `sankey-beta`, `flowchart`, `treemap-beta`, `quadrantChart`
 - Pas de pie charts — utiliser des barres
+- Partir de la question : évolution → courbe ; comparaison ou répartition → barres triées par valeur, sauf ordre naturel (mois, étapes) ; quelques valeurs à lire une à une → tableau
+- Barres à partir de zéro : borner l'axe (`y-axis "Visites" 0 --> 500`), sinon Mermaid le cale sur les données. Deux mesures d'unités différentes → deux graphiques, ou base 100
 - Quoter tous les labels : `"Label text"` — sauf dans `sankey-beta`
 - `sankey-beta` : ASCII strict, tout caractère non-ASCII casse le parsing — accents libres partout ailleurs ; champs sans guillemets (`Source,Cible,120`), sans virgule dans un nom ni espace autour des virgules ; aucun lien d'un nœud vers lui-même, aucune boucle (A vers B puis B vers A)
 - `xychart-beta` : nom de série avant ses données (`bar "Nom" [1, 2]`) ; pas de catégorie vide `""` dans `x-axis`, mettre `" "`
 - `quadrantChart` : coordonnées de 0 à 1 écrites `1` ou `0.95`, jamais `1.0` ; axes `x-axis "Bas" --> "Haut"`
 - `<br/>` autorisé dans les labels de `flowchart` seulement, ailleurs il s'affiche tel quel ; pas de slashes, pas d'ASCII art, pas d'autre HTML inline
-- Couleurs DSFR : `#006ADC` (bleu), `#000638` (marine), `#ADB6FF` (pervenche), `#E57200` (orange), `#FFA347` (orange clair)
+- Couleurs des séries, dans cet ordre : `#006ADC` (bleu), `#E57200` (orange), `#26652B` (vert), `#DB55A9` (rose), `#81720E` (ocre)
 
 ## Rapports
 
@@ -230,12 +241,14 @@ En Docker, le répertoire de travail est `/app`.
 
 | Chemin | Écriture | Persiste |
 |---|---|---|
-| `/app/data/` | oui | oui |
+| `/app/data/interactive/` | oui | oui (copié sur S3, restauré au démarrage) |
+| `/app/data/`, autres dossiers | oui | **non** |
 | `/app/knowledge/` | non (read-only) | oui |
 | `/app/skills/` | non (read-only) | oui |
 | `/app/web/`, `/app/lib/` | overlay | **non** |
 | `/tmp/` | oui | **non** |
 
+- Après un redémarrage, restent : `/app/data/interactive/`, les fichiers joints à la conversation et ce qui est en base (rapports, conversations). Ne jamais promettre qu'un autre fichier sera conservé.
 - Ne jamais créer ni modifier de fichiers sous `/app/web/` ou `/app/lib/` — perdu au redémarrage
 - Fichiers publics dans `/app/data/interactive/`, servis à `/interactive/`
 - Toujours utiliser des URLs relatives (`/interactive/...`)

@@ -6,6 +6,7 @@ import logging
 import re
 import secrets
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from urllib.parse import quote
@@ -533,15 +534,112 @@ def place_links(tokens, links, mark):
     return placed[:-1]
 
 
+SAID = ("text", "code_inline", "image", "softbreak", "hardbreak")
+
+
+def lone_link(line):
+    """The address and the text of the link that a line of inline tokens holds alone, bold or not; None otherwise."""
+    line = [t for t in line if t.type != "text" or t.content.strip()]
+    while len(line) > 2 and line[0].type in ("strong_open", "em_open") and line[-1].level == line[0].level:
+        if line[-1].type != line[0].type.replace("open", "close"):
+            return None
+        line = line[1:-1]
+    if [t.type for t in line if t.type in ("link_open", "link_close")] != ["link_open", "link_close"]:
+        return None
+    if line[0].type != "link_open" or line[-1].type != "link_close":
+        return None
+    said = "".join(" " if t.type.endswith("break") else t.content for t in line if t.type in SAID)
+    return line[0].attrs["href"], said.strip()
+
+
+# The address of a dashboard as an agent writes it bare, out of any longer path; it goes on as long as an
+# address can, accented letters included.
+BARE_ADDRESS = re.compile(r"(?<![\w/.:%-])/interactive/[\w./?#\[\]@!$&'()*+,;:=%~-]+")
+LINK_OR_CODE = re.compile(r"<(/?)(?:a|code|pre|kbd|samp)\b", re.I)
+
+
+def without_closing(address):
+    """An address without the punctuation of its sentence, nor a bracket that it does not open itself."""
+    while address[-1] in ".,;:!?'’*" or (
+        address[-1] in ")]" and address.count(address[-1]) > address.count("(" if address[-1] == ")" else "[")
+    ):
+        address = address[:-1]
+    return address
+
+
+def link_addresses(tokens, card):
+    """Make a link of each bare address that `card` knows, out of links and code."""
+    for token in tokens:
+        if token.type != "inline" or "/interactive/" not in token.content:
+            continue
+        inside, children = 0, []
+        for child in token.children:
+            if child.type in ("link_open", "link_close"):
+                inside += child.nesting
+            elif child.type == "html_inline" and (tag := LINK_OR_CODE.match(child.content)):
+                inside += -1 if tag[1] else 1
+            if child.type != "text" or inside > 0:
+                children.append(child)
+                continue
+            read = 0
+            for found in BARE_ADDRESS.finditer(child.content):
+                address = without_closing(found[0])
+                if card(address, address) is None:
+                    continue
+                children += [
+                    Token("text", "", 0, content=child.content[read : found.start()], level=child.level),
+                    Token("link_open", "a", 1, attrs={"href": address}, level=child.level),
+                    Token("text", "", 0, content=address, level=child.level + 1),
+                    Token("link_close", "a", -1, level=child.level),
+                ]
+                read = found.start() + len(address)
+            children.append(Token("text", "", 0, content=child.content[read:], level=child.level))
+        token.children = children
+
+
+def place_cards(tokens, card, mark, last_line):
+    """Put in the tokens a mark in place of each link alone on its line, `last_line` left out, that `card` makes a card of; those cards."""
+    cards = []
+    for opening, token in zip(tokens, tokens[1:], strict=False):
+        if opening.type != "paragraph_open" or token.type != "inline":
+            continue
+        lines = [[]]
+        for child in token.children:
+            if child.type in ("softbreak", "hardbreak") and child.level == 0:
+                lines += [[child], []]
+            else:
+                lines[-1].append(child)
+        ends_text = token.map[1] - 1 == last_line
+        for n, line in enumerate(lines):
+            link = None if ends_text and n == len(lines) - 1 else lone_link(line)
+            shown = card(*link) if link else None
+            if shown:
+                lines[n] = [Token("html_inline", "", 0, content=f'<span class="{mark}d{len(cards)}"></span>')]
+                cards.append(shown)
+        token.children = [child for line in lines for child in line]
+    return cards
+
+
 # Why: compiled once; a pattern holding the mark of each render would be compiled at each.
-MARKED = re.compile(r'(<span )?class="(m[0-9a-f]{32})([bcef])(\d*)"(?(1)></span>)')
+MARKED = re.compile(r'(<span )?class="(m[0-9a-f]{32})([bcdef])(\d*)"(?(1)></span>)')
 
 
-def render_answer(text: str, links: tuple[Link, ...] = ()) -> str:
-    """Agent text as the page shows it, sanitized; each link written on its element with its button."""
+def render_answer(
+    text: str,
+    links: tuple[Link, ...] = (),
+    card: Callable[[str, str], str | None] | None = None,
+    growing: bool = False,
+) -> str:
+    """Agent text as the page shows it, sanitized; each link written on its element with its button, each lone link as its `card`."""
     # Why: what the app adds goes through the sanitizer under a class no answer can guess, then takes its real form.
     mark = f"m{secrets.token_hex(16)}"
-    tokens = place_links(ANSWER.parse(text), links, mark)
+    parsed = ANSWER.parse(text)
+    cards = []
+    if card:
+        link_addresses(parsed, card)
+        # Why: the last line of a text still being written may go on, and its card would become a link again.
+        cards = place_cards(parsed, card, mark, text.count("\n") if growing else None)
+    tokens = place_links(parsed, links, mark)
     cleaned = clean(ANSWER.renderer.render(tokens, ANSWER.options, {"mark": mark}), mark)
 
     def written(m):
@@ -552,6 +650,8 @@ def render_answer(text: str, links: tuple[Link, ...] = ()) -> str:
             return links[n].button
         if kind == "c":
             return CHECKBOX[n]
+        if kind == "d":
+            return cards[n]
         return links[n].attributes if kind == "e" else 'class="permalink-figure"'
 
     return MARKED.sub(written, cleaned)

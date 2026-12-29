@@ -387,14 +387,16 @@ def test_send_message_goes_without_job_context_over_budget(client, submit_mock, 
     assert submit_mock.call_args.args[2] == "relance @veille-dora"
 
 
-def test_an_unexpected_job_context_error_releases_the_turn(client, submit_mock, mocker):
+def test_an_unexpected_job_context_error_releases_the_turn_and_says_so_in_the_thread(client, submit_mock, mocker):
     mocker.patch("web.routes.conversations.job_mentions.build_context", side_effect=RuntimeError("bug"))
     conv_id = store.create_conversation(user_id=ALICE).id
 
     with pytest.raises(RuntimeError):
         client.post(f"/api/conversations/{conv_id}/messages", headers=headers(), json={"content": "@veille-dora"})
 
-    assert not store.get_conversation(conv_id).needs_response
+    conv = store.get_conversation(conv_id)
+    assert not conv.needs_response
+    assert conv.messages[-1].content.strip() == "*Une erreur s'est produite, merci de réessayer.*"
     submit_mock.assert_not_called()
 
 

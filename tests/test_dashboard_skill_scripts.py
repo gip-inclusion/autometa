@@ -18,7 +18,9 @@ def _load(name):
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def runtime(monkeypatch, mocker):
+    mocker.patch("web.dashboard_target.choose")
+    mocker.patch("web.dashboard_target.add_created")
     monkeypatch.setenv("AUTOMETA_CONVERSATION_ID", "conv-1")
     monkeypatch.setenv("AUTOMETA_USER_EMAIL", "bob@x")
 

@@ -9,9 +9,10 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+import redis
 from botocore.exceptions import ClientError
 
-from . import config, s3
+from . import config, redis_conn, s3
 
 logger = logging.getLogger(__name__)
 
@@ -84,12 +85,14 @@ def watch_loop():
     while not stop_event.is_set():
         try:
             current_files = scan_files()
+            sent = set()
             for path, mtime in current_files.items():
                 changed = path not in known_files or known_files[path] < mtime
-                if changed and restored_mtimes.get(path) != mtime:
-                    _sync_file(path)
+                if changed and restored_mtimes.get(path) != mtime and _sync_file(path):
+                    sent.add(path.relative_to(config.INTERACTIVE_DIR))
 
             known_files = current_files
+            announce({path.parts[0] for path in sent if len(path.parts) > 1})
 
         except Exception as e:  # Why: daemon thread polling filesystem, must not crash on transient I/O errors
             logger.error("Error in sync watch loop: %s", e)
@@ -97,10 +100,25 @@ def watch_loop():
         stop_event.wait(2)
 
 
-def _sync_file(local_path: Path):
+def announce(slugs: set[str]):
+    """Tell every open conversation page that new files of these dashboards are now served."""
+    if not slugs:
+        return
+    # Why: a signal lost is made up for, the page looks by itself once its turn is over; and this thread has no asyncio
+    # loop, from which alone the shared pool could be used.
+    try:
+        with redis.Redis.from_url(config.REDIS_URL, socket_timeout=redis_conn.SOCKET_TIMEOUT) as client:
+            for slug in slugs:
+                client.publish(redis_conn.DASHBOARDS_CHANNEL, slug)
+    except redis.RedisError as e:
+        logger.warning("Dashboards sent to S3 but not announced: %s", e)
+
+
+def _sync_file(local_path: Path) -> bool:
+    """Send a file to S3; whether it got there."""
     relative_path = str(local_path.relative_to(config.INTERACTIVE_DIR))
     if UNSYNCED.search(relative_path):
-        return
+        return False
     start = time.perf_counter()
     try:
         content = local_path.read_bytes()
@@ -108,13 +126,15 @@ def _sync_file(local_path: Path):
 
         if not s3.interactive.upload(relative_path, content, content_type):
             logger.error("Failed to sync to S3: %s", relative_path)
-            return
+            return False
 
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
         logger.info(
             "s3.upload",
             extra={"s3.path": relative_path, "s3.size": len(content), "s3.duration": duration_ms},
         )
+        return True
 
     except (OSError, ClientError) as e:
         logger.error("Error uploading %s to S3: %s", local_path, e)
+        return False

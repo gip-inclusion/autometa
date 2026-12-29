@@ -124,6 +124,9 @@
                 <div class="pub-group-head">
                   <i class="ri-dashboard-line conv-item-icon"></i>
                   <a href="/dashboards/{{ g.slug }}/edit" class="pub-group-title">{{ g.title }}</a>
+                  <a href="/c/new?tdb={{ g.slug }}" class="conv-item-action-btn">
+                    <i class="ri-chat-3-line"></i> Discuter
+                  </a>
                   <a href="/dashboards/{{ g.slug }}/edit" class="conv-item-action-btn">
                     <i class="ri-settings-3-line"></i> Configurer
                   </a>
@@ -198,6 +201,9 @@
                       <div class="dashboard-row-line2">
                         <span class="dashboard-meta-main">
                           <span class="conv-item-author">{{ d.first_author_email }}</span>
+                          <a href="/c/new?tdb={{ d.slug }}" class="conv-item-action-btn">
+                            <i class="ri-chat-3-line"></i> Discuter
+                          </a>
                           <a href="/dashboards/{{ d.slug }}/edit" class="conv-item-action-btn">
                             <i class="ri-settings-3-line"></i> Configurer
                           </a>

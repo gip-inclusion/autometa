@@ -511,6 +511,12 @@ def test_every_batch_starts_at_the_hour_cron_json_says():
     assert cron.BATCH_START == scheduled
 
 
+def test_every_batch_has_the_container_size_cron_json_says():
+    jobs = json.loads((Path(cron.config.BASE_DIR) / "cron.json").read_text())["jobs"]
+
+    assert cron.BATCH_SIZE == {scheduled_batch(job["command"]): job.get("size", "M") for job in jobs}
+
+
 UTC = timezone.utc
 
 
