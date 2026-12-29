@@ -1,5 +1,3 @@
-Note d'Autometa, pas de la personne qui écrit : ce qui a changé depuis le tour précédent.
+Note d'Autometa, pas de la personne qui écrit, sur ce qui a changé :
 {changes}
-Fin de la note d'Autometa. Le message reçu suit.
-
-{request}
+Fin de la note d'Autometa.

@@ -1,58 +1,88 @@
-"""Ce qui a changé depuis le dernier tour qu'un moteur a joué dans une conversation, dit en tête du message qui la reprend."""
+"""Ce qui a changé depuis qu'un moteur l'a su, joint au message qui reprend sa session."""
 
+import json
 import logging
+import re
 from datetime import datetime, timedelta
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from lib import prompts
+from web import config
+from web.dashboard_context import line
 from web.database import store
-from web.helpers import format_day, now_local, to_local, utcnow
-from web.stores.history import COMMAND
+from web.helpers import format_day, to_local, utcnow
 from web.stores.records import Conversation
 
 logger = logging.getLogger(__name__)
 
-
-def day(conv: Conversation, author: str, since: datetime) -> list[str]:
-    today = now_local()
-    if to_local(since).date() == today.date():
-        return []
-    return [prompts.prompt("changes_day", today=format_day(today))]
+COMMAND = re.compile(r"/([\w:-]+)(?!\S)")
 
 
-def writer(conv: Conversation, author: str, since: datetime) -> list[str]:
-    if store.question_authors(conv.id, since) <= {author}:
-        return []
-    return [prompts.prompt("changes_writer", author=author)]
+def titled(at: datetime, conv_id: str, title: str | None) -> str:
+    """Une conversation dans une liste donnée à l'agent : date, lien, titre entre guillemets sur une seule ligne."""
+    # Why: un titre est écrit par quiconque peut écrire dans la conversation ; échappé, il ne sort pas de ses guillemets.
+    said = json.dumps(line(title or "", 100) or "Sans titre", ensure_ascii=False)
+    return f"- {to_local(at):%Y-%m-%d}  /c/{conv_id}  {said}"
 
 
-def conversations(conv: Conversation, author: str, since: datetime) -> list[str]:
-    if utcnow() - since < timedelta(hours=1):
-        return []
-    found = store.list_titles_since(author, conv.id, since, limit=10)
+def conversations(conv: Conversation, author: str, since: datetime | None) -> list[str]:
+    """Les autres conversations de la personne ouvertes ou reprises depuis `since` ; ses récentes si rien ne lui a été dit."""
+    if since is None:
+        found, others = store.list_titles_before(author, conv.id, limit=15, before=utcnow()), 0
+    else:
+        found = store.list_titles_since(author, conv.id, since, limit=10)
+        others = found[0].total - len(found) if found else 0
     if not found:
         return []
-    # Why: un titre sur plusieurs lignes pourrait imiter la fin de la note d'Autometa.
-    listed = [f"  - {to_local(c.at):%Y-%m-%d}  /c/{c.id}  {' '.join((c.title or 'Sans titre').split())}" for c in found]
-    if others := found[0].total - len(found):
+    listed = [f"  {titled(at, conv_id, title)}" for at, conv_id, title, *_ in found]
+    if others:
         listed.append(f"  - et {others} de plus")
     return [prompts.prompt("changes_conversations", conversations="\n".join(listed))]
 
 
-def prompt(conv_id: str, author: str | None, seen_through: int | None, request: str) -> str:
-    """La demande telle que le moteur la reçoit : s'il reprend sa session, ce qui a changé depuis qu'il l'a quittée d'abord."""
-    # Why: une session neuve reçoit des consignes à jour ; une commande du CLI (/compact) n'en est une qu'en tête du message.
-    if seen_through is None or not author or COMMAND.match(request):
-        return request
+def told_since(conv: Conversation, author: str, told: dict | None) -> tuple[dict[str, list[str]], dict]:
+    """Ce qu'il y a à dire à une session qui sait `told`, None si elle est neuve, et ce qu'elle saura ensuite."""
+    now = utcnow()
+    today = to_local(now)
+    people = (told or {}).get("people", {})
+    mine = people.get(author)
+    since, listed = (datetime.fromisoformat(mine[k]) if mine else None for k in ("turn", "titles"))
+    said = {}
+    if told is None:
+        # Why: les consignes d'une session neuve disent le jour, la personne et les titres d'avant cette conversation.
+        listed = conv.created_at
+    else:
+        if told.get("day") != today.date().isoformat():
+            said["day"] = [prompts.prompt("changes_day", today=format_day(today))]
+        if told.get("writer") != author:
+            said["writer"] = [prompts.prompt("changes_writer", author=author)]
+        if since is None or now - since >= timedelta(hours=1):
+            said["conversations"] = conversations(conv, author, listed)
+            listed = now
+    mine = {"turn": now.isoformat(), "titles": listed.isoformat()}
+    knows = {"day": today.date().isoformat(), "writer": author, "people": {**people, author: mine}}
+    return {kind: lines for kind, lines in said.items() if lines}, knows
+
+
+def prompt(conv_id: str, author: str | None, told: dict | None, request: str) -> tuple[str, dict]:
+    """La demande avec ce que la session ne sait pas encore, et ce qu'elle saura une fois le tour pris par le moteur."""
+    command = COMMAND.match(request)
+    skill = command and (config.BASE_DIR / ".claude" / "skills" / command[1] / "SKILL.md").is_file()
+    # Why: une commande du CLI (/compact) ne lit pas de note ; ce qu'elle aurait dit reste à dire au message suivant.
+    if not author or (told is not None and command and not skill):
+        return request, told or {}
     try:
         conv = store.get_conversation(conv_id, include_messages=False)
-        since = store.last_told_at(conv_id, seen_through)
-        if not conv or not since:
-            return request
-        given = (conv, author, since)
-        changes = [*day(*given), *writer(*given), *conversations(*given)]
+        if not conv:
+            return request, told or {}
+        said, knows = told_since(conv, author, told)
     except SQLAlchemyError:
         logger.warning("Changements depuis le dernier tour illisibles, message parti sans eux", exc_info=True)
-        return request
-    return prompts.prompt("changes", changes="\n".join(changes), request=request) if changes else request
+        return request, told or {}
+    if not said:
+        return request, knows
+    logger.info("agent.changes.told", extra={"session.id": conv_id, "agent.changes": ",".join(said)})
+    note = prompts.prompt("changes", changes="\n".join(each for lines in said.values() for each in lines))
+    # Why: le CLI ne reconnaît un skill appelé par son nom qu'en tête du message.
+    return "\n\n".join([request, note] if skill else [note, request]), knows

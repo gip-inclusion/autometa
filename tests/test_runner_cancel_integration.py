@@ -25,7 +25,7 @@ def test_a_turn_stopped_through_another_process_is_revoked_at_the_next_heartbeat
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     backend = FakeBackend()
     mocker.patch("web.runner.get_agent", return_value=backend)
     conv_id = store.create_conversation(user_id="alice@example.com").id
@@ -82,7 +82,7 @@ def test_a_turn_that_saved_a_report_without_a_word_is_answered(mocker, asked, ou
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     mocker.patch("web.runner.get_agent", return_value=ReportingBackend())
     conv_id = store.create_conversation(user_id="alice@example.com").id
     runner = TaskRunner()
@@ -110,7 +110,7 @@ def test_a_resend_after_such_a_stop_is_played_only_once_the_stopped_engine_has_l
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     backend = FakeBackend()
     mocker.patch("web.runner.get_agent", return_value=backend)
     conv_id = store.create_conversation(user_id="alice@example.com").id
@@ -174,7 +174,7 @@ def test_the_next_turn_starts_only_after_the_stopped_engine_has_put_itself_away(
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     backend = LingeringBackend()
     mocker.patch("web.runner.get_agent", return_value=backend)
     conv_id = store.create_conversation(user_id="alice@example.com").id
@@ -207,7 +207,7 @@ def test_a_stop_received_by_another_process_reaches_the_turn_before_its_engine_s
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     mocker.patch("web.runner.get_redis", return_value=redis)
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     backend = FakeBackend()
     started = mocker.spy(backend, "send_message")
     mocker.patch("web.runner.get_agent", return_value=backend)
@@ -274,7 +274,7 @@ def test_nothing_is_written_under_the_stop_note_when_this_process_runs_the_turn(
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
     mocker.patch("web.runner.config.MAX_TOOL_CALLS", 0)
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     mocker.patch("web.runner.get_agent", return_value=Chatty())
     conv_id = store.create_conversation(user_id="alice@example.com").id
     question = store.start_turn(conv_id, "q0")
@@ -322,7 +322,7 @@ def test_a_turn_reaching_its_own_close_before_a_slow_stop_ends_interrupted(mocke
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
     mocker.patch("web.runner.config.MAX_TOOL_CALLS", 0)
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     mocker.patch("web.runner.get_agent", return_value=Chatty())
     stop_closing(mocker, lambda: time.sleep(0.3))
     conv_id = store.create_conversation(user_id="alice@example.com").id
@@ -358,7 +358,7 @@ def test_a_turn_stopped_while_it_prepares_ends_interrupted_whoever_closes_it(moc
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     mocker.patch("web.runner.get_agent", return_value=FakeBackend())
     stop_closing(mocker, effect)
     preparing, prepared = threading.Event(), threading.Event()
@@ -395,7 +395,7 @@ def test_a_stale_stop_naming_a_turn_already_stopped_is_told_nothing_runs(mocker)
     truncate_all_tables()
     mocker.patch("web.runner.get_redis", return_value=fakeredis.aioredis.FakeRedis(decode_responses=True))
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     backend = FakeBackend()
     mocker.patch("web.runner.get_agent", return_value=backend)
     conv_id = store.create_conversation(user_id="alice@example.com").id

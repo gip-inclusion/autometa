@@ -34,6 +34,7 @@ def sends(mocker, redis, tmp_path):
     sync = mocker.patch("web.runner.session_sync")
     # Why: une session reprise ne reçoit en rattrapage que ce qui suit la dernière question vue.
     sync.get_session_path.return_value = tmp_path
+    mocker.patch("web.runner.changes.prompt", side_effect=lambda conv_id, author, told, request: (request, {}))
     backend = FakeBackend()
     mocker.patch("web.runner.get_agent", return_value=backend)
     return mocker.spy(backend, "send_message")

@@ -34,7 +34,7 @@ def sends(mocker, tmp_path):
     mocker.patch("web.runner.get_redis", side_effect=new_redis)
     mocker.patch("web.runner.config.AGENT_BACKEND", "cli")
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "cli-ollama")
-    mocker.patch("web.runner.session_sync").get_session_path.return_value = tmp_path
+    mocker.patch("web.runner.session_sync").get_session_path.return_value = tmp_path / "absent.jsonl"
     mocker.patch("web.runner.notify_alert_channel")
     backend = FakeBackend()
     mocker.patch("web.runner.get_agent", return_value=backend)

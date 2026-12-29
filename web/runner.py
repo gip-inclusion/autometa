@@ -83,8 +83,8 @@ class EngineTurn:
     history: list[dict]
     question_id: int
     model: str | None = None
-    # La dernière question que contient déjà la session reprise ; None quand elle est neuve.
-    seen_through: int | None = None
+    # Ce que la session reprise sait déjà du jour et des personnes (web/changes.py) ; None quand elle est neuve.
+    told: dict | None = None
 
 
 @dataclass
@@ -562,9 +562,10 @@ class TaskRunner:
     async def _stream_turn(self, running: Running, turn: EngineTurn, final: bool) -> StreamEnd:
         conversation_id = running.turn.conversation_id
         user_email = running.turn.user
-        prompt = await asyncio.to_thread(
-            changes.prompt, conversation_id, user_email, turn.seen_through, running.turn.prompt
+        prompt, knows = await asyncio.to_thread(
+            changes.prompt, conversation_id, user_email, turn.told, running.turn.prompt
         )
+        taken = compacted = False
         backend = get_agent(turn.backend)
         parent_ctx = extract_trace_context(running.turn.trace_headers or {})
 
@@ -622,6 +623,10 @@ class TaskRunner:
             )
             try:
                 async for event in stream:
+                    subtype = event.raw.get("subtype")
+                    # Why: un moteur qui n'a pas démarré ne rend qu'une erreur ; « init » est son premier signe de vie.
+                    taken = taken or subtype == "init" or event.type in ("assistant", "tool_use", "tool_result")
+                    compacted = compacted or subtype == "compact_boundary"
                     # Why: le tour a été repris à cette tâche (Arrêter, tour clos ailleurs) : plus rien ne s'écrit.
                     if running.revoked:
                         break
@@ -752,11 +757,14 @@ class TaskRunner:
                     # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
                     # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
                     # question pour que le prochain rattrapage reparte d'elle.
+                    told = knows if taken and limit_reset is None else turn.told or {}
                     store.set_engine_state(
                         conversation_id,
                         turn.backend,
                         session_id=turn.session_id,
                         seen_through=turn.question_id if limit_reset is None else turn.question_id - 1,
+                        # Why: un résumé ne garde pas sûrement les notes reçues ; la session est à informer de nouveau.
+                        told={} if compacted else told,
                     )
                     duration_ms = round((time.perf_counter() - agent_start) * 1000, 2)
                     logger.info(
@@ -967,12 +975,13 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
         session_sync.download_session(session_id)
     resumable = session_sync.get_session_path(session_id).exists()
     seen = state["seen_through"] if resumable else None
+    told = (state["told"] or {}) if resumable else None
     # Why: une question posée après celle du tour (un renvoi après Arrêter) n'est pas la sienne.
     messages = [m for m in store.get_messages_since(conv_id, seen or 0) if m.id <= question_id]
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], question_id, state["model"], question_id - 1)
+        return EngineTurn(backend, session_id, [], question_id, state["model"], told)
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -996,7 +1005,7 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, question_id, state["model"], seen)
+    return EngineTurn(backend, session_id, history, question_id, state["model"], told)
 
 
 def open_on_busy_model(conv_id: str, engine: EngineTurn) -> int | None:

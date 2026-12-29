@@ -40,8 +40,7 @@ def make_runner(mocker, redis, *events: AgentMessage):
     asked = []
 
     async def send_message(message, user_email, **_):
-        # Why: au changement de personne, la demande arrive sous la note d'Autometa qui dit qui écrit.
-        asked.append((message.rpartition("Le message reçu suit.\n\n")[2], user_email))
+        asked.append((message, user_email))
         for event in events:
             yield AgentMessage(type=event.type, content=event.content, raw=dict(event.raw))
 
@@ -51,6 +50,7 @@ def make_runner(mocker, redis, *events: AgentMessage):
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
     mocker.patch("web.runner.session_sync")
     mocker.patch("web.runner.notify_alert_channel")
+    mocker.patch("web.runner.changes.prompt", side_effect=lambda conv_id, author, told, request: (request, {}))
     return TaskRunner(), asked
 
 

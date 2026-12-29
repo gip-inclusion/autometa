@@ -59,7 +59,7 @@ def test_the_marker_moves_to_the_question_whatever_the_outcome(mocker, fake_redi
 
     _play(mocker, fake_redis, event)
 
-    set_state.assert_called_once_with("c1", "cli", session_id="sess-1", seen_through=7)
+    set_state.assert_called_once_with("c1", "cli", session_id="sess-1", seen_through=7, told={})
 
 
 def test_a_limited_turn_stops_the_marker_just_before_its_question(mocker, fake_redis):
@@ -71,7 +71,7 @@ def test_a_limited_turn_stops_the_marker_just_before_its_question(mocker, fake_r
 
     _play(mocker, fake_redis, AgentMessage(type="assistant", content="en cours"), limit)
 
-    set_state.assert_called_once_with("c1", "cli", session_id="sess-1", seen_through=6)
+    set_state.assert_called_once_with("c1", "cli", session_id="sess-1", seen_through=6, told={})
 
 
 def test_a_primary_back_from_its_limit_catches_up_on_the_fallback_turns(mocker):
@@ -82,7 +82,9 @@ def test_a_primary_back_from_its_limit_catches_up_on_the_fallback_turns(mocker):
         mocker.Mock(id=9, type="user", content="Q2"),
     ]
     mocker.patch.object(
-        runner.store, "get_engine_state", return_value={"session_id": "sess-1", "seen_through": 6, "model": None}
+        runner.store,
+        "get_engine_state",
+        return_value={"session_id": "sess-1", "seen_through": 6, "model": None, "told": None},
     )
     mocker.patch.object(
         runner.store, "get_messages_since", side_effect=lambda c, after: [m for m in messages if m.id > after]

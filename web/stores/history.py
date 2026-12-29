@@ -1,6 +1,5 @@
 """Recherche de passages et relecture dans les messages des conversations."""
 
-import re
 from datetime import datetime
 
 from sqlalchemy import ColumnElement, and_, false, func, or_, select, text
@@ -92,9 +91,6 @@ PASSAGE_DETAILS = text(r"""
 
 STATEMENT_TIMEOUT = text("set local statement_timeout = '5s'")
 
-# Une commande du CLI, comme /compact, à la différence d'une adresse comme /c/<id> ; la même expression sert à Postgres.
-COMMAND = re.compile(r"/[\w:-]+(\s|$)")
-
 
 def tellable(session, user_id: str, conv_id: str) -> ColumnElement[bool]:
     """Les autres conversations de la personne dont le titre peut être dit à l'agent dans celle-ci."""
@@ -161,13 +157,14 @@ class HistoryMixin:
         with get_db() as session:
             return session.execute(stmt.order_by(numbered.c.position)).all()
 
-    def list_titles_before(self, user_id: str, conv_id: str, limit: int) -> list:
-        """Dernières conversations de la personne ouvertes avant celle-ci : date, identifiant, titre."""
+    def list_titles_before(self, user_id: str, conv_id: str, limit: int, before: datetime | None = None) -> list:
+        """Dernières conversations de la personne ouvertes avant `before`, ou avant celle-ci : date, identifiant, titre."""
         opened = select(ConvModel.created_at).where(ConvModel.id == conv_id).scalar_subquery()
         with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
             return session.execute(
                 select(ConvModel.created_at, ConvModel.id, ConvModel.title)
-                .where(tellable(session, user_id, conv_id), ConvModel.created_at < opened)
+                .where(tellable(session, user_id, conv_id), ConvModel.created_at < (before or opened))
                 .order_by(ConvModel.created_at.desc())
                 .limit(limit)
             ).all()
@@ -176,6 +173,7 @@ class HistoryMixin:
         """Les autres conversations de la personne ouvertes ou reprises depuis `since` : date, identifiant, titre, et leur nombre."""
         at = func.greatest(ConvModel.created_at, func.max(MsgModel.timestamp)).label("at")
         with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
             return session.execute(
                 select(at, ConvModel.id, ConvModel.title, func.count().over().label("total"))
                 .join(MsgModel, and_(MsgModel.conversation_id == ConvModel.id, MsgModel.type == "user"))
@@ -186,31 +184,3 @@ class HistoryMixin:
                 .order_by(at.desc())
                 .limit(limit)
             ).all()
-
-    def last_told_at(self, conv_id: str, seen_through: int) -> datetime | None:
-        """Quand est partie la dernière question qu'un moteur a vue avec ce qui avait changé avant elle."""
-        with get_db() as session:
-            return session.scalar(
-                select(MsgModel.timestamp)
-                .where(
-                    MsgModel.conversation_id == conv_id,
-                    MsgModel.id <= seen_through,
-                    MsgModel.type == "user",
-                    # Why: une commande part sans la note des changements ; ils restent à dire au tour suivant.
-                    ~MsgModel.content.regexp_match(f"^{COMMAND.pattern}"),
-                )
-                .order_by(MsgModel.id.desc())
-                .limit(1)
-            )
-
-    def question_authors(self, conv_id: str, since: datetime) -> set[str]:
-        """Qui a écrit les questions posées depuis `since`, comprise ; sans auteur connu, la propriétaire."""
-        author = func.lower(func.coalesce(MsgModel.author_email, ConvModel.user_id, ""))
-        with get_db() as session:
-            return set(
-                session.scalars(
-                    select(author)
-                    .join(ConvModel, ConvModel.id == MsgModel.conversation_id)
-                    .where(MsgModel.conversation_id == conv_id, MsgModel.type == "user", MsgModel.timestamp >= since)
-                )
-            )

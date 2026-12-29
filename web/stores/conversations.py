@@ -686,19 +686,19 @@ class ConversationsMixin:
             return True
 
     def get_engine_state(self, conv_id: str, backend: str) -> dict:
-        """État d'un moteur : identifiant de sa session native, dernier message qu'il a vu et modèle imposé, s'il y en a un."""
+        """État d'un moteur : sa session native, le dernier message qu'elle a vu, ce qu'elle sait du contexte, son modèle imposé."""
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
             if not c:
-                return {"session_id": None, "seen_through": None, "model": None}
+                return {"session_id": None, "seen_through": None, "model": None, "told": None}
             entry = (c.engine_state or {}).get(backend)
             if entry is None:
                 # Why: avant la migration multi-moteurs, la session du moteur principal vivait
                 # dans conversations.session_id — on la reprend au lieu d'en ouvrir une neuve.
                 if backend == config.AGENT_BACKEND:
-                    return {"session_id": c.session_id, "seen_through": None, "model": None}
-                return {"session_id": None, "seen_through": None, "model": None}
-            return {key: entry.get(key) for key in ("session_id", "seen_through", "model")}
+                    return {"session_id": c.session_id, "seen_through": None, "model": None, "told": None}
+                return {"session_id": None, "seen_through": None, "model": None, "told": None}
+            return {key: entry.get(key) for key in ("session_id", "seen_through", "model", "told")}
 
     def open_on_model(
         self, conv_id: str, backend: str, model: str, session_id: str, question_id: int, notice: str
@@ -735,6 +735,7 @@ class ConversationsMixin:
         *,
         session_id: Optional[str] = None,
         seen_through: Optional[int] = None,
+        told: Optional[dict] = None,
     ) -> bool:
         with get_db() as session:
             c = session.get(ConvModel, conv_id)
@@ -746,6 +747,8 @@ class ConversationsMixin:
                 entry["session_id"] = session_id
             if seen_through is not None:
                 entry["seen_through"] = seen_through
+            if told is not None:
+                entry["told"] = told
             state[backend] = entry
             c.engine_state = state
             c.updated_at = utcnow()
