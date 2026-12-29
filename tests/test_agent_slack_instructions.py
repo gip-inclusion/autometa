@@ -1,8 +1,11 @@
 """Consignes de l'agent : celles d'une conversation venue de Slack ne s'ajoutent qu'à elle."""
 
+from datetime import datetime
+
 import pytest
 
 from web.agents import base
+from web.helpers import DISPLAY_TZ
 from web.stores.records import Conversation
 
 
@@ -63,3 +66,9 @@ def test_the_context_index_comes_with_the_order_to_read_it_first(mocker):
     built, _ = prompt(mocker, None)
 
     assert "# Contexte disponible\n\n- knowledge/sites/emplois.md\n\nIMPORTANT : Lis les fichiers knowledge" in built
+
+
+def test_the_instructions_give_the_day_in_paris(mocker):
+    mocker.patch.object(base, "now_local", return_value=datetime(2026, 12, 15, 0, 30, tzinfo=DISPLAY_TZ))
+
+    assert "Aujourd'hui, nous sommes le mardi 15 décembre 2026." in prompt(mocker, None)[0]
