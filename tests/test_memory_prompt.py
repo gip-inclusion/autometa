@@ -173,6 +173,7 @@ def test_dod_15_a_failed_turn_leaves_nothing_said_in_the_logs_nor_in_the_alert(m
         {"type": "assistant", "message": {"content": [{"type": "text", "text": f"Vous êtes {ROLE}"}]}},
         {"type": "tool_use", "tool": "Bash", "input": {"command": f"memory add --text '{ROLE}'"}},
         {"type": "tool_result", "tool": "Bash", "output": ROLE},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": f"{ROLE} API Error: 500"}]}},
         {"type": "error", "message": "API en panne"},
     ]
     printed = "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events)

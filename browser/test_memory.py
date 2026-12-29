@@ -11,7 +11,9 @@ pytestmark = pytest.mark.browser
 BUTTONS = ".memory-card button"
 
 
-def test_keeping_a_card_replaces_its_buttons_by_its_state(conversation: str, ask: Callable[[str], None], page: Page):
+def test_dod_5_keeping_a_card_replaces_its_buttons_by_its_state(
+    conversation: str, ask: Callable[[str], None], page: Page
+):
     said = f"Je suis {uuid.uuid4().hex}"
     ask(f"[memory] {said}")
     card = page.locator(".memory-card")
@@ -26,14 +28,14 @@ def test_keeping_a_card_replaces_its_buttons_by_its_state(conversation: str, ask
         page.reload(wait_until="domcontentloaded")
 
 
-def test_ignoring_a_card_says_so(conversation: str, ask: Callable[[str], None], page: Page):
+def test_dod_5_ignoring_a_card_says_so(conversation: str, ask: Callable[[str], None], page: Page):
     ask(f"[memory] Je suis {uuid.uuid4().hex}")
     page.locator(".memory-card").get_by_role("button", name="Ignorer").click()
     expect(page.locator(".memory-card")).to_contain_text("Ignoré")
     expect(page.locator(BUTTONS)).to_have_count(0)
 
 
-def test_someone_else_sees_neither_the_buttons_nor_the_text(
+def test_dod_6_someone_else_sees_neither_the_buttons_nor_the_text(
     conversation: str, ask: Callable[[str], None], page: Page, page_as: Callable[[str], Page]
 ):
     said = f"Je suis {uuid.uuid4().hex}"

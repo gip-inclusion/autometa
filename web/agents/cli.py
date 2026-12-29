@@ -466,7 +466,7 @@ class CLIBackend(AgentBackend):
                                     continue
                                 api_error = transient_api_error(agent_msg.content)
                                 if api_error:
-                                    outcome["transient_error"] = agent_msg.content
+                                    outcome["transient_error"] = api_error
                                     continue
                             if agent_msg.type in ("assistant", "tool_use", "tool_result"):
                                 outcome["had_real_output"] = True
