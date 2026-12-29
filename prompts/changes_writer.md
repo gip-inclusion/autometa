@@ -1,0 +1,1 @@
+- Le message qui suit est écrit par {author} : c'est maintenant l'utilisateur courant.

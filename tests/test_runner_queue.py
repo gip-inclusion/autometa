@@ -40,7 +40,8 @@ def make_runner(mocker, redis, *events: AgentMessage):
     asked = []
 
     async def send_message(message, user_email, **_):
-        asked.append((message, user_email))
+        # Why: au changement de personne, la demande arrive sous la note d'Autometa qui dit qui écrit.
+        asked.append((message.rpartition("Le message reçu suit.\n\n")[2], user_email))
         for event in events:
             yield AgentMessage(type=event.type, content=event.content, raw=dict(event.raw))
 

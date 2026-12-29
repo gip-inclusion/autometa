@@ -41,7 +41,7 @@ from web.stores.turns import (
     Turn,
 )
 
-from . import complexity, config, memory_guard, memory_introspect, session_sync, uploads
+from . import changes, complexity, config, memory_guard, memory_introspect, session_sync, uploads
 from .agents import get_agent
 from .alerts import notify_alert_channel
 from .database import store
@@ -83,6 +83,8 @@ class EngineTurn:
     history: list[dict]
     question_id: int
     model: str | None = None
+    # La dernière question que contient déjà la session reprise ; None quand elle est neuve.
+    seen_through: int | None = None
 
 
 @dataclass
@@ -559,8 +561,10 @@ class TaskRunner:
 
     async def _stream_turn(self, running: Running, turn: EngineTurn, final: bool) -> StreamEnd:
         conversation_id = running.turn.conversation_id
-        prompt = running.turn.prompt
         user_email = running.turn.user
+        prompt = await asyncio.to_thread(
+            changes.prompt, conversation_id, user_email, turn.seen_through, running.turn.prompt
+        )
         backend = get_agent(turn.backend)
         parent_ctx = extract_trace_context(running.turn.trace_headers or {})
 
@@ -968,7 +972,7 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
 
     # Why: une session d'avant le multi-moteurs n'a pas de repère mais contient déjà tout le transcript.
     if resumable and seen is None:
-        return EngineTurn(backend, session_id, [], question_id, state["model"])
+        return EngineTurn(backend, session_id, [], question_id, state["model"], question_id - 1)
 
     if state["session_id"] and not resumable:
         logger.warning("Session file %s missing for %s — falling back to full history", session_id, conv_id)
@@ -992,7 +996,7 @@ def prepare_turn(conv_id: str, backend: str, question_id: int) -> EngineTurn:
                 "agent.bootstrap_chars": sum(len(h["content"]) for h in history),
             },
         )
-    return EngineTurn(backend, session_id, history, question_id, state["model"])
+    return EngineTurn(backend, session_id, history, question_id, state["model"], seen)
 
 
 def open_on_busy_model(conv_id: str, engine: EngineTurn) -> int | None:
