@@ -757,7 +757,10 @@ class TaskRunner:
                     # Why: la session du moteur contient la question du tour, quelle que soit l'issue. Sur une
                     # limite, la réponse viendra d'un autre moteur : le repère s'arrête juste avant la
                     # question pour que le prochain rattrapage reparte d'elle.
-                    told = knows if taken and limit_reset is None else turn.told or {}
+                    told = knows if taken else turn.told or {}
+                    if limit_reset is not None:
+                        # Why: sa question est restée sans réponse ; le prochain message doit redire qui écrit.
+                        told = changes.without_writer(told)
                     store.set_engine_state(
                         conversation_id,
                         turn.backend,

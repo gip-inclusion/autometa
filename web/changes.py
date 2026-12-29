@@ -39,6 +39,11 @@ def conversations(conv: Conversation, author: str, since: datetime | None) -> li
     return [prompts.prompt("changes_conversations", conversations="\n".join(listed))]
 
 
+def without_writer(told: dict) -> dict:
+    """Ce que sait une session, sauf qui écrit : le message suivant le lui dira de toute façon."""
+    return {kind: known for kind, known in told.items() if kind != "writer"}
+
+
 def told_since(conv: Conversation, author: str, told: dict | None) -> tuple[dict[str, list[str]], dict]:
     """Ce qu'il y a à dire à une session qui sait `told`, None si elle est neuve, et ce qu'elle saura ensuite."""
     now = utcnow()
@@ -82,5 +87,8 @@ def prompt(conv_id: str, author: str | None, told: dict | None, request: str) ->
         return request, knows
     logger.info("agent.changes.told", extra={"session.id": conv_id, "agent.changes": ",".join(said)})
     note = prompts.prompt("changes", changes="\n".join(each for lines in said.values() for each in lines))
-    # Why: le CLI ne reconnaît un skill appelé par son nom qu'en tête du message.
-    return "\n\n".join([request, note] if skill else [note, request]), knows
+    if skill:
+        # Why: le CLI ne reconnaît un skill appelé par son nom qu'en tête du message ; la note, lue alors comme ses
+        # arguments, n'est pas toujours crue.
+        return f"{request}\n\n{note}", without_writer(knows) if "writer" in said else knows
+    return f"{note}\n\n{request}", knows

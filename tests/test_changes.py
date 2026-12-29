@@ -458,6 +458,56 @@ def test_the_note_is_told_again_only_if_the_engine_did_not_take_it(sends, mocker
     assert received(heard) == (note(writer(BOB)) if again else QUESTION)
 
 
+@pytest.fixture
+def limited(mocker):
+    """Pose une question dont le moteur, démarré, est coupé par sa limite, puis rend l'écoute du moteur revenu."""
+    mocker.patch("web.runner.mark_backend_limited", new=mocker.AsyncMock())
+    mocker.patch.object(TaskRunner, "_alert_usage_limit_once", new=mocker.AsyncMock())
+    mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
+
+    def cut(conv_id: str, author: str):
+        engine(mocker, STARTED, LIMIT)
+        ask(conv_id, author=author)
+        backend = FakeBackend()
+        mocker.patch("web.runner.get_agent", return_value=backend)
+        return mocker.spy(backend, "send_message")
+
+    return cut
+
+
+@pytest.mark.parametrize("author", [ALICE, BOB])
+def test_after_a_limit_the_next_message_names_who_writes_and_repeats_nothing_else(sends, clock, limited, author):
+    conv_id = begun()
+    clock.wait(days=1)
+    other("Chez Bob", owner=BOB)
+    ask(conv_id, author=ALICE)
+    clock.wait(minutes=1)
+
+    limited(conv_id, BOB)
+    heard = limited(conv_id, BOB)
+    assert set(told(conv_id)) == {"day", "people"}
+    ask(conv_id, author=author)
+    assert received(heard) == note(writer(author))
+
+    ask(conv_id, author=author)
+    assert received(heard) == QUESTION
+
+
+def test_a_first_message_cut_by_a_limit_loses_no_later_change(sends, clock, limited):
+    other("Avant")
+    clock.wait(minutes=5)
+    conv_id = store.create_conversation(user_id=ALICE).id
+    heard = limited(conv_id, ALICE)
+    ask(conv_id)
+    assert received(heard) == note(writer(ALICE))
+
+    clock.wait(minutes=5)
+    elsewhere = other("Ailleurs")
+    clock.wait(hours=1)
+    ask(conv_id)
+    assert received(heard) == note(listing(f'2026-12-15  /c/{elsewhere}  "Ailleurs"'))
+
+
 def test_a_summarised_session_is_told_everything_again(sends, mocker):
     conv_id = begun()
     ask(conv_id, author=BOB)
@@ -505,7 +555,19 @@ def test_a_skill_command_stays_first_and_carries_the_note(sends):
     ask(conv_id, "/create_dashboard un autre", BOB)
     assert received(sends) == f"/create_dashboard un autre\n\n{block(writer(BOB))}"
 
-    ask(conv_id, author=BOB)
+
+@pytest.mark.parametrize("author", [ALICE, BOB])
+def test_who_writes_is_told_again_by_the_message_after_a_skill_command_that_said_it(sends, author):
+    conv_id = begun()
+    ask(conv_id, "/create_dashboard un tableau", BOB)
+
+    ask(conv_id, author=author)
+    assert received(sends) == note(writer(author))
+
+    ask(conv_id, "/create_dashboard un autre", author)
+    assert received(sends) == "/create_dashboard un autre"
+
+    ask(conv_id, author=author)
     assert received(sends) == QUESTION
 
 
