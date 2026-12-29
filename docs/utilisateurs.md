@@ -161,7 +161,9 @@ propriétaire les ait retirés, ou qu'ils soient les autres personnes d'une conv
 fixés à la création ; Slack n'est pas suivi.
 
 L'outil d'historique de l'agent ne relit une conversation privée, et n'en cite le titre, que dans une conversation
-privée que la personne du tour lit seule : ce qu'il écrit reste dans la conversation où il tourne.
+privée que la personne du tour lit seule : ce qu'il écrit reste dans la conversation où il tourne. La liste de ses
+conversations donnée d'office à l'agent n'en cite aucune privée, même là : partagée ou copiée ensuite, la conversation
+l'emporterait.
 
 Ce n'est pas une barrière contre l'agent lui-même, qui a la base à sa portée, ni contre un tableau de bord servi
 sous `/interactive/`, dont le code tourne au nom de qui l'ouvre.

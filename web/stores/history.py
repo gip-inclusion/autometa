@@ -99,11 +99,11 @@ def tellable(session, user_id: str, conv_id: str) -> ColumnElement[bool]:
     # public, où les titres des conversations de la personne n'ont pas à être cités.
     if conv is None or conv.origin == "slack":
         return false()
+    # Why: la liste reste dans la session du moteur, que d'autres peuvent lire si cette conversation est partagée ou
+    # copiée ensuite : un titre privé n'y entre jamais de lui-même, même si la personne est seule ici.
     exploration = or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None))
-    others = and_(ConvModel.user_id == user_id, exploration, ConvModel.id != conv_id)
-    # Why: la liste entre dans ce que lit l'agent ici ; les titres des conversations privées de la personne n'y entrent
-    # que si elle est seule à lire cette conversation.
-    return others if access.alone(conv, user_id) else and_(others, ConvModel.access != access.RESTRICTED)
+    shown = ConvModel.access != access.RESTRICTED
+    return and_(ConvModel.user_id == user_id, exploration, ConvModel.id != conv_id, shown)
 
 
 class HistoryMixin:
