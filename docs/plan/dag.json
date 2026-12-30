@@ -15,6 +15,7 @@
   "max_paralleles": 3,
   "regles": [
    "La branche de base est poc/tdb, jamais main. Toute mention de « main » dans le protocole veut dire poc/tdb. Clément a autorisé commit et push sur tache/*, fusion et push dans poc/tdb (D4).",
+   "Un `git push` simple part avec un compte GitHub sans droit sur ce dépôt et échoue en 403. Toujours pousser avec : git -c credential.helper= -c 'credential.https://github.com.helper=' -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD. Ne jamais changer la configuration git ni le compte actif de gh.",
    "Messages de commit en anglais et concis (règle du dépôt, prioritaire sur « commits en français »). Committer avec PATH=$PWD/.venv/bin:$PATH.",
    "Aucun accès à l'entrepôt, à la prod ou à staging depuis la machine. Les preuves sur l'app de test se font après fusion : T02 par l'orchestratrice, le reste dans T11, T17, T18, T19 et T20.",
    "Fichiers hors git, en lecture seule : /Users/cdarnis/orca/workspaces/autometa/cdarnispro-feat-poc-tdb/data/tdb-poc/. Données personnelles dans lourd/data : jamais copiées dans le dépôt, un journal ou un rapport.",

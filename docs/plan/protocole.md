@@ -13,6 +13,11 @@
 - **Tâche bloquée** : T11, T18, T19 et T20 partent dès que chaque dépendance est `fusionnee` ou `bloquee`. Les lancer à la main (`gen-prompt.py --note` avec la liste des absentes, puis `etat.py set`), car `etat.py pretes` ne les propose pas. Elles ne sont jamais bloquées en cascade.
 - **Correctif** : un défaut trouvé par un constat ou une relecture de sécurité donne une fiche `taches/Txx-correctif-n.md` (les quatre sections), inscrite dans `dag.json` et lancée comme une tâche, 2 au plus par tâche d'origine. Après fusion et déploiement, la preuve échouée est rejouée.
 - **CI de `poc/tdb`** : après chaque poussée de code, attendre la CI de ce sha (`gh run list --commit <sha>`) et son déploiement. Rouge : correctif, et aucune autre fusion avant. `make test` ne lance pas les tests d'intégration, la CI si, et le déploiement en dépend.
+- **Push** : un `git push` simple part avec un compte GitHub sans droit ici et échoue en 403. Partout où ce protocole dit « pousser », utiliser la commande ci-dessous, sans changer la configuration git ni le compte actif de `gh` :
+  ```bash
+  git -c credential.helper= -c 'credential.https://github.com.helper=' \
+    -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD
+  ```
 - **Commits d'état, de prompts et de constats** : message avec `[skip ci]`, poussés seuls, jamais avec du code. Ils ne relancent ainsi ni la CI ni le déploiement. Au premier, vérifier qu'aucun run ne part ; sinon, les garder en local jusqu'à la prochaine poussée de code.
 - **Avant toute fusion et toute poussée** : `git fetch && git merge --no-edit origin/poc/tdb`, car les PR de TDB avancent la branche distante.
 - **Rejeu** : la fille a supprimé ses conteneurs, le rejeu les recrée (« Base de test » du README). Porte « acceptation » : `uv run --frozen pytest tests -m "integration or e2e"`.
