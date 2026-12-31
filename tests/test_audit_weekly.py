@@ -26,17 +26,23 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("client")]
 MONDAY = datetime(2026, 12, 21, tzinfo=timezone.utc)
 
 
-def make_issue(code: str, status="to_triage", theme="Chiffres") -> int:
+def make_issue(code: str, status="to_triage", theme="Chiffres", decided_at=None) -> int:
     with get_db() as session:
         issue = AuditIssue(
-            code=code, title=f"Problème {code}", theme=theme, action="Plan.", signature="s", status=status
+            code=code,
+            title=f"Problème {code}",
+            theme=theme,
+            action="Plan.",
+            signature="s",
+            status=status,
+            decided_at=decided_at,
         )
         session.add(issue)
         session.flush()
         return issue.id
 
 
-def make_finding(severity="MINEUR", issue_id=None, grouped_by=None) -> int:
+def make_finding(severity="MINEUR", issue_id=None, grouped_by=None, message_at=None) -> int:
     with get_db() as session:
         if session.get(AuditRun, 1) is None:
             session.add(AuditRun(id=1, kind="daily", status="closed", after_message_id=0, last_message_id=999))
@@ -45,6 +51,7 @@ def make_finding(severity="MINEUR", issue_id=None, grouped_by=None) -> int:
             run_id=1,
             conversation_id="abc12345",
             message_id=120,
+            message_at=message_at,
             criterion="A2",
             cause="K-modele",
             severity=severity,
@@ -264,6 +271,51 @@ def test_the_second_look_only_draws_from_substantial_conversations_without_a_ser
     pool = audit_weekly.candidates(audit_run.database_rows, windows)
 
     assert {c["id"]: c["aimed"] for c in pool} == {"quiet": False, "published": True}
+
+
+@pytest.mark.parametrize(
+    ("kind", "severity", "expected"),
+    [
+        ("reports", "GRAVE", {"aaa": True}),
+        ("reports", "MOYEN", {"aaa": True}),
+        ("daily", "GRAVE", {}),
+        ("daily", "MOYEN", {"aaa": False}),
+    ],
+)
+def test_what_the_audit_of_a_report_found_does_not_hide_that_the_night_missed_it(kind, severity, expected):
+    """The auditor of the night dismissed a detection on Z9: only its own finding on Z9 takes the aim away."""
+    ids = make_week({"aaa": WORK})
+    with get_db() as session:
+        session.add(
+            AuditCriterion(
+                code="Z9",
+                family="Z",
+                definition="d",
+                detection="regex",
+                pattern="^assistant$",
+                message_types=["assistant"],
+                status="active",
+            )
+        )
+        windows = audit_weekly.week(session)
+        run = AuditRun(kind=kind, status="closed", after_message_id=0, last_message_id=ids["aaa"][-1])
+        session.add(run)
+        session.flush()
+        found = audit.Finding(
+            conversation_id="aaa",
+            message_id=ids["aaa"][-1],
+            criterion="Z9",
+            cause="K-modele",
+            severity=severity,
+            description="d",
+            evidence="e",
+            action="a",
+        )
+        session.add(audit_run.new_finding(run, found, None, None, None))
+
+    pool = audit_weekly.candidates(audit_run.database_rows, windows)
+
+    assert {c["id"]: c["aimed"] for c in pool} == expected
 
 
 def test_the_sample_is_two_thirds_random_and_one_third_aimed():
@@ -575,16 +627,28 @@ def test_the_runs_page_tells_what_the_week_grouped_and_what_the_second_look_foun
     assert "second regard : 3 conversations relues, 1 sur 2 tirées au hasard avec un incident grave manqué" in html
 
 
-def test_a_finding_grouped_into_a_resolved_issue_reopens_it(mocker):
-    make_issue("S3", status="resolved")
-    finding = make_finding()
-    answering(mocker, {"assignments": [{"finding": finding, "problem": "S3"}]})
+@pytest.mark.parametrize(
+    ("said", "decided", "expected"),
+    [
+        ([MONDAY - timedelta(days=60)], MONDAY, ["resolved"]),
+        ([MONDAY], MONDAY, ["resolved"]),
+        ([MONDAY + timedelta(days=1)], MONDAY, ["to_triage"]),
+        ([MONDAY - timedelta(days=60), MONDAY + timedelta(days=1)], MONDAY, ["to_triage", "to_triage"]),
+        ([None], MONDAY, ["to_triage"]),
+        ([MONDAY], None, ["to_triage"]),
+    ],
+    ids=["before", "at the same time", "after", "one before, one after", "undated finding", "undated resolution"],
+)
+def test_a_finding_grouped_into_a_resolved_issue_reopens_it_unless_written_before(mocker, said, decided, expected):
+    make_issue("S3", status="resolved", decided_at=decided)
+    grouped = [make_finding(message_at=at) for at in said]
+    answering(mocker, {"assignments": [{"finding": finding, "problem": "S3"} for finding in grouped]})
 
     audit_weekly.group()
 
-    assert placed() == {finding: ("S3", "to_triage")}
+    assert placed() == {finding: ("S3", status) for finding, status in zip(grouped, expected, strict=True)}
     with get_db() as session:
-        assert session.scalar(select(AuditIssue.status)) == "to_triage"
+        assert session.scalar(select(AuditIssue.status)) == expected[0]
 
 
 def make_observations(conversations: list[str]) -> list[int]:

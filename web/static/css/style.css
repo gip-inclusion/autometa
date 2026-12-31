@@ -2756,6 +2756,12 @@ body.has-sidebar {
   flex-shrink: 0;
 }
 
+.conv-item-audit {
+  font-size: 16px;
+  color: #c2571a;
+  flex-shrink: 0;
+}
+
 .conv-item-spinner {
   font-size: 14px;
   color: #28a745;
@@ -5430,6 +5436,24 @@ body.no-sidebar .section-header .container-fluid {
 
 .audit-banner li {
   white-space: pre-line;
+}
+
+.audit-banner-report {
+  margin: 0 0 1rem;
+}
+
+.audit-banner-report p {
+  margin: 0.5rem 0 0;
+}
+
+.audit-banner-report p:first-child {
+  margin-top: 0;
+}
+
+.audit-reading {
+  margin: 0 0 1rem;
+  color: #6c757d;
+  font-size: 0.9rem;
 }
 
 .audit-note {

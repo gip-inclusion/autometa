@@ -8,6 +8,15 @@ from sqlalchemy import select
 from web.db import get_db
 from web.models import AuditCriterion, AuditFinding, AuditRun, Message
 
+# The findings that say something of the answer or the report they are on, apart from the place they name.
+MARKING = (
+    # Why: a finding on personal data is told on the audit page only, never repeated elsewhere.
+    AuditFinding.criterion.in_(
+        select(AuditCriterion.code).where(AuditCriterion.about_content, ~AuditCriterion.personal_data)
+    ),
+    AuditFinding.status != "ignored",
+)
+
 
 @dataclass(frozen=True)
 class Mark:
@@ -37,14 +46,7 @@ def marks(message_ids: Iterable[int]) -> dict[int, Mark]:
                 AuditFinding.told_correction,
                 AuditFinding.correction,
             )
-            .where(
-                AuditFinding.message_id.in_(wanted),
-                # Why: a finding on personal data is told on the audit page only, never repeated elsewhere.
-                AuditFinding.criterion.in_(
-                    select(AuditCriterion.code).where(AuditCriterion.about_content, ~AuditCriterion.personal_data)
-                ),
-                AuditFinding.status != "ignored",
-            )
+            .where(AuditFinding.message_id.in_(wanted), *MARKING)
             .order_by(AuditFinding.id)
         ).all()
     found = {}

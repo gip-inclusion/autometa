@@ -12,11 +12,11 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text, update
+from sqlalchemy import Row, func, select, text, update
 
 from lib import prompts
 from web import alerts, audit, config, engine_limits
@@ -72,6 +72,15 @@ class Policy:
     grouper_minutes: int = 30
     # Why: one batch a week is enough to see a miss rate build up over two months without doubling the consumption.
     second_look_conversations: int = 12
+    report_days: int = 90
+    # Why: the reports written before the audit read any are caught up over a few nights, within the shared usage.
+    reports_per_night: int = 15
+    # Why: a report is checked figure by figure; a batch holds few of them so that each gets its share of the reading.
+    reports_per_batch: int = 3
+    # Why: few reports may still make many batches, and the time limit of the task covers this many.
+    report_batches_per_night: int = 5
+    report_auditor_minutes: int = 20
+    report_verifier_minutes: int = 10
     source: str = "database"
 
 
@@ -333,19 +342,56 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
     return audit.checked(output.findings, {check.key: check for check in checks})
 
 
+def issues_by_code(session) -> dict[str, Row]:
+    columns = (AuditIssue.code, AuditIssue.id, AuditIssue.status, AuditIssue.decided_at)
+    return {issue.code: issue for issue in session.execute(select(*columns))}
+
+
+def new_finding(
+    run: AuditRun,
+    finding: audit.Finding,
+    issue: Row | None,
+    author: str | None,
+    said_at,
+    origin: str = "audit",
+    settled: bool = False,
+) -> AuditFinding:
+    """The row of a finding nobody had recorded, in the known issue its auditor put it in, if any."""
+    return AuditFinding(
+        run_id=run.id,
+        conversation_id=finding.conversation_id,
+        message_id=finding.message_id,
+        message_at=said_at,
+        author_email=author,
+        criterion=finding.criterion,
+        cause=finding.cause,
+        severity=finding.severity,
+        verification=VERIFICATION[finding.verification],
+        description=finding.description,
+        evidence=finding.evidence,
+        action=finding.action,
+        correction=finding.correction,
+        origin=origin,
+        status=status_in(issue.status if issue else None, finding.severity, settled),
+        issue_id=issue.id if issue else None,
+    )
+
+
 def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: dict, origin: str = "audit") -> dict:
     """Writes the findings that are new, in the window and on a known criterion; one already known may only be raised."""
     counts, attached = collections.Counter(), set()
     with get_db() as session:
         criteria = set(session.scalars(select(AuditCriterion.code)))
-        issues = {
-            code: (issue_id, status)
-            for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
-        }
+        issues = issues_by_code(session)
+        # Why: a run of reports puts several errors on one message and criterion, which this key would confuse.
         known = {
             f"{f.conversation_id}:{f.message_id}:{f.criterion}": f
             for f in session.scalars(
-                select(AuditFinding).where(AuditFinding.conversation_id.in_({f.conversation_id for f in findings}))
+                select(AuditFinding)
+                .join(AuditRun, AuditRun.id == AuditFinding.run_id)
+                .where(
+                    AuditFinding.conversation_id.in_({f.conversation_id for f in findings}), AuditRun.kind != "reports"
+                )
             )
         }
         for finding in map(audit.masked, findings):
@@ -356,25 +402,15 @@ def record(run: AuditRun, findings: list[audit.Finding], authors: dict, dates: d
             if not in_window or finding.criterion not in criteria:
                 counts["rejected"] += 1
                 continue
-            issue_id, issue_status = issues.get(finding.issue, (None, None))
-            known[finding.key] = AuditFinding(
-                run_id=run.id,
-                conversation_id=finding.conversation_id,
-                message_id=finding.message_id,
-                message_at=dates.get(finding.message_id),
-                author_email=authors.get(finding.conversation_id),
-                criterion=finding.criterion,
-                cause=finding.cause,
-                severity=finding.severity,
-                verification=VERIFICATION[finding.verification],
-                description=finding.description,
-                evidence=finding.evidence,
-                action=finding.action,
-                correction=finding.correction,
-                origin=origin,
-                status=status_in(issue_status, finding.severity),
-                issue_id=issue_id,
+            known[finding.key] = new_finding(
+                run,
+                finding,
+                issues.get(finding.issue),
+                authors.get(finding.conversation_id),
+                dates.get(finding.message_id),
+                origin,
             )
+            issue_id = known[finding.key].issue_id
             session.add(known[finding.key])
             counts["recorded"] += 1
             counts["attached"] += issue_id is not None
@@ -400,8 +436,16 @@ def raised(stored: AuditFinding, again: audit.Finding) -> bool:
     return True
 
 
-def status_in(issue_status: str | None, severity: str) -> str:
-    """The status a finding takes when it joins an issue, or stays alone."""
+def settled_by(issue: AuditIssue | Row, message_at: datetime | None) -> bool:
+    """The issue was resolved after the message was written: a finding on it is no regression."""
+    # Why: without both dates nothing says the error is older; an admin looks.
+    return issue.status == "resolved" and None not in (issue.decided_at, message_at) and message_at <= issue.decided_at
+
+
+def status_in(issue_status: str | None, severity: str, settled: bool = False) -> str:
+    """The status a finding takes when it joins an issue, or stays alone; `settled` when the issue was resolved since."""
+    if settled:
+        return "resolved"
     # Why: an ignored issue silences its minor recurrences; a serious one always comes back to an admin.
     if issue_status == "ignored":
         return "to_triage" if severity in audit.SERIOUS else "ignored"

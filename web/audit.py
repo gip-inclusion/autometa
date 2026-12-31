@@ -295,7 +295,8 @@ def next_code(codes) -> int:
 
 def mask(text: str) -> str:
     """Secrets, NIR et adresses e-mail retirés : ce qui est stocké hors transcription."""
-    return EMAIL.sub("***", redact_nir(redact(text)))
+    # Why: PostgreSQL refuse le caractère NUL, qu'un modèle peut recopier d'une sortie d'outil.
+    return EMAIL.sub("***", redact_nir(redact(text.replace("\x00", ""))))
 
 
 def masked[M: BaseModel](model: M) -> M:

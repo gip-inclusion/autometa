@@ -804,3 +804,55 @@ def test_a_checked_second_reading_raises_a_known_finding_and_never_lowers_its_se
     with get_db() as session:
         stored = session.scalar(select(AuditFinding))
         assert (stored.severity, stored.verification, stored.correction, stored.run_id) == (*expected, first.id)
+
+
+def test_an_error_of_a_conversation_is_not_confused_with_those_its_reports_carry():
+    start_after()
+    _, answer = make_conversation("aaa")
+    runs_opened = [
+        AuditRun(kind=kind, status="closed", after_message_id=0, last_message_id=answer)
+        for kind in ("daily", "reports", "weekly")
+    ]
+    with get_db() as session:
+        session.add_all(runs_opened)
+        session.flush()
+        session.expunge_all()
+    daily, reports, weekly = runs_opened
+    unchecked = {"severity": "MOYEN", "verification": "non vérifié", "correction": ""}
+    of_conversation, of_report = (
+        audit_run.audit.Finding(**finding("aaa", answer, **{**unchecked, "description": text}))
+        for text in ("Erreur de la réponse.", "Erreur du rapport.")
+    )
+    audit_run.record(daily, [of_conversation], {}, {})
+    with get_db() as session:
+        session.add(audit_run.new_finding(reports, of_report, None, None, None))
+
+    again = of_conversation.model_copy(update={"verification": "confirmé", "correction": "98."})
+    counts = audit_run.record(weekly, [again], {}, {}, origin="second_look")
+
+    assert counts == {"raised": 1}
+    with get_db() as session:
+        rows = session.scalars(select(AuditFinding).order_by(AuditFinding.id)).all()
+        assert [(f.description, f.verification, f.correction) for f in rows] == [
+            ("Erreur de la réponse.", "confirmed", "98."),
+            ("Erreur du rapport.", "unverified", ""),
+        ]
+
+
+def test_an_error_of_a_conversation_is_recorded_beside_the_one_a_report_carries():
+    start_after()
+    _, answer = make_conversation("aaa")
+    with get_db() as session:
+        opened = [
+            AuditRun(kind=kind, status="closed", after_message_id=0, last_message_id=answer)
+            for kind in ("reports", "weekly")
+        ]
+        session.add_all(opened)
+        session.flush()
+        found = audit_run.audit.Finding(**finding("aaa", answer))
+        session.add(audit_run.new_finding(opened[0], found, None, None, None))
+        session.expunge(opened[1])
+
+    counts = audit_run.record(opened[1], [found], {}, {}, origin="second_look")
+
+    assert counts["recorded"] == 1

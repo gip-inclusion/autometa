@@ -9,7 +9,7 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(project_root))
 
-from web import config  # noqa: E402
+from web import config, report_marks  # noqa: E402
 from web.database import ConversationStore  # noqa: E402
 
 
@@ -128,6 +128,8 @@ if __name__ == "__main__":
             f"[{report.id}] {report.title} (v{report.version}) - {report.website or 'N/A'} - "
             f"{report.user_id or 'N/A'} - {conversation} - {report.updated_at:%Y-%m-%d}\n"
         )
+        if note := report_marks.agent_note(report_marks.marks([report])[report.id]):
+            print(f"{note}\n")
         print(report.content)
         sys.exit(0)
 
@@ -138,8 +140,13 @@ if __name__ == "__main__":
             if args.search
             else store.list_reports(limit=10)
         )
+        marks = report_marks.marks(reports)
         for r in reports:
-            print(f"  [{r.id}] {r.title} (v{r.version}) - {r.website or 'N/A'} - {r.updated_at:%Y-%m-%d}")
+            label = report_marks.agent_label(marks[r.id])
+            print(
+                f"  [{r.id}] {r.title} (v{r.version}) - {r.website or 'N/A'} - {r.updated_at:%Y-%m-%d}"
+                f"{f' [{label}]' if label else ''}"
+            )
         sys.exit(0)
 
     if not args.file:
