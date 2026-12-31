@@ -68,6 +68,14 @@ def candidates(text: str, in_siret_field: bool) -> Iterator[Number]:
         yield number(match, "n° de PASS", 2.5 if match[0].startswith("99999") else 1.7)
     for match in p.PASS_AFTER_WORD.finditer(text):
         yield number(match, "n° de PASS", 1.9, 1)
+    for match in p.PASS_IN_PIECES.finditer(text):
+        yield number(match, "n° de PASS", 1.5)
+    for match in p.PHONE_IN_PIECES.finditer(text):
+        yield number(match, "téléphone", 1.4)
+    for match in () if in_siret_field else p.NIR_IN_PIECES.finditer(text):
+        clue = p.NIR_CLUE.search(text[max(0, match.start() - 160) : match.end() + 40])
+        if is_valid_nir(re.sub(r"[^\dAB]", "", match[0])) or clue:
+            yield number(match, "n° de sécurité sociale", 1.8)
     for match in p.JOB_SEEKER_ID.finditer(text):
         if not p.ORDER_REFERENCE.search(before(match, 20)):
             yield number(match, "identifiant France Travail", 2)

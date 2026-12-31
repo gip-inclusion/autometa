@@ -19,8 +19,9 @@ class Zone:
 
     @property
     def reads_names(self) -> bool:
-        """New names are looked for in sentences; fields and file names only show the names found there."""
-        return self.kind in ("subject", "message")
+        """New names are looked for in sentences and in what the requester typed in the form."""
+        typed = self.kind.startswith("field:") and self.author == "requester"
+        return self.kind in ("subject", "message") or (typed and self.kind not in p.FIELDS_WITHOUT_USERS)
 
 
 @dataclass(frozen=True)
@@ -33,20 +34,26 @@ class Requester:
 
     @property
     def role(self) -> Optional[Role]:
+        """None when nothing proves either: the person is then masked."""
         if self.type:
             return "user" if self.type == "candidat" else "professional"
         domain = self.email.split("@")[-1]
+        # Why: the team opens tickets for users from its own addresses.
+        if p.OWN_DOMAIN.search(domain):
+            return None
         if p.CONSUMER_DOMAIN.match(domain):
             return "user"
-        return "professional" if domain and not p.OWN_DOMAIN.search(domain) else None
+        return "professional" if p.ORGANISATION_DOMAIN.search(domain) else None
 
 
 class Found(NamedTuple):
-    """A person's name as the model sees it, with its confidence."""
+    """A person's name as the model sees it, with its confidence and what it makes of their role."""
 
     start: int
     end: int
     score: float
+    user: float = 0
+    professional: float = 0
 
 
 class Span(NamedTuple):

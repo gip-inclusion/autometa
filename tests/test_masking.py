@@ -3,6 +3,7 @@
 import itertools
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -41,10 +42,28 @@ needs_model = pytest.mark.skipif(not MODEL.exists(), reason="name model absent (
 
 NIR = "1850578006084" + "91"
 
+# What the model finds in these texts: every name, without a word on whose it is.
+PEOPLE = re.compile(
+    r"Théo Marchadier|Léa Martin|Claire Morel|Jessica(?: Hochar[td])?|Karim Benslimane|BENSLIMANE Karim|Paul Roux"
+    r"|Nadia Ferroul"
+)
+
+
+def names_in(zone):
+    return [Found(*match.span(), 0.9) for match in PEOPLE.finditer(zone.text)] if zone.reads_names else []
+
+
+def read_zones(zones, requester):
+    spans = find_users(zones, requester, [names_in(zone) for zone in zones])
+    return [apply(zone.text, found) for zone, found in zip(zones, spans, strict=True)]
+
 
 def read(text, requester=Requester(type="employeur_siae"), author="requester", kind="message"):
-    zone = Zone(kind, author, text)
-    return apply(text, find_users([zone], requester)[0])
+    return read_zones([Zone(kind, author, text)], requester)[0]
+
+
+def reads(zone):
+    return Zone(zone["kind"], zone["author"], zone["text"]).reads_names and bool(zone["text"].strip())
 
 
 def zones_of(ticket):
@@ -53,7 +72,7 @@ def zones_of(ticket):
 
 # Smallest number of the users' data masked, by kind, out of those the fixture holds. Raise them with better rules.
 USERS_MASKED = {
-    "nom": (384, 390),
+    "nom": (388, 390),
     "courriel": (41, 41),
     "pass": (49, 49),
     "nir": (24, 24),
@@ -66,10 +85,11 @@ USERS_MASKED = {
 }
 # Largest number of the others' data touched by mistake.
 OTHERS_MASKED = {
-    ("P", "nom"): (20, 335),
-    ("P", "telephone"): (2, 14),
-    ("P", "courriel"): (0, 45),
-    ("O", "structure"): (4, 112),
+    ("P", "nom"): (24, 335),
+    ("P", "telephone"): (1, 14),
+    ("P", "courriel"): (2, 45),
+    ("O", "structure"): (1, 112),
+    ("O", "ville"): (8, 47),
     ("O", "numero"): (0, 55),
 }
 
@@ -158,13 +178,117 @@ def test_a_bare_first_name_shared_by_two_near_homonyms_names_neither():
     [
         (Requester("Léa Martin", "lea.martin@messagerie.example"), "Voir [USAGER 1]"),
         (Requester("Léa Martin", "lea.martin@asso.example"), "Voir Léa Martin"),
+        (Requester("Léa Martin", "lea.martin@hotmail.it"), "Voir [USAGER 1]"),
+        (Requester("Léa Martin", "lea.martin@lumiere.example"), "Voir [USAGER 1]"),
+        (Requester("Léa Martin"), "Voir [USAGER 1]"),
         (Requester("Léa Martin", "lea.martin@asso.example", "candidat"), "Voir [USAGER 1]"),
         (Requester(), "Voir [USAGER 1]"),
     ],
-    ids=["consumer address", "professional address", "declared user", "unknown: masked"],
+    ids=[
+        "consumer address",
+        "professional address",
+        "foreign consumer address",
+        "unknown domain: masked",
+        "no address: masked",
+        "declared user",
+        "unknown: masked",
+    ],
 )
 def test_the_requester_is_masked_unless_known_as_a_professional(requester, expected):
     assert read("Voir Léa Martin", requester) == expected
+
+
+EMPLOYER = Requester("Nadia Ferroul", "n.ferroul@chantier.example", "employeur_siae")
+CANDIDATE = "Bonjour,\nje suis Théo Marchadier, candidat. Mon numéro : 06 39 98 12 47.\nCordialement,\nThéo Marchadier"
+
+
+@pytest.mark.parametrize(
+    "requester",
+    [
+        Requester("Théo Marchadier", "theo@yahoo.co.uk"),
+        Requester("Théo Marchadier", "theo@mailo.com"),
+        Requester("Théo Marchadier"),
+        Requester("Théo Marchadier", "theo@chantier.example", "employeur_siae"),
+    ],
+    ids=["foreign provider", "small provider", "no address", "wrong form type"],
+)
+def test_who_says_to_be_a_candidate_is_masked(requester):
+    masked = read(CANDIDATE, requester)
+
+    assert "Marchadier" not in masked
+    assert "12 47" not in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mon salarié Karim Benslimane attend. Son mail : karim.benslimane@hotmail.it",
+        "Mon salarié Karim Benslimane (karim@structure.example) attend.",
+        "J'ai vu avec Karim Benslimane, il n'arrive pas à se connecter à son compte candidat",
+        "Contactez Karim Benslimane au 06 39 98 12 47",
+        "Karim Benslimane, tuteur : Paul Roux, embauché le 3 mars",
+        "De : Karim Benslimane <karim@structure.example>\nBonjour, je suis candidat",
+    ],
+)
+def test_a_user_is_masked_whatever_professional_clue_stands_near(text):
+    masked = read(text, EMPLOYER)
+
+    assert not re.search(r"karim|benslimane|12 47", masked, re.I)
+
+
+@pytest.mark.parametrize("name", ["Сергей Иванов", "محمد العربي", "王小明"])
+def test_masks_a_name_in_another_script(name):
+    assert read(f"{name} a perdu son pass", EMPLOYER) == "[USAGER 1] a perdu son pass"
+
+
+@pytest.mark.parametrize(
+    "separator", ["\u202f", "\u2009", "\t", "\u200b", "–", "\u2011", "_", "·", ",", "\n", "   ", "/"], ids=ascii
+)
+@pytest.mark.parametrize(
+    "number", ["PASS 99999 29 12345", "sécurité sociale 1 98 03 75 116 042", "Portable du salarié 06 39 98 12 47"]
+)
+def test_masks_a_number_whatever_cuts_it(number, separator):
+    label, digits = re.match(r"(\D+)(.+)", number).groups()
+
+    masked = read(f"{label}{digits.replace(' ', separator)} merci", EMPLOYER)
+
+    assert not re.search(r"\d", masked)
+
+
+def test_a_mask_covers_accents_written_apart():
+    text = "Le salarié The\u0301o Marchadier attend"
+
+    spans = find_users([Zone("message", "requester", text)], EMPLOYER, [[Found(11, 27, 0.9)]])[0]
+
+    assert apply(text, spans) == "Le salarié [USAGER 1] attend"
+
+
+@pytest.mark.parametrize("field", ["field:Email et/ou ID candidat", "field:"])
+def test_masks_a_name_typed_in_a_field(field):
+    zones = [Zone(field, "requester", "BENSLIMANE Karim"), Zone("message", "requester", "Son pass ne marche pas")]
+
+    assert read_zones(zones, EMPLOYER)[0] == "[USAGER 1]"
+
+
+def test_a_person_in_the_organisation_field_is_masked():
+    zones = [
+        Zone("field:Nom structure", "requester", "Karim Benslimane"),
+        Zone("message", "requester", "Le candidat Karim Benslimane est arrivé"),
+    ]
+
+    assert read_zones(zones, EMPLOYER) == ["[USAGER 1]", "Le candidat [USAGER 1] est arrivé"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mon PASS n'arrive pas.\nCordialement,\nNadia Ferroul\nResponsable\n01 99 00 12 34",
+        "Inviter ma collègue Claire Morel, claire.morel@chantier.example",
+        "Montant : 1 234,50 €",
+    ],
+)
+def test_what_belongs_to_professionals_stays_readable(text):
+    assert read(text, EMPLOYER) == text
 
 
 FAKE_SERVICE = """
@@ -174,13 +298,14 @@ from lib.masking import service
 from lib.masking.ticket import Found
 service.REQUEST_SEC = 0.5
 path, reads, starts = map(Path, sys.argv[1:])
-def find(text):
+def find(text, author, requester_type):
     reads.open("a").write("x")
     if "BOOM" in text: raise ValueError(text)
     if "STUCK" in text: re.match(r"(a+)+$", "a" * 60 + "b")
     if "SLOW" in text: time.sleep(0.2)
     if "KILLED" in text: os._exit(1)
-    return []
+    at = text.find("Théo Marchadier")
+    return [Found(at, at + 15, 0.9)] if at >= 0 else []
 lock = path.with_suffix(".lock").open("a")
 try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError: service.tell_ready(); sys.exit()
@@ -450,12 +575,18 @@ def test_with_the_model_users_are_masked_as_measured():
 
     def mask(find):
         return [
-            find_users(zones_of(ticket), Requester(*ticket["requester"]), [find(zone) for zone in ticket["zones"]])
+            find_users(
+                zones_of(ticket),
+                Requester(*ticket["requester"]),
+                [find(zone, ticket["requester"][2]) for zone in ticket["zones"]],
+            )
             for ticket in tickets
         ]
 
-    measured = score(tickets, mask(lambda zone: [Found(*name) for name in zone["names"]]))
-    found = score(tickets, mask(lambda zone: finder.find(zone["text"]) if zone["text"].strip() else []))
+    measured = score(tickets, mask(lambda zone, _: [Found(*name) for name in zone["names"]]))
+    found = score(
+        tickets, mask(lambda zone, kind: finder.find(zone["text"], zone["author"], kind) if reads(zone) else [])
+    )
 
     assert found["U", "nom"][0] >= measured["U", "nom"][0]
     assert found["P", "nom"][0] <= measured["P", "nom"][0] + 1
@@ -482,12 +613,24 @@ def test_the_real_process_masks_a_ticket(monkeypatch, run_dir):
     assert masked.labels == [["[USAGER 1]"]]
 
 
-def test_names_are_looked_for_in_sentences_only(run_dir, mocker):
-    asked = mocker.patch.object(client, "exchange", side_effect=[{"done": []}, {"done": {"texts": [], "labels": []}}])
+def test_names_are_looked_for_in_sentences_and_free_fields_with_who_writes_them(run_dir, mocker):
+    asked = mocker.patch.object(
+        client, "exchange", side_effect=[{"done": []}] * 2 + [{"done": {"texts": [], "labels": []}}]
+    )
+    zones = [
+        Zone("field:", "requester", "a"),
+        Zone("field:Nom structure", "requester", "b"),
+        Zone("attachment", "requester", "c"),
+        Zone("message", "support", "d"),
+    ]
 
-    mask_ticket([Zone("field:", "requester", "a"), Zone("message", "requester", "b")], Requester(), [])
+    mask_ticket(zones, Requester(type="candidat"), [])
 
-    assert json.loads(asked.call_args_list[0].args[1]) == {"piece": "b"}
+    assert [json.loads(call.args[1]).get("piece") for call in asked.call_args_list] == [
+        ["a", "requester", "candidat"],
+        ["d", "support", "candidat"],
+        None,
+    ]
 
 
 def test_the_application_starts_without_the_model_and_the_team_knows(mocker, caplog, run_dir, alert):

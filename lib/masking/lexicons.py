@@ -1,4 +1,4 @@
-"""Public word lists that tell a name from an ordinary word or a town (sources in data/README.md)."""
+"""A public word list that tells a name from an ordinary word (source in data/README.md)."""
 
 import functools
 import unicodedata
@@ -18,16 +18,6 @@ def read(name: str) -> frozenset[str]:
 
 
 @functools.cache
-def first_names() -> frozenset[str]:
-    return read("first_names")
-
-
-@functools.cache
 def words() -> frozenset[str]:
     """Common words with their plain plural and feminine forms."""
     return frozenset(word + ending for word in read("words") for ending in ("", "s", "e", "es"))
-
-
-@functools.cache
-def towns() -> frozenset[str]:
-    return read("towns")

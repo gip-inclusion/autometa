@@ -3,6 +3,7 @@
 import copy
 import json
 import logging
+import re
 from dataclasses import astuple
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 
 from lib import query, zendesk, zendesk_privacy
 from lib.masking import MaskedTicket, MaskingUnavailable, TicketNotMasked, service
+from lib.masking.ticket import Found
 from lib.query import CallerType
 from lib.zendesk import TicketWithheld, ZendeskAPI, ZendeskError
 
@@ -139,13 +141,19 @@ ANSWERS = {
 }
 
 
+def names_in(zone):
+    """Stands for the name model: every name of these answers, without a word on whose it is."""
+    names = re.finditer(r"Théo Marchadier|Claire Morel|Inès Roche|Morel", zone.text) if zone.reads_names else ()
+    return [Found(*match.span(), 0.9) for match in names]
+
+
 def without_model(zones, requester, staff, deadline=None):
     """The masking process's own work, without the name model."""
     ticket = {
         "zones": [astuple(zone) for zone in zones],
         "requester": astuple(requester),
         "staff": staff,
-        "names": [[] for _ in zones],
+        "names": [names_in(zone) for zone in zones],
     }
     return MaskedTicket(**service.mask(ticket))
 

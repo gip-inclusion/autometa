@@ -18,11 +18,11 @@ logger = logging.getLogger(__name__)
 
 # Built by scripts/build_masking_model.py from Jean-Baptiste/camembert-ner (MIT) at a pinned revision.
 FILES = {
-    "model.onnx": "35509ef89eca109c1f541ebfeed22701011ed854222959659490be8540adfe7e",
-    "tokenizer.json": "9ba012bda95411a9a6509be2d55ca53b36ba82f47ec34ca634a2649a4d385662",  # gitleaks:allow
+    "model.onnx": "8a84a4a23618e7f11e5341c9bb97ff8deb86e110f1e19bb5d094e4b7e9c365f4",
+    "tokenizer.json": "56f2a5a97f6ecdc3d0e47d744863933f5207ae5ef7a811bd46846c6ed685b327",  # gitleaks:allow
 }
 # Why: the hash names the folder, so a new model never replaces the one a running container still expects.
-FOLDER = f"camembert-ner-{FILES['model.onnx'][:12]}"
+FOLDER = f"camembert-roles-{FILES['model.onnx'][:12]}"
 
 
 class ModelMissing(Exception):

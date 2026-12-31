@@ -21,6 +21,8 @@ from .ticket import Found, Requester, Zone
 logger = logging.getLogger(__name__)
 
 IDLE_SEC = 600
+# Text, author of the zone, type of the requester.
+FindNames = Callable[[str, str, Optional[str]], list[Found]]
 
 
 class TooLong(Exception):
@@ -41,11 +43,11 @@ def give_up(_signal: int, _frame: Optional[FrameType]) -> None:
     raise TooLong
 
 
-def work(request: dict, find_names: Callable[[str], list[Found]]) -> dict[str, Any]:
+def work(request: dict, find_names: FindNames) -> dict[str, Any]:
     # Why: the readers wait in line; the pattern matcher too stops at a signal, so no request can hold them for long.
     signal.setitimer(signal.ITIMER_REAL, REQUEST_SEC)
     try:
-        return {"done": find_names(request["piece"]) if "piece" in request else mask(request)}
+        return {"done": find_names(*request["piece"]) if "piece" in request else mask(request)}
     except TooLong:
         return {"refused": TOO_LONG}
     except Exception as error:  # noqa: BLE001 # Why: one odd ticket must neither stop the others nor be quoted.
@@ -54,7 +56,7 @@ def work(request: dict, find_names: Callable[[str], list[Found]]) -> dict[str, A
         signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-def answer(link: socket.socket, find_names: Callable[[str], list[Found]]) -> None:
+def answer(link: socket.socket, find_names: FindNames) -> None:
     link.settimeout(5)
     request = b""
     while chunk := link.recv(1 << 16):
@@ -63,7 +65,7 @@ def answer(link: socket.socket, find_names: Callable[[str], list[Found]]) -> Non
         link.sendall(json.dumps(work(json.loads(request), find_names)).encode())
 
 
-def serve(path: Path, find_names: Callable[[str], list[Found]], ready: Callable[[], None]) -> None:
+def serve(path: Path, find_names: FindNames, ready: Callable[[], None]) -> None:
     signal.signal(signal.SIGALRM, give_up)
     path.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as listener:

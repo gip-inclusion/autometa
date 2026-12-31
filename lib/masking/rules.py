@@ -1,13 +1,15 @@
 """Finds the personal data of users in a ticket; who is who is decided on the whole ticket at once."""
 
 import re
+import unicodedata
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
 from . import patterns as p
 from .digits import is_birth_date, split_numbers
-from .lexicons import first_names, fold, towns, words
+from .lexicons import fold, words
 from .ticket import Found, Requester, Role, Span, Zone
 
 
@@ -22,6 +24,10 @@ class Mention:
     professional: float = 0
     user: float = 0
     person: Optional[Person] = None
+    # Why: « mon salarié X » settles it, whatever else the ticket says.
+    is_explicit: bool = False
+    # Why: a candidate's Zendesk name is often a nickname; the name they sign with is then the same person.
+    is_self: bool = False
 
 
 @dataclass(eq=False)
@@ -36,7 +42,7 @@ class Person:
     @property
     def is_user(self) -> bool:
         """In doubt, the person is masked."""
-        return self.user >= self.professional
+        return self.user >= self.professional or any(mention.is_explicit for mention in self.mentions)
 
 
 class Address(NamedTuple):
@@ -54,6 +60,11 @@ class Hit(NamedTuple):
     person: Optional[Person]
 
 
+def is_verb(word: str) -> bool:
+    """A conjugated form the word list lacks: « Monsieur devait… », « Madame travaille… »."""
+    return bool(p.VERB_ENDING.search(word) or word[:-1] + "er" in words())
+
+
 def name_words(text: str) -> tuple[str, ...]:
     found = (fold(word).strip("'-.") for word in re.findall(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*", text))
     return tuple(word for word in found if word and word not in p.PARTICLES)
@@ -61,7 +72,7 @@ def name_words(text: str) -> tuple[str, ...]:
 
 def is_same_word(a: str, b: str) -> bool:
     """Two spellings of one word, one typing mistake apart at most."""
-    a, b = re.sub(r"[-']", "", a), re.sub(r"[-']", "", b)
+    a, b = a.replace("-", "").replace("'", ""), b.replace("-", "").replace("'", "")
     if a == b:
         return True
     if min(len(a), len(b)) < 5 or abs(len(a) - len(b)) > 1:
@@ -125,6 +136,38 @@ def trim_name(text: str, start: int, end: int) -> tuple[int, int]:
             return start + first.start(), end
 
 
+def plain(text: str) -> tuple[str, list[int]]:
+    """The text with ordinary spaces, hyphens and accents, nothing invisible, and where each character came from."""
+    kept, origins = [], []
+    for match in re.finditer(r"(?s).[\u0300-\u036f]*", text):
+        for rank, char in enumerate(unicodedata.normalize("NFC", match[0])):
+            category = unicodedata.category(char)
+            if category == "Cf":
+                continue
+            kept.append(" " if char != "\n" and char.isspace() else "-" if category == "Pd" else char)
+            origins.append(match.start() + rank)
+    return "".join(kept), [*origins, len(text)]
+
+
+def looks_like_a_person(organisation: str) -> bool:
+    """« Nom structure : Karim Benslimane », a sole trader or a mistake."""
+    found = name_words(organisation)
+    return 2 <= len(found) <= 3 and not any(word in words() for word in found)
+
+
+def names_written_in_words(texts: list[str]) -> set[str]:
+    """Runs of two to four words, glued as in « peintures-du-coeur.fr »; one is an ordinary word, or it may be a person."""
+    found = set()
+    for text in texts:
+        all_words = re.findall(r"[^\W\d_]+", fold(p.EMAIL.sub("|", text)).replace("œ", "oe"))
+        for size in (2, 3, 4):
+            for rank in range(len(all_words) - size + 1):
+                run = all_words[rank : rank + size]
+                if any(len(word) > 3 and word in words() for word in run):
+                    found.add("".join(run))
+    return found
+
+
 def folded_in_place(text: str) -> str:
     """The folded text when every position still matches the original, else only its lower case."""
     folded = fold(text)
@@ -141,22 +184,73 @@ class Ticket:
         self.staff = [set(name_words(name)) for name in staff]
         self.requester_role = requester.role
         self.organisations = {
-            fold(zone.text) for zone in zones if zone.kind == "field:Nom structure" and len(zone.text) > 4
+            fold(zone.text)
+            for zone in zones
+            if zone.kind == "field:Nom structure" and len(zone.text) > 4 and not looks_like_a_person(zone.text)
         }
+        self.about_professional_account = any(p.PROFESSIONAL_ACCOUNT.search(zone.text) for zone in zones)
+        if self.about_professional_account:
+            self.requester_role = "professional"
+        for zone in zones:
+            self.organisations |= {fold(match[1]).strip(" *") for match in p.NEW_ORGANISATION.finditer(zone.text)}
+        self.written_names = names_written_in_words([zone.text for zone in zones])
+        self.requester_role = self.writer_role()
+        self.organisation_places = [self.places_of_organisations(zone.text) for zone in zones]
+        self.email_places = [[match.span() for match in p.EMAIL.finditer(zone.text)] for zone in zones]
+        self.mentions_in: list[list[Mention]] = [[] for _ in zones]
         self.mentions: list[Mention] = []
         self.people: list[Person] = []
         self.addresses: list[Address] = []
         self.hits: list[list[Hit]] = [[] for _ in zones]
         self.professional_phones: set[str] = set()
 
+    def writer_role(self) -> Optional[Role]:
+        """The record's role, or what the requester says of themselves; None if nothing proves either."""
+        written = [
+            zone.text for zone in self.zones if zone.author == "requester" and zone.kind in ("subject", "message")
+        ]
+        if any(p.WRITER_SAYS_USER.search(text) for text in written):
+            return "user"
+        if self.requester_role:
+            return self.requester_role
+        if any(p.WRITER_IS_USER.search(text) for text in written):
+            return "user"
+        domain = self.requester.email.split("@")[-1]
+        of_organisation = not p.OWN_DOMAIN.search(domain) and self.domain_role(domain) == "professional"
+        if of_organisation or any(p.WRITER_IS_PROFESSIONAL.search(text) for text in written):
+            return "professional"
+        return None
+
+    def domain_role(self, domain: str) -> Optional[Role]:
+        """An address proves a role only at a mail provider or at a known kind of organisation."""
+        if p.CONSUMER_DOMAIN.match(domain):
+            return "user"
+        requester_domain = self.requester.email.split("@")[-1].lower()
+        own = self.requester_role == "professional" and domain.lower() == requester_domain
+        name = re.sub(r"[^a-z]", "", fold(domain.rsplit(".", 1)[0]))
+        of_requester = set(name_words(self.requester.name))
+        named = (name in self.written_names and not any(word in name for word in of_requester if len(word) > 2)) or any(
+            len(word) > 3 and word in name for organisation in self.organisations for word in name_words(organisation)
+        )
+        return "professional" if own or named or p.ORGANISATION_DOMAIN.search(domain) else None
+
     def mask(self) -> list[list[Span]]:
         for rank, zone in enumerate(self.zones):
             if zone.reads_names:
                 for start, end, source in self.name_candidates(rank, zone.text):
                     self.add_mention(rank, start, end, source)
+        for mention in list(self.mentions):
+            if other := p.OTHER_NAME.match(self.zones[mention.zone].text[mention.end :]):
+                self.add_mention(mention.zone, mention.end + other.start(1), mention.end + other.end(1), "other name")
         for mention in self.mentions:
+            self.mentions_in[mention.zone].append(mention)
             self.weigh(mention)
+            self.weigh_team(mention)
+            self.weigh_signature(mention)
+        self.hear_model()
+        self.share_clues()
         self.group()
+        self.share_roles()
         self.find_emails()
         self.split_near_homonyms()
         for rank in range(len(self.zones)):
@@ -175,7 +269,7 @@ class Ticket:
             heading, found = fold(match[1]), name_words(value)
             named = "nom" in heading or (
                 found
-                and (any(word in first_names() for word in found) or value.isupper())
+                and (any(word not in words() for word in found) or value.isupper())
                 and not p.ORGANISATION_WORD.search(value.split()[0] + " ")
             )
             if (
@@ -190,15 +284,13 @@ class Ticket:
             yield match.start(1), match.end(1), "title"
         for match in p.TITLED_LOWER_CASE_NAME.finditer(text):
             found = name_words(match[1])
-            rare = [word for word in found if word not in words() and word not in p.NOT_NAMES]
+            rare = [w for w in found if w not in words() and w not in p.NOT_NAMES and not is_verb(w)]
             if rare and found[0] in rare:
                 size = len(match[1]) if len(rare) == len(found) else len(match[1].split()[0])
                 yield match.start(1), match.start(1) + size, "title"
-        yield from self.known_first_names(text)
-        for match in p.NAME_AFTER_ROLE.finditer(text):
-            found = name_words(match[1])
-            if len(found) == 1 and found[0] in first_names() and found[0] not in words() and found[0] not in towns():
-                yield match.start(1), match.end(1), "role"
+        for match in p.FOREIGN_NAME.finditer(text):
+            yield match.start(), match.end(), "first name"
+        yield from self.names_near_birth(text)
         for line in re.finditer(r"[^\n]+", text):
             cells = [(line.start() + c.start(), line.start() + c.end()) for c in re.finditer(r"[^|]+", line[0])]
             if len(cells) >= 3 and re.search(r"\d{2}[/.]\d{2}|\d{12}", line[0]):
@@ -213,29 +305,30 @@ class Ticket:
             for part in re.finditer(r"[^\n|;]+", text[start:end]):
                 found = name_words(part[0])
                 if len(found) == 1 and found[0] in words():
-                    shouted = len(found[0]) > 1 and text[start:end].isupper() and found[0] not in first_names()
+                    shouted = len(found[0]) > 1 and text[start:end].isupper() and name.score < 0.9
                     if part[0][:1].islower() or shouted:
                         continue
+                rare_word = len(found) == 1 and part[0][:1].islower()
+                if rare_word and name.score < 0.8 and not p.BORN_AFTER.match(text[start + part.end() :]):
+                    continue
                 yield start + part.start(), start + part.end(), "model"
 
-    def known_first_names(self, text: str) -> Iterator[tuple[int, int, str]]:
-        """Runs of capitalised words that hold a known first name, or an initial and an uncommon word."""
-        for match in p.FULL_NAME.finditer(text):
-            start, end = match.span()
-            found = name_words(match[0])
-            if any(word in p.NOT_NAMES or p.ELISION.match(word) for word in found):
-                start, end = trim_name(text, start, end)
-                found = name_words(text[start:end])
-                if any(word in p.NOT_NAMES for word in found):
-                    continue
-            full = [word for word in found if len(word) > 1]
-            if len(found) < 2 or not full:
-                continue
-            known = any(word.split("-")[0] in first_names() for word in full)
-            uncommon = any(word not in words() for word in full)
-            initial = len(found) == 2 and len(full) == 1 and uncommon and re.search(r"\b[A-Z]\.", text[start:end])
-            if (known and len(found) <= 5 and (uncommon or len(full) == 2)) or initial:
-                yield start, end, "first name"
+    def names_near_birth(self, text: str) -> Iterator[tuple[int, int, str]]:
+        """Names given by a form on one line, or by « né le »: on two lines, or in lower case."""
+        for match in p.INLINE_FORM_NAME.finditer(text):
+            if len(match[1].split()) <= 4 and not re.search(r"\d|@", match[1]):
+                yield match.start(1), match.end(1), "form"
+        for match in p.NAME_ABOVE_FIRST_NAME.finditer(text):
+            above, below = name_words(match[1]), name_words(match[2])
+            if len(above) <= 2 and len(below) == 1 and below[0] not in words() and not set(above) & p.NOT_NAMES:
+                yield match.start(1), match.end(1), "title"
+                yield match.start(2), match.end(2), "first name"
+        for match in p.LOWER_CASE_NAME_BORN.finditer(text):
+            found = name_words(match[1])
+            while found and (found[0] in p.NOT_NAMES or found[0] in words()):
+                found = found[1:]
+            if len(found) >= 2 and any(word not in words() for word in found):
+                yield match.start(1) + match[1].rfind(match[1].split()[-len(found)]), match.end(1), "title"
 
     def add_mention(self, rank: int, start: int, end: int, source: str) -> None:
         text = self.zones[rank].text
@@ -245,14 +338,21 @@ class Ticket:
         if particle := p.CAPITALISED_PARTICLE.search(text[max(0, start - 8) : start]):
             start -= len(particle[0])
         written = text[start:end]
-        if any(match.start() < end and start < match.end() for match in p.EMAIL.finditer(text)):
+        if any(a < end and start < b for a, b in self.email_places[rank]):
             return
         if re.search(r"[@/\d]|http", written):
             return
         found = name_words(written)
         if not found or (len(found) == 1 and (len(found[0]) < 2 or found[0] in p.NOT_NAMES)):
             return
-        if source != "title" and self.is_organisation(text, start, end, found):
+        if any(p.ELIDED_WORD.fullmatch(word) for word in found) or self.is_file_name(text, start, end):
+            return
+        if source == "model" and self.is_plain_word(text, start, end, found):
+            return
+        explicit = p.EXPLICIT_USER_BEFORE.search(text[max(0, start - 70) : start])
+        if (source != "title" and not (explicit and self.in_ticket_organisation(rank, start, end))) and (
+            self.is_organisation(rank, start, end, found) or self.is_place_or_product(text, start, end, found)
+        ):
             return
         for mention in self.mentions:
             if mention.zone == rank and mention.start < end and start < mention.end:
@@ -263,23 +363,59 @@ class Ticket:
                 return
         self.mentions.append(Mention(rank, start, end, found, source))
 
-    def is_organisation(self, text: str, start: int, end: int, found: tuple[str, ...]) -> bool:
+    def is_file_name(self, text: str, start: int, end: int) -> bool:
+        cut_short = re.match(r"\w\b", text[end:]) and p.FILE_EXTENSION.match(text[end - 3 :])
+        return bool(p.FILE_EXTENSION.match(text[end:]) or cut_short or p.FILE_NAME_END.search(text[start:end]))
+
+    def is_plain_word(self, text: str, start: int, end: int, found: tuple[str, ...]) -> bool:
+        """What the model takes for a name but reads as a verb, « L'Équipage » or « Vita services »."""
+        if len(found) == 1 and re.match(r"[lL]['’]\w", text[start:end]):
+            return True
+        if len(found) == 1 and text[start].islower():
+            return is_verb(found[0]) and not p.BORN_AFTER.match(text[end:])
+        return text[start].isupper() and any(
+            word in words() and re.search(rf"\s{re.escape(word)}\b", text[start:end]) for word in found[1:]
+        )
+
+    def is_place_or_product(self, text: str, start: int, end: int, found: tuple[str, ...]) -> bool:
+        before, after = text[max(0, start - 14) : start], text[end : end + 40]
+        if p.POSTCODE_JUST_BEFORE.search(before[-8:]) or p.ARTICLE_JUST_BEFORE.search(before[-3:]):
+            return True
+        if p.LABEL_AFTER.match(after) or p.OUR_PRODUCT_AFTER.match(after[:20]) or p.PUBLIC_BODY.match(text[start:end]):
+            return True
+        if len(found) == 1:
+            software = p.SOFTWARE_JUST_BEFORE.search(before) and text[start:end].isupper()
+            return bool(p.BUSINESS_WORD_AFTER.match(after[:20]) or software)
+        return False
+
+    def closes_organisation(self, text: str, start: int) -> bool:
+        """A name at the end of an organisation's own: « Centre Social Untel »."""
+        line = text[max(0, start - 70) : start].split("\n")[-1]
+        head = p.ORGANISATION_HEAD.search(line)
+        return bool(
+            text[start].isupper()
+            and p.SEVERAL_WORDS_BEFORE.search(text[max(0, start - 60) : start].split("\n")[-1])
+            and head
+            and head[0][0].isupper()
+            and all(word[0].isupper() or fold(word) in p.ORGANISATION_LINKS for word in head[0].split())
+        )
+
+    def is_organisation(self, rank: int, start: int, end: int, found: tuple[str, ...]) -> bool:
+        text = self.zones[rank].text
         first = re.sub(r"^[lLdD]['’]", "", text[start:end].split()[0])
         return bool(
             p.ORGANISATION_WORD.search(text[max(0, start - 40) : start])
             or (len(found) > 1 and p.ORGANISATION_WORD.fullmatch(first + " "))
-            or self.in_ticket_organisation(text, start, end)
+            or self.in_ticket_organisation(rank, start, end)
+            or self.closes_organisation(text, start)
         )
 
-    def in_ticket_organisation(self, text: str, start: int, end: int) -> bool:
-        if not self.organisations:
-            return False
-        folded = folded_in_place(text)
-        return any(
-            match.start() <= start and end <= match.end()
-            for organisation in self.organisations
-            for match in re.finditer(re.escape(organisation), folded)
-        )
+    def places_of_organisations(self, text: str) -> list[tuple[int, int]]:
+        folded = folded_in_place(text) if self.organisations else ""
+        return [match.span() for name in self.organisations for match in re.finditer(re.escape(name), folded)]
+
+    def in_ticket_organisation(self, rank: int, start: int, end: int) -> bool:
+        return any(a <= start and end <= b for a, b in self.organisation_places[rank])
 
     def weigh(self, mention: Mention) -> None:
         """Adds up what the words around a mention say of the person's role."""
@@ -295,6 +431,7 @@ class Ticket:
         titled = p.TITLE_JUST_BEFORE.search(before)
         by_support = zone.author in ("support", "note")
 
+        mention.is_explicit = bool(p.EXPLICIT_USER_BEFORE.search(before) or p.EXPLICIT_USER_AFTER.search(after))
         if p.USER_BEFORE.search(before):
             mention.user += 3
         if p.USER_AFTER.search(after):
@@ -306,17 +443,19 @@ class Ticket:
                 mention.professional += 1
             elif zone.author != "requester" or not p.CONTRACT_NEARBY.search(after.split("\n")[0]):
                 mention.professional += 3
-        if p.INSTITUTION_AFTER.search(after):
+        if p.INSTITUTION_AFTER.search(after) and not p.TO_ASP.match(after):
             mention.professional += 2
         email = p.EMAIL.search(after[:60])
-        consumer = bool(email and p.CONSUMER_DOMAIN.match(p.AT.split(email[0])[-1]))
+        domain_role = self.domain_role(p.AT.split(email[0])[-1]) if email else None
         if email and "\n\n" not in after[: email.start()]:
-            if consumer:
+            if domain_role == "user":
                 mention.user += 4
-            elif not p.OWN_ADDRESS.search(email[0]):
+            elif domain_role == "professional" and not p.OWN_ADDRESS.search(email[0]):
                 mention.professional += 3
-        if p.MAIL_HEADER.match(line):
-            mention.professional += 0 if consumer else 3
+        if p.SENDER_LINE.match(line) and p.WRITER_IS_USER.search(rest):
+            mention.is_explicit = True
+        elif p.MAIL_HEADER.match(line):
+            mention.professional += 3 if domain_role == "professional" else 0
         elif zone.kind == "subject":
             mention.user += 1.5
         if by_support and not titled and any(set(mention.words) <= member for member in self.staff):
@@ -334,8 +473,6 @@ class Ticket:
                 mention.user += 4
             elif self.requester_role == "professional" and not re.match(r"\s*(?:[-–|:]|n[ée]e?)", after[:3]):
                 mention.professional += 3
-            else:
-                mention.professional += 1
         if p.SENT_BY.search(before):
             mention.professional += 1
         if zone.author in ("requester", "other"):
@@ -347,17 +484,122 @@ class Ticket:
         if mention.source in ("form", "table"):
             self.weigh_heading(mention, text, line, line_start)
 
+    def weigh_team(self, mention: Mention) -> None:
+        """Clues that a person works with the writer, or holds an account on the site."""
+        zone = self.zones[mention.zone]
+        before = zone.text[max(0, mention.start - 70) : mention.start]
+        after = zone.text[mention.end : mention.end + 70]
+        titled = p.TITLE_JUST_BEFORE.search(before)
+        by_requester = zone.author == "requester"
+        clues = [bool(clue.search(before)) for clue in p.PROFESSIONAL_CLUES_BEFORE]
+        # Why: an employer also calls « collaboratrice » an employee in insertion; an account says it is a colleague.
+        clues.append(bool(p.TEAM_AFTER.search(after)) and ("collab" not in fold(after) or p.ACCOUNT_WORD.search(after)))
+        clues.append(p.MEMBER_BEFORE.search(before) or p.MEMBER_AFTER.search(after))
+        clues.append(p.SEVERAL_TITLED.search(before) and not by_requester)
+        clues.append(p.JOB_GLUED_AFTER.match(after) and not titled)
+        clues.append(p.RECEIVED_AFTER.match(after))
+        clues.append(p.FORWARDED_AFTER.match(after) and not by_requester)
+        clues.append(p.SITE_USER_BEFORE.search(before) and self.requester_role != "user")
+        mention.professional += 3 * sum(map(bool, clues))
+        if p.SUPPORT_AFTER.match(after) and not titled:
+            mention.professional += 6
+        if zone.author in ("note", "support") and not titled and p.COLLEAGUE_GREETING.search(before):
+            mention.professional += 4
+
+    def weigh_signature(self, mention: Mention) -> None:
+        """A name alone on its line after a closing formula, title included, is the writer's."""
+        zone = self.zones[mention.zone]
+        text = zone.text
+        if p.FIRST_NAME_BELOW.match(text[mention.end : mention.end + 60]):
+            mention.user += 4
+        if zone.author != "requester":
+            return
+        before = text[max(0, mention.start - 70) : mention.start]
+        line_start = text.rfind("\n", 0, mention.start) + 1
+        line_end = text.find("\n", mention.end)
+        rest = text[mention.end :].strip()
+        line_before = text[:line_start].rstrip().rsplit("\n", 1)[-1]
+        opens_line = p.TITLE_ALONE.fullmatch(text[line_start : mention.start])
+        closes_line = not text[mention.end : line_end if line_end >= 0 else len(text)].strip(" .,")
+        titled = p.TITLE_JUST_BEFORE.search(before)
+        if self.requester_role == "user":
+            signed = zone.kind == "message" and len(rest) < 260 and opens_line
+            closing = p.CLOSING.search(line_before) or not rest.strip(" .") or p.THANKS_OR_YOURS.search(line_before)
+            if p.SELF_BEFORE.search(before) or (signed and closing):
+                mention.user += 7
+                mention.is_self = True
+        elif titled and opens_line and closes_line:
+            if p.CLOSING_LINE.match(line_before.strip()) and p.SIGNATURE_DETAIL.search(rest[:200]):
+                mention.professional += 3
+            closing = p.CLOSING.search(line_before) or p.THANKS_AHEAD.search(line_before)
+            if self.requester_role == "professional" and len(rest) < 260 and closing:
+                mention.professional += 3
+
+    def hear_model(self) -> None:
+        """The model's own opinion on each person's role is one clue among others."""
+        for mention in self.mentions:
+            for name in self.names[mention.zone] if self.names else []:
+                heard = name.start < mention.end and mention.start < name.end
+                if heard and max(name.user, name.professional) > 0.8:
+                    # Why: letting a user through is worse than hiding a professional, so « user » weighs more.
+                    if name.user > name.professional:
+                        mention.user += 2
+                    elif mention.professional or (self.requester_role and name.professional > 0.95):
+                        mention.professional += 1
+                    break
+
+    def neighbours(self) -> list[tuple[Mention, Mention]]:
+        ordered = sorted(self.mentions, key=lambda mention: (mention.zone, mention.start))
+        return [(one, two) for one, two in zip(ordered, ordered[1:]) if one.zone == two.zone]
+
+    def share_clues(self) -> None:
+        """In « X et Y » or in a list, a name without any clue takes its neighbour's."""
+        pairs = self.neighbours()
+        for known, unknown in (*pairs, *((two, one) for one, two in reversed(pairs))):
+            if unknown.professional or unknown.user or not (known.professional or known.user):
+                continue
+            if self.is_joined(*sorted((known, unknown), key=lambda mention: mention.start)):
+                unknown.professional, unknown.user = min(known.professional, 3), min(known.user, 3)
+
+    def is_joined(self, one: Mention, two: Mention) -> bool:
+        text = self.zones[one.zone].text
+        between = text[one.end : two.start]
+        listed = (
+            p.NEXT_LINE.fullmatch(between)
+            and re.match(r"[ .\t]*(?:\n|$)", text[two.end :])
+            and re.search(r"(?:^|\n)[ \t•\-]*$", text[: one.start])
+        )
+        return bool(listed or p.COORDINATED.fullmatch(between)) and (len(one.words) > 1) == (len(two.words) > 1)
+
+    def share_roles(self) -> None:
+        """Once people are known, one without a role takes that of the person listed beside them."""
+        for pair in self.neighbours():
+            text = self.zones[pair[0].zone].text
+            if (
+                not p.LISTED.fullmatch(text[pair[0].end : pair[1].start])
+                or (len(pair[0].words) > 1) != (len(pair[1].words) > 1)
+                or p.GREETING_NEAR.search(text[: pair[0].start][-30:])
+            ):
+                continue
+            for known, unknown in (pair, pair[::-1]):
+                if unknown.person is known.person or unknown.person.professional != unknown.person.user:
+                    continue
+                if known.person.professional > known.person.user:
+                    unknown.person.professional += 2
+                elif known.person.user > known.person.professional:
+                    unknown.person.user += 2
+
     def add_weight(self, target: Mention | Person, weight: float) -> None:
         """Counts for the requester's own role."""
         if self.requester_role == "user":
             target.user += weight
-        else:
+        elif self.requester_role == "professional":
             target.professional += weight
 
     def is_signature(
         self, mention: Mention, text: str, line_start: int, alone: bool, titled: Optional[re.Match], rest: str
     ) -> bool:
-        if fold(text).strip(" .!\n") == fold(text[mention.start : mention.end]).strip(" ."):
+        if text.strip(" .!\n") == text[mention.start : mention.end].strip(" ."):
             return False
         if len(rest) >= 260 or titled or not (alone or not text[line_start : mention.start].strip()):
             return False
@@ -435,12 +677,22 @@ class Ticket:
         if one.source == two.source == "form" and between.count("\n") <= 1:
             if len(one.words) + len(two.words) <= 6 and "nom" in fold(between):
                 return True
+        if (
+            p.NAME_LABEL_BETWEEN.fullmatch(between)
+            and between.count("\n") <= 2
+            and len(one.words) + len(two.words) <= 6
+        ):
+            return True
+        after = zone.text[one.end :]
+        if p.OTHER_NAME.match(after) and two.start - one.end < 70 and p.OTHER_NAME_JUST_BEFORE.search(between):
+            return True
         if one.source == two.source == "table" and "|" in between and "\n" not in between:
             return True
         return bool(
             len(one.words) == len(two.words) == 1
             and re.fullmatch(r"\s*\(\s*|\s*\n\s*", between)
-            and not all(fold(zone.text[m.start : m.end]) in first_names() for m in (one, two))
+            # Why: « DURAND⏎Awa » is one person, « Awa⏎Moussa » are two.
+            and ("(" in between or zone.text[one.start : one.end].isupper() != zone.text[two.start : two.end].isupper())
             and zone.author == "requester"
             and one.professional == two.professional == 0
         )
@@ -478,6 +730,16 @@ class Ticket:
         else:
             person = Person(set(found))
             self.people.append(person)
+        first = self.people[0]
+        if first is not person and first.user >= 12 and any(mention.is_self for mention in block):
+            first.words |= person.words
+            first.mentions += person.mentions
+            first.user += person.user
+            first.professional += person.professional
+            for mention in person.mentions:
+                mention.person = first
+            self.people = [other for other in self.people if other is not person]
+            person = first
         for mention in block:
             mention.person = person
             person.mentions.append(mention)
@@ -518,7 +780,8 @@ class Ticket:
             for match in p.EMAIL.finditer(zone.text):
                 address = match[0].lower().replace("%40", "@")
                 local, domain = p.AT.split(match[0])[:2]
-                public = bool(p.CONSUMER_DOMAIN.match(domain))
+                domain_role = self.domain_role(domain)
+                public = domain_role == "user"
                 role: Optional[Role]
                 if address == own and self.requester_role:
                     known = self.people and max(self.people[0].professional, self.people[0].user) >= 12
@@ -528,16 +791,32 @@ class Ticket:
                         )
                     )
                     continue
-                person = self.named_in(re.sub(r"[.\-_]", "", fold(local)), public)
+                person = self.written_before(rank, match.start()) or self.named_in(
+                    re.sub(r"[.\-_]", "", fold(local)), public
+                )
                 if person and public:
                     person.user += 2
-                elif person:
+                elif person and domain_role:
                     person.professional += 2
-                role = None if person else "user" if public else "professional"
+                of_organisation = self.about_professional_account or (
+                    self.requester_role != "user"
+                    and zone.author == "requester"
+                    and p.SIRET_NEAR_AFTER.match(zone.text[match.end() :])
+                )
+                shared = domain_role or p.SHARED_MAILBOX.match(local)
+                role = None if person else "professional" if of_organisation or (shared and not public) else "user"
                 if zone.kind == "field:Email et/ou ID candidat" and (role != "professional" or match[0].lower() != own):
                     role = "user"
                     person = person if person and person.is_user else None
                 self.addresses.append(Address(rank, match.start(), match.end(), role, person))
+
+    def written_before(self, rank: int, position: int) -> Optional[Person]:
+        """In « Prénom Nom <adresse> », the address is that person's."""
+        text = self.zones[rank].text
+        return next(
+            (m.person for m in self.mentions_in[rank] if p.MAIL_BRACKET.fullmatch(text[m.end : position])),
+            None,
+        )
 
     def named_in(self, local: str, public: bool) -> Optional[Person]:
         """The person whose name the local part of an address spells."""
@@ -554,7 +833,7 @@ class Ticket:
         return person
 
     def mentions_before(self, rank: int, position: int, distance: int) -> list[Mention]:
-        return [m for m in self.mentions if m.zone == rank and m.end <= position and position - m.end < distance]
+        return [m for m in self.mentions_in[rank] if m.end <= position and position - m.end < distance]
 
     def last_person(self, rank: int, position: int, distance: int) -> Optional[Person]:
         near = self.mentions_before(rank, position, distance)
@@ -580,12 +859,27 @@ class Ticket:
                 person = self.last_person(rank, number.start, 250)
                 if person and not person.is_user:
                     continue
-            if number.kind == "date de naissance" and not is_birth_date(text, number):
+            before = text[max(0, number.start - 200) : number.start]
+            if number.kind == "date de naissance" and (
+                not is_birth_date(text, number) or p.STREET_JUST_BEFORE.search(before[-25:])
+            ):
+                continue
+            if number.kind in ("identifiant", "n° de PASS") and p.FOREIGN_LINK.search(before):
+                continue
+            if number.kind != "téléphone" and "://" in before[-120:] and p.ORGANISATION_LINK.search(before[-120:]):
                 continue
             take(number.start, number.end, number.kind)
+        for match in p.USER_ID_AFTER_WORD.finditer(text):
+            take(match.start(1), match.end(1), "identifiant")
+        for match in p.ODD_BIRTH_DATE.finditer(text):
+            take(match.start(1), match.end(1), "date de naissance")
         for match in p.ADMIN_USER_ID.finditer(text):
             take(match.start(1), match.end(1), "identifiant")
-        for match in p.POSTAL_ADDRESS_LINE.finditer(text):
+        for match in p.ADDRESS_ANSWER.finditer(text):
+            of_organisation = p.ORGANISATION_ADDRESS.search(text[max(0, match.start() - 60) : match.start(1)])
+            if re.search(r"\d", match[1]) and p.ADDRESS_WORD.search(match[1]) and not of_organisation:
+                take(match.start(1), match.end(1), "adresse")
+        for match in (*p.POSTAL_ADDRESS_LINE.finditer(text), *p.LIVES_AT.finditer(text)):
             take(match.start(1), match.end(1), "adresse")
         for match in p.ADDRESS.finditer(text):
             if self.is_home(rank, match):
@@ -596,13 +890,24 @@ class Ticket:
         zone = self.zones[rank]
         number = match.start() + re.search(r"\d", match[0]).start()
         around = zone.text[max(0, number - 70) : number]
-        if p.OFFICE_CLUE.search(around[-45:]):
+        if p.OFFICE_CLUE.search(around[-45:]) or self.in_signature(rank, number):
             return False
         if p.HOME_CLUE.search(around):
             return True
         person = self.last_person(rank, number, 220)
         of_user = person.is_user if person else self.requester_role == "user" and zone.author == "requester"
         return of_user and bool(re.search(r"\d{5}", match[0]))
+
+    def in_signature(self, rank: int, position: int) -> bool:
+        """Whether this place is in a professional's signature: a closing formula, then no user named."""
+        zone = self.zones[rank]
+        if zone.author not in ("requester", "note") or self.requester_role == "user":
+            return False
+        closings = [match.end() for match in p.SIGNATURE_START.finditer(zone.text[:position])]
+        if not closings or position - closings[-1] > 500:
+            return False
+        named = [m for m in self.mentions_in[rank] if closings[-1] - 2 <= m.start and m.end <= position]
+        return bool(named) and not any(mention.person.is_user for mention in named)
 
     def is_professional_phone(self, rank: int, match: re.Match) -> bool:
         zone = self.zones[rank]
@@ -613,7 +918,12 @@ class Ticket:
             if self.requester_role == "professional":
                 self.professional_phones.add(number)
             return self.requester_role == "professional"
+        if p.PHONE_OF_USER_AFTER.match(zone.text[match.end() : match.end() + 60]):
+            return False
         before = zone.text[max(0, match.start() - 160) : match.start()]
+        if self.is_phone_of_professional(rank, match.start(), before):
+            self.professional_phones.add(number)
+            return True
         if p.SWITCHBOARD_CLUE.search(before[-45:]):
             return True
         if p.USER_PHONE_CLUE.search(before[-45:]):
@@ -621,7 +931,14 @@ class Ticket:
         by_professional = self.requester_role == "professional"
         if by_professional and zone.author == "requester" and p.OWN_PHONE_CLUE.search(before[-45:]):
             return True
-        person = self.last_person(rank, match.start(), 160)
+        asked_for = p.REQUEST_FORM_PHONE.search(before) and by_professional
+        if self.in_signature(rank, match.start()) or asked_for:
+            self.professional_phones.add(number)
+            return True
+        in_form = p.PHONE_LABEL.search(before) and p.PERSONAL_FORM.search(
+            zone.text[max(0, match.start() - 500) : match.start()]
+        )
+        person = self.last_person(rank, match.start(), 600 if in_form else 160)
         if person:
             if not person.is_user:
                 self.professional_phones.add(number)
@@ -632,9 +949,17 @@ class Ticket:
             and not re.search(r"\b(?:il|elle|lui)\b", before[-60:])
         )
 
+    def is_phone_of_professional(self, rank: int, position: int, before: str) -> bool:
+        """« Mon numéro est le… », or « elle est joignable au… » said of a colleague."""
+        if self.requester_role == "professional" and self.zones[rank].author == "requester":
+            if p.HOW_TO_REACH_ME.search(before):
+                return True
+        person = self.last_person(rank, position, 400) if p.REACHABLE.search(before) else None
+        return bool(person and not person.is_user)
+
     def closest_user(self, rank: int, position: int) -> Optional[Person]:
         """The user named closest before in the zone, else after; failing that, the ticket's only user."""
-        here = [m for m in self.mentions if m.zone == rank and m.person.is_user]
+        here = [m for m in self.mentions_in[rank] if m.person.is_user]
         text = self.zones[rank].text
         before = [m for m in here if m.start <= position and text.count("\n", m.end, position) <= 6]
         if before:
@@ -659,51 +984,71 @@ class Ticket:
             if mention.person.is_user:
                 self.hits[mention.zone].append(Hit(mention.start, mention.end, "nom", mention.person))
         for rank, zone in enumerate(self.zones):
-            if zone.kind == "field:Nom structure":
+            if zone.kind == "field:Nom structure" and not looks_like_a_person(zone.text):
                 continue
+            covered = self.covered(rank)
             in_file_name = zone.kind == "attachment"
             word_pattern = r"[^\W\d_]+" if in_file_name else r"[^\W\d_]+(?:['’\-][^\W\d_]+)*"
             for match in re.finditer(word_pattern, zone.text):
-                word = fold(match[0])
-                person = user_words.get(word) or self.misspelt_user(match[0], word, user_words, professional_words)
-                if not person or self.is_covered(rank, match.start(), match.end()):
+                if all(covered[match.start() : match.end()]):
                     continue
-                if not in_file_name and (word in professional_words or not self.is_name_here(zone.text, match, word)):
+                word = fold(match[0])
+                person = (
+                    user_words.get(word)
+                    or self.glued_user(word, user_words)
+                    or self.misspelt_user(match[0], word, user_words, professional_words)
+                )
+                if not person:
+                    continue
+                if not in_file_name and (word in professional_words or not self.is_name_here(rank, match, word)):
                     continue
                 start = match.start() - self.particle_size(zone.text, match, word, person, in_file_name)
                 self.hits[rank].append(Hit(start, match.end(), "nom", person))
+
+    def glued_user(self, word: str, user_words: dict[str, Person]) -> Optional[Person]:
+        """« PrénomNOM » written in one word."""
+        if len(word) < 7 or word in words():
+            return None
+        for known, person in user_words.items():
+            if word.startswith(known) and len(known) >= 3:
+                rest = word[len(known) :]
+                written = {
+                    re.sub(r"[ '\-]", "", fold(self.zones[m.zone].text[m.start : m.end])) for m in person.mentions
+                }
+                if rest in person.words | written:
+                    return person
+        return None
 
     def misspelt_user(
         self, written: str, word: str, user_words: dict[str, Person], professional_words: set[str]
     ) -> Optional[Person]:
         if len(word) < 6 or not written[0].isupper():
             return None
-        if word in words() or word in professional_words or word in first_names():
+        if word in words() or word in professional_words:
             return None
         return next(
             (person for known, person in user_words.items() if len(known) >= 6 and is_same_word(word, known)), None
         )
 
-    def is_covered(self, rank: int, start: int, end: int) -> bool:
-        spans = [(hit.start, hit.end) for hit in self.hits[rank]]
-        spans += [(mention.start, mention.end) for mention in self.mentions if mention.zone == rank]
-        spans += [(address.start, address.end) for address in self.addresses if address.zone == rank]
-        return any(a <= start and end <= b for a, b in spans)
+    def covered(self, rank: int) -> bytearray:
+        """One byte per character: 1 where a name, an address or a number already stands."""
+        marks = bytearray(len(self.zones[rank].text))
+        for place in (*self.hits[rank], *self.mentions_in[rank], *(a for a in self.addresses if a.zone == rank)):
+            marks[place.start : place.end] = b"\1" * (place.end - place.start)
+        return marks
 
-    def is_name_here(self, text: str, match: re.Match, word: str) -> bool:
-        """A user's name that is also a word or a town counts only where it is written as a name."""
-        start = match.start()
-        if word in words() or word in towns():
+    def is_name_here(self, rank: int, match: re.Match, word: str) -> bool:
+        """A user's name that is also a word counts only where it is written as a name."""
+        text, start = self.zones[rank].text, match.start()
+        if word in words():
             if not match[0][0].isupper():
                 return False
-            if word in towns() and p.TOWN_CLUE.search(text[max(0, start - 12) : start]):
-                return False
             sentence_start = re.search(r"(?:^|[.!?\n:]\s*)$", text[:start][-4:])
-            if word in words() and sentence_start and not match[0].isupper():
+            if sentence_start and not match[0].isupper():
                 return False
         if p.ORGANISATION_WORD.search(text[max(0, start - 40) : start]):
             return False
-        return not self.in_ticket_organisation(text, start, match.end())
+        return not self.in_ticket_organisation(rank, start, match.end())
 
     def particle_size(self, text: str, match: re.Match, word: str, person: Person, in_file_name: bool) -> int:
         """How many characters before the word belong to the name: « de la », or an initial in a file name."""
@@ -721,11 +1066,17 @@ class Ticket:
         """Merges what overlaps and numbers the users in the order of the ticket."""
         numbers: dict[Person, int] = {}
         labelled = []
-        for hits in self.hits:
+        for zone, hits in zip(self.zones, self.hits):
             merged: list[Hit] = []
             for hit in sorted(hits, key=lambda hit: (hit.start, -hit.end)):
                 if merged and hit.start < merged[-1].end:
                     merged[-1] = merged[-1]._replace(end=max(hit.end, merged[-1].end))
+                elif (
+                    merged
+                    and hit[2:] == merged[-1][2:] == ("nom", hit.person)
+                    and zone.text[merged[-1].end : hit.start] == " "
+                ):
+                    merged[-1] = merged[-1]._replace(end=hit.end)
                 else:
                     merged.append(hit)
             spans = []
@@ -742,7 +1093,19 @@ def find_users(
     zones: list[Zone], requester: Requester, names: Optional[list[list[Found]]] = None, staff: list[str] = ()
 ) -> list[list[Span]]:
     """What to replace in each zone, and by which label; names are the model's, one list per zone."""
-    return Ticket(zones, requester, names, staff).mask()
+    texts = [plain(zone.text) for zone in zones]
+    cleaned = [Zone(zone.kind, zone.author, text) for zone, (text, _) in zip(zones, texts)]
+    if names:
+        names = [
+            [n._replace(start=bisect_left(origins, n.start), end=bisect_left(origins, n.end)) for n in found]
+            for found, (_, origins) in zip(names, texts)
+        ]
+    spans = Ticket(cleaned, requester, names, staff).mask()
+    return [
+        # Why: an accent written apart, or an invisible sign, goes with the letter before it.
+        [span._replace(start=origins[span.start], end=origins[span.end]) for span in found]
+        for found, (_, origins) in zip(spans, texts)
+    ]
 
 
 def apply(text: str, spans: list[Span]) -> str:

@@ -140,7 +140,9 @@ def mask_ticket(
             [
                 name._replace(start=offset + name.start, end=offset + name.end)
                 for offset, piece in (pieces(text) if zone.reads_names else ())
-                for name in (Found(*found) for found in ask(path, {"piece": piece}, deadline))
+                for name in (
+                    Found(*found) for found in ask(path, {"piece": [piece, zone.author, requester.type]}, deadline)
+                )
             ]
             for zone, text in zip(zones, texts, strict=True)
         ]
