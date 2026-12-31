@@ -110,7 +110,7 @@ WITH metrics AS (
     ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
              reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
-SELECT t.*, i.sujet_du_ticket, m.full_resolution_time_minutes
+SELECT t.*, i.canal, m.full_resolution_time_minutes
 FROM public.support_emplois_tickets_tags t
 JOIN public.support_emplois_tickets_infos i ON t.id_du_ticket = i.id_du_ticket
 JOIN metrics m ON t.id_du_ticket = m.id_du_ticket
@@ -138,6 +138,8 @@ Informations contextuelles sur chaque ticket : identité du demandeur, sujet, ca
 
 **Note :** `e_mail_du_demandeur` et `e_mail_de_l_envoyeur` peuvent différer si un agent ou un tiers soumet le ticket au nom d'un utilisateur.
 
+**Usagers non masqués ici :** contrairement au skill `zendesk`, cette table rend les sujets et les e-mails tels que Zendesk les a reçus, usagers compris. Ne pas sélectionner `sujet_du_ticket`, `e_mail_du_demandeur` ni `e_mail_de_l_envoyeur`, et ne pas s'en servir pour retrouver une personne masquée ailleurs : les compter ou les joindre dans un agrégat suffit. Pour lire un sujet, passer par le skill `zendesk`.
+
 ```sql
 -- Vue complète d'un ticket
 WITH metrics AS (
@@ -149,9 +151,7 @@ WITH metrics AS (
 SELECT
     i.id_du_ticket,
     i.ticket_cree_date,
-    i.sujet_du_ticket,
     i.canal,
-    i.e_mail_du_demandeur,
     m.first_reply_time_minutes,
     m.full_resolution_time_minutes,
     m.reopens_number,
@@ -159,8 +159,7 @@ SELECT
 FROM public.support_emplois_tickets_infos i
 JOIN metrics m ON i.id_du_ticket = m.id_du_ticket
 LEFT JOIN public.support_emplois_tickets_tags t ON i.id_du_ticket = t.id_du_ticket
-GROUP BY i.id_du_ticket, i.ticket_cree_date, i.sujet_du_ticket, i.canal,
-         i.e_mail_du_demandeur, m.first_reply_time_minutes,
+GROUP BY i.id_du_ticket, i.ticket_cree_date, i.canal, m.first_reply_time_minutes,
          m.full_resolution_time_minutes, m.reopens_number
 ORDER BY i.ticket_cree_date DESC;
 ```
@@ -188,7 +187,7 @@ WITH metrics AS (
     ORDER BY id_du_ticket, replies_number DESC NULLS LAST, full_resolution_time_minutes DESC NULLS LAST,
              reopens_number DESC NULLS LAST, assigned_at DESC NULLS LAST
 )
-SELECT i.id_du_ticket, i.sujet_du_ticket, i.ticket_cree_date,
+SELECT i.id_du_ticket, i.ticket_cree_date,
        m.reopens_number, m.replies_number
 FROM public.support_emplois_tickets_infos i
 JOIN metrics m ON i.id_du_ticket = m.id_du_ticket

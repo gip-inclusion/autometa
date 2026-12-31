@@ -175,7 +175,7 @@ zd.ticket_metrics(ticket_id)                   # délais de réponse et de réso
 n = zd.count_tickets("group:123 assignee:789 created>2026-10-01")
 ```
 
-Compter par groupe ou par agent passe par `count_tickets`, sans lire les tickets. Au-delà de quelques tickets, les délais, canaux et étiquettes sont dans les tables `support_emplois_tickets_*` (`knowledge/stats/support-emplois.md`), sans appel Zendesk.
+Compter par groupe ou par agent passe par `count_tickets`, sans lire les tickets. Au-delà de quelques tickets, les délais, canaux et étiquettes sont dans les tables `support_emplois_tickets_*` (`knowledge/stats/support-emplois.md`), sans appel Zendesk. Leurs sujets et e-mails ne sont **pas** masqués : ne pas les sélectionner.
 
 Une lecture qu'aucune méthode ne couvre est un manque à signaler, pas à contourner.
 
