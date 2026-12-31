@@ -26,6 +26,8 @@ FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) viv
 
 **Requête API** : Agent exécute Python → `lib.query.execute_*_query()` → client API avec retry → signal d'observabilité sur stdout → TaskRunner parse → DB.
 
+**Lecture d'un ticket Zendesk** : `lib/zendesk.py` reçoit la réponse → `lib/zendesk_privacy.py` en tire les textes, sauf pour les chemins connus sans usagers → `lib/masking/` les masque → le lecteur ne reçoit que des étiquettes. Le modèle de repérage des noms tient dans un seul processus par conteneur, lancé par le premier lecteur, joint par une socket Unix, arrêté après dix minutes sans demande. Conversations, crons et conteneurs ponctuels passent par le même chemin. Sans modèle ou en cas de panne, aucun texte de ticket ne sort. Le fichier du modèle est dans le bucket S3 (`models/`), son empreinte dans `lib/masking/files.py` ; `scripts/build_masking_model.py` le reconstruit depuis son origine publique et le dépose.
+
 ## Déploiement
 
 | Environnement | DB | File/SSE | Stockage |
