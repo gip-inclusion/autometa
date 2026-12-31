@@ -33,33 +33,66 @@ def zones_of(ticket):
     return [Zone(zone["kind"], zone["author"], zone["text"]) for zone in ticket["zones"]]
 
 
+# Smallest number of the users' data masked, by kind, out of those the fixture holds. Raise them with better rules.
+USERS_MASKED = {
+    "nom": (384, 390),
+    "courriel": (41, 41),
+    "pass": (49, 49),
+    "nir": (24, 24),
+    "naissance": (28, 28),
+    "telephone": (14, 14),
+    "id_interne": (12, 12),
+    "iban": (4, 4),
+    "adresse": (11, 12),
+    "ft_id": (7, 8),
+}
+# Largest number of the others' data touched by mistake.
+OTHERS_MASKED = {
+    ("P", "nom"): (20, 335),
+    ("P", "telephone"): (2, 14),
+    ("P", "courriel"): (0, 45),
+    ("O", "structure"): (4, 112),
+    ("O", "numero"): (0, 55),
+}
+
+
 def score(tickets, masked):
-    """Users' names fully masked, professionals' names touched, and how many there are of each."""
-    counts = {"U": [0, 0], "P": [0, 0]}
+    """By owner and kind: the users' data fully masked, the others' touched, and how many there are of each."""
+    counts = {}
     for ticket, spans in zip(tickets, masked, strict=True):
         for zone, found in zip(ticket["zones"], spans, strict=True):
             for start, end, who, kind in zone["truth"]:
-                if kind != "nom" or who[0] not in counts:
-                    continue
                 covered = [
                     any(s.start <= i < s.end for s in found) for i in range(start, end) if zone["text"][i].isalnum()
                 ]
-                counts[who[0]][0] += all(covered) if who[0] == "U" else any(covered)
-                counts[who[0]][1] += 1
+                done, total = counts.get((who[0], kind), (0, 0))
+                counts[who[0], kind] = (done + (all(covered) if who[0] == "U" else any(covered)), total + 1)
     return counts
 
 
-def test_masks_the_users_and_leaves_the_professionals_as_measured_on_the_demonstrator():
+@pytest.fixture(scope="module")
+def measured():
     masked = [
         find_users(zones_of(t), Requester(*t["requester"]), [[Found(*name) for name in z["names"]] for z in t["zones"]])
         for t in TICKETS
     ]
+    return score(TICKETS, masked)
 
-    (users, all_users), (professionals, all_professionals) = score(TICKETS, masked).values()
 
-    assert (all_users, all_professionals) == (390, 335)
-    assert users >= 384
-    assert professionals <= 20
+@pytest.mark.parametrize("kind", USERS_MASKED)
+def test_the_users_data_is_masked_as_measured(measured, kind):
+    masked, total = measured["U", kind]
+
+    assert total == USERS_MASKED[kind][1]
+    assert masked >= USERS_MASKED[kind][0]
+
+
+@pytest.mark.parametrize("owner_and_kind", OTHERS_MASKED)
+def test_what_belongs_to_others_stays_readable_as_measured(measured, owner_and_kind):
+    masked, total = measured[owner_and_kind]
+
+    assert total == OTHERS_MASKED[owner_and_kind][1]
+    assert masked <= OTHERS_MASKED[owner_and_kind][0]
 
 
 def test_no_two_people_share_a_number():
@@ -276,8 +309,8 @@ def test_with_the_model_users_are_masked_as_measured():
     measured = score(tickets, mask(lambda zone: [Found(*name) for name in zone["names"]]))
     found = score(tickets, mask(lambda zone: finder.find(zone["text"]) if zone["text"].strip() else []))
 
-    assert found["U"][0] >= measured["U"][0]
-    assert found["P"][0] <= measured["P"][0] + 1
+    assert found["U", "nom"][0] >= measured["U", "nom"][0]
+    assert found["P", "nom"][0] <= measured["P", "nom"][0] + 1
 
 
 @needs_model
