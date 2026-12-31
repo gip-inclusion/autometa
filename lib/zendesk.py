@@ -8,8 +8,9 @@ from typing import Any, Iterator, Optional
 
 import httpx
 
+from . import zendesk_privacy as privacy
 from .api_signals import emit_api_signal
-from .pii import redact_nir
+from .masking import MaskedTicket, MaskingUnavailable, Requester, Zone, mask_ticket
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,20 @@ _MAX_429_RETRIES = 3
 # Why: tokens are never revoked, so their lifetime bounds how long an orphaned one, or one issued before a secret
 # rotation, stays usable (Zendesk accepts 300 s to 2 days).
 TOKEN_LIFETIME_SEC = 2 * 3600
+# Why: a search reads up to 1,000 tickets; without their messages, masking them takes seconds. The form stays, reduced
+# to what says who the requester is.
+SEARCH_KEYS = (
+    "id",
+    "subject",
+    "status",
+    "created_at",
+    "updated_at",
+    "requester_id",
+    "assignee_id",
+    "tags",
+    "custom_fields",
+    "result_type",
+)
 
 
 @dataclass
@@ -130,11 +145,10 @@ class TicketResult:
     error: Optional[str] = None
 
 
-def ticket_from_payload(data: dict, redact: bool = True) -> ZendeskTicket:
-    subject = data.get("subject") or ""
+def ticket_from_payload(data: dict) -> ZendeskTicket:
     return ZendeskTicket(
         id=data["id"],
-        subject=redact_nir(subject) if redact else subject,
+        subject=data.get("subject") or "",
         status=data["status"],
         created_at=data["created_at"],
         updated_at=data["updated_at"],
@@ -153,6 +167,19 @@ class ZendeskError(Exception):
         self.status_code = status_code
         self.message = message
         super().__init__(f"Zendesk {status_code}: {message}")
+
+
+class TicketWithheld(ZendeskError):
+    """The users of a ticket could not be masked, so none of its text is given."""
+
+    def __init__(self) -> None:
+        super().__init__(503, "masquage indisponible")
+
+    def __str__(self) -> str:
+        return (
+            "Ticket non transmis : le masquage des usagers est indisponible. Réessayer dans quelques minutes ; "
+            "si cela dure, lire le ticket dans Zendesk et prévenir l'équipe Autometa."
+        )
 
 
 def parse_retry_after(value: Optional[str], default: int = 60) -> int:
@@ -215,11 +242,9 @@ class ZendeskAPI:
         client_id: str,
         client_secret: str,
         instance: str = "emplois",
-        redact: bool = True,
     ) -> None:
         self.base_url = f"https://{subdomain}.zendesk.com/api/v2"
         self.instance = instance
-        self.redact = redact
         self._client = httpx.Client(
             transport=httpx.HTTPTransport(retries=2),
             auth=ClientCredentialsAuth(f"https://{subdomain}.zendesk.com/oauth/tokens", client_id, client_secret),
@@ -227,6 +252,8 @@ class ZendeskAPI:
             timeout=_DEFAULT_TIMEOUT,
         )
         self._last_call: float = 0.0
+        self._last_ticket: Optional[tuple[int, float, dict]] = None
+        self._refusals = 0
 
     def close(self) -> None:
         self._client.close()
@@ -237,13 +264,78 @@ class ZendeskAPI:
     def __exit__(self, *args):
         self.close()
 
-    def _clean(self, text: str) -> str:
-        return redact_nir(text) if self.redact else text
+    def _mask(self, zones: list[Zone], requester: Requester, staff: list[str]) -> MaskedTicket:
+        # Why: a refusal can take a minute; past three in a row, a loop over tickets must not wait for each.
+        if self._refusals >= 3:
+            raise MaskingUnavailable
+        try:
+            masked = mask_ticket(zones, requester, staff)
+        except MaskingUnavailable as refusal:
+            self._refusals += 1
+            logger.error("Zendesk: users not masked, text withheld (%s)", refusal)
+            raise
+        self._refusals = 0
+        return masked
 
     def _get(self, path: str, params: Optional[dict] = None) -> Any:
         return self._request("GET", path, params=params)
 
-    def _request(self, method: str, path: str, params: Optional[dict] = None, json: Optional[dict] = None) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        params: Optional[dict] = None,
+        json: Optional[dict] = None,
+        only: tuple[str, ...] = (),
+    ) -> Any:
+        """Any Zendesk answer, its users masked; `only` first reduces its rows to these keys."""
+        payload = self._send(method, path, params, json)
+        if privacy.is_clear(path):
+            return payload
+        if only:
+            return self._mask_answer(privacy.keep_only(payload, only))
+        ticket_id = privacy.whole_ticket_id(path)
+        if ticket_id and method == "GET":
+            whole = self._whole_ticket(ticket_id)
+            answer = {key: value for key, value in payload.items() if key not in whole}
+            comments = {comment["id"]: comment for comment in whole["comments"]}
+            known = {
+                "ticket": whole["ticket"],
+                "users": whole["users"],
+                "comments": [comments[c["id"]] for c in payload.get("comments", []) if c["id"] in comments],
+            }
+            return {**self._mask_answer(answer), **{key: known[key] for key in whole if key in payload}}
+        return self._mask_answer(payload)
+
+    def _mask_answer(self, payload: dict) -> dict:
+        try:
+            return privacy.mask_answer(payload, self._mask)
+        except MaskingUnavailable:
+            raise TicketWithheld from None
+
+    def _whole_ticket(self, ticket_id: int) -> dict:
+        """A ticket, all its comments and its people, read together: only the whole says who is who."""
+        # Why: get_ticket then get_ticket_comments is one reading, and its labels must be the same.
+        if self._last_ticket and self._last_ticket[0] == ticket_id and time.monotonic() - self._last_ticket[1] < 60:
+            return self._last_ticket[2]
+        answer = self._send("GET", f"tickets/{ticket_id}", {"include": "users"})
+        users = {user["id"]: user for user in answer.get("users", [])}
+        comments: list[dict] = []
+        path, params = f"tickets/{ticket_id}/comments", {"sort_order": "asc", "include": "users", "per_page": 100}
+        while path:
+            page = self._send("GET", path, params)
+            comments += page.get("comments", [])
+            users |= {user["id"]: user for user in page.get("users", [])}
+            path, params = (page.get("next_page") or "").replace(f"{self.base_url}/", ""), None
+        try:
+            whole = privacy.mask_whole(answer["ticket"], comments, list(users.values()), self._mask)
+        except MaskingUnavailable:
+            raise TicketWithheld from None
+        self._last_ticket = (ticket_id, time.monotonic(), whole)
+        return whole
+
+    def _send(self, method: str, path: str, params: Optional[dict] = None, json: Optional[dict] = None) -> dict:
+        """Zendesk's own answer, users included: only the methods that mask or reduce it may read it."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         response: Optional[httpx.Response] = None
         for attempt in range(_MAX_429_RETRIES + 1):
@@ -264,43 +356,44 @@ class ZendeskAPI:
         if not response.is_success:
             raise ZendeskError(response.status_code, response.text[:200])
         emit_api_signal(source="zendesk", instance=self.instance, url=str(response.url))
-        return response.json() if response.content else {}
+        try:
+            return response.json() if response.content else {}
+        except ValueError:
+            # Why: the decoding error carries the whole answer, which a trace would then hold.
+            raise ZendeskError(response.status_code, "réponse illisible") from None
 
-    def _iter_pages(self, path: str, key: str, params: Optional[dict] = None) -> Iterator[dict]:
-        """Yield every item of a paginated Help Center listing, following next_page."""
+    def _iter_pages(
+        self, path: str, key: str, params: Optional[dict] = None, only: tuple[str, ...] = ()
+    ) -> Iterator[dict]:
+        """Yield every item of a paginated listing, following next_page."""
         params = {"per_page": 100, **(params or {})}
         while path:
-            data = self._get(path, params)
+            data = self._request("GET", path, params=params, only=only)
             yield from data.get(key, [])
             next_page = data.get("next_page")
             path = next_page.replace(f"{self.base_url}/", "") if next_page else ""
             params = None
 
     def get_ticket(self, ticket_id: int) -> ZendeskTicket:
-        return ticket_from_payload(self._get(f"tickets/{ticket_id}")["ticket"], self.redact)
+        return ticket_from_payload(self._whole_ticket(ticket_id)["ticket"])
 
     def get_ticket_comments(self, ticket_id: int) -> list[ZendeskComment]:
-        """Return all comments for a ticket, oldest first (first page only — see skills/zendesk/SKILL.md)."""
-        data = self._get(f"tickets/{ticket_id}/comments", {"sort_order": "asc"})
-        sideloaded_users: dict[int, Optional[str]] = {}
-        for u in data.get("users", []):
-            sideloaded_users[u["id"]] = u.get("role")
-        comments = []
-        for c in data.get("comments", []):
-            author_id = c["author_id"]
-            comments.append(
-                ZendeskComment(
-                    id=c["id"],
-                    ticket_id=ticket_id,
-                    body=self._clean(c.get("plain_body") or c.get("body") or ""),
-                    html_body=self._clean(c.get("html_body") or ""),
-                    public=c.get("public", True),
-                    author_id=author_id,
-                    created_at=c["created_at"],
-                    author_role=sideloaded_users.get(author_id),
-                )
+        """Every comment of a ticket, oldest first."""
+        whole = self._whole_ticket(ticket_id)
+        roles = {user["id"]: user.get("role") for user in whole["users"]}
+        return [
+            ZendeskComment(
+                id=comment["id"],
+                ticket_id=ticket_id,
+                body=comment.get("plain_body") or comment.get("body") or "",
+                html_body=comment.get("html_body") or "",
+                public=comment.get("public", True),
+                author_id=comment["author_id"],
+                created_at=comment["created_at"],
+                author_role=roles.get(comment["author_id"]),
             )
-        return comments
+            for comment in whole["comments"]
+        ]
 
     def first_user_reply(self, ticket_id: int) -> Optional[ZendeskComment]:
         """First end-user comment after the first agent comment (the 'clarification')."""
@@ -318,7 +411,7 @@ class ZendeskAPI:
         ticket_ids: list[int],
         with_comments: bool = False,
     ) -> Iterator[TicketResult]:
-        """Yield TicketResult per id; logs progress every 500. with_comments=True doubles API calls."""
+        """Yield TicketResult per id, two API calls each; logs progress every 500."""
         total = len(ticket_ids)
         for i, tid in enumerate(ticket_ids, 1):
             result = TicketResult(ticket_id=tid)
@@ -345,7 +438,7 @@ class ZendeskAPI:
         `query` is the Zendesk search syntax (e.g. `status:open tags:bug created>2026-01-01`).
         `type:ticket` is appended automatically. Server caps results at 1000.
         """
-        params: dict[str, Any] | None = {"query": ticket_query(query), "per_page": 100}
+        params: dict[str, Any] | None = {"query": ticket_query(query), "per_page": 100, "include": "tickets(users)"}
         if sort_by:
             params["sort_by"] = sort_by
         if sort_order:
@@ -354,13 +447,13 @@ class ZendeskAPI:
         results: list[ZendeskTicket] = []
         path = "search.json"
         while path and len(results) < max_results:
-            data = self._get(path, params)
+            data = self._request("GET", path, params=params, only=SEARCH_KEYS)
             for t in data.get("results", []):
                 if len(results) >= max_results:
                     break
                 if t.get("result_type") and t["result_type"] != "ticket":
                     continue
-                results.append(ticket_from_payload(t, self.redact))
+                results.append(ticket_from_payload(t))
             next_page = data.get("next_page")
             if not next_page or len(results) >= max_results:
                 break
@@ -388,7 +481,10 @@ class ZendeskAPI:
 
     def view_ticket_dates(self, view_id: int) -> list[str]:
         """Creation date of every ticket in a view, nothing else."""
-        return [ticket["created_at"] for ticket in self._iter_pages(f"views/{view_id}/tickets", "tickets")]
+        return [
+            ticket["created_at"]
+            for ticket in self._iter_pages(f"views/{view_id}/tickets", "tickets", only=("created_at",))
+        ]
 
     def check_auth(self) -> dict[str, Any]:
         """Verify credentials. Returns current user info."""

@@ -207,7 +207,7 @@ def query_tally(form_id: str, filter: str | None = None, timeout: int = 30) -> Q
 def search_zendesk_tickets(
     search: str, sort_by: str | None = None, sort_order: str | None = None, max_results: int = 100
 ) -> QueryResult:
-    """Cherche des tickets Zendesk (syntaxe de recherche Zendesk), sujets caviardés. Ne lève jamais."""
+    """Cherche des tickets Zendesk (syntaxe de recherche Zendesk), usagers masqués dans les sujets. Ne lève jamais."""
     return query.execute_zendesk_search(
         query=search, caller=CallerType.APP, sort_by=sort_by, sort_order=sort_order, max_results=max_results
     )
