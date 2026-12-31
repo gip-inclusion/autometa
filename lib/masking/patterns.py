@@ -16,7 +16,7 @@ CONSUMER_DOMAIN = re.compile(
 ORGANISATION_DOMAIN = re.compile(
     r"(?:^|[.\-])(?:gouv|ccas|cias|cd\d\d|caf|cpam|chu?|chrs|plie|ml|adil|udaf|greta|afpa|croix-rouge|asso(?:ciation)?s?"
     r"|insertion|interim|formations?|mission-?locale|france-?travail|pole-?emploi|cap-?emploi|emmaus|secours|entraide"
-    r"|regie|chantiers?|recyclerie|ressourcerie|departement(?:ale?)?|ville|mairie|foyer|structure|ateliers?|jardins|services|solidarites?)(?=\d*[.\-])",
+    r"|regie|chantiers?|recyclerie|ressourcerie|departement(?:ale?)?|ville|mairie|foyer|structure|ateliers?|jardins|services|solidarites?|emploi|social|habitat)(?=\d*[.\-])",
     re.I,
 )
 SHARED_MAILBOX = re.compile(
@@ -280,6 +280,18 @@ ORGANISATION_WORD = re.compile(
     rf"|ressourcerie|recyclerie|cr[èe]che|{STREET}))[ \u00a0]+(?:(?:de|du|des|la|le|les|d['’]|l['’])\s*)*$",
     re.I,
 )
+# « Centre Social et Culturel Untel »: the name closes the name of an organisation written in one go.
+ORGANISATION_HEAD = re.compile(
+    r"\b(?:association|centre|maison|mission|service|p[ôo]le|agence|foyer|r[ée]gie|r[ée]sidence|fondation|ateliers?"
+    r"|chantiers?|[ée]cole|espace|permanence|structure|entreprise|soci[ée]t[ée]|chrs|chu|ccas|ferme|pension|organisme"
+    r"|boutique|galerie|[ée]picerie|ressourcerie|recyclerie)[ \u00a0]+(?:[\w'’\-]+[ \u00a0]+){0,4}$",
+    re.I,
+)
+SEVERAL_WORDS_BEFORE = re.compile(r"\b[A-ZÀ-Þ]\w+[ \u00a0]+(?:[\w'’\-]+[ \u00a0]+){1,4}$")
+ORGANISATION_LINKS = frozenset(
+    "de du des la le les et d' l' & a relais social sociale socio-culturel culturel locale familiale famille quartier "
+    "intermediaire d'insertion d'accueil solidaire communal maternelle".split()
+)
 NEW_ORGANISATION = re.compile(
     r"organisation[^\n:]{0,20}:[*\s]*(?:-\s*)?nom\s*:\s*([^\n]{2,140}?)\s*(?:\n|-?\s*\bID\b\s*:)", re.I
 )
@@ -293,8 +305,10 @@ CLOSING = re.compile(
     re.I,
 )
 CLOSING_JUST_BEFORE = re.compile(r"(?:cordialement|cdlt?|cdt|salutations)\s*[,.\-]?\s*$", re.I)
+SIGNATURE_START = re.compile(CLOSING.pattern + r"[^\n]{0,12}(?:\n|(?=[A-ZÀ-Þ]))|" + CLOSING.pattern + r"[^\n]*\n", re.I)
 GREETING_JUST_BEFORE = re.compile(rf"(?:bonjour|bonsoir|merci|coucou|hello)\s*,?\s*(?:{TITLE}\.?\s*)?$", re.I)
 SUPPORT_GREETING = re.compile(rf"\s*(?:bonjour|bonsoir|re-?bonjour|ch[eè]re?)\s*(?:(?i:{TITLE})\.?\s*)?$", re.I)
+SENT_BY = re.compile(rf"\bpar\s+(?:{TITLE}\.?\s*)?$", re.I)
 SENDER_LINE = re.compile(r"\s*>*\s*(?:de|from|envoyé par)\s*:", re.I)
 MAIL_HEADER = re.compile(r"\s*>*\s*(?:de|à|a|cc|from|to|envoyé par)\s*:", re.I)
 
@@ -328,6 +342,9 @@ TEAM = (
     r"(?:coll[èe]gues?|collaborat(?:eur|rice)s?|membres?|r[ée]f[ée]rente?s?|administrat(?:eur|rice)s?|secr[ée]taire"
     r"|coordinat(?:eur|rice)s?|cheff?e? de service|conseill[eè]re?s?)"
 )
+SUPPORT_AFTER = re.compile(
+    r"^\s*,?\s*(?:support technique|[^\n]{0,30}\n?\s*support technique|responsable d['’][ée]quipe)", re.I
+)
 TEAM_BEFORE = re.compile(
     r"\b(?:ma|mon|notre|nos|mes|une?|des|cette|ce|votre|les?|vos)\s+(?:\w+\s+)?"
     rf"{TEAM}\b[^.\n:]{{0,30}}[\s:,(]*(?:{TITLE}\.?\s*)?$",
@@ -354,9 +371,12 @@ LISTED = re.compile(rf"[ ]*(?:,|et|ou|&|/)[ ]*(?:{TITLE}\.?[ ]*)?|[ .,;]*\n[ \t�
 GREETING_NEAR = re.compile(r"(?:bonjour|bonsoir|merci)[^\n]{0,20}$", re.I)
 
 MAIL_BRACKET = re.compile(r"[\"'»\s]*[<(]\s*")
+SIRET_NEAR_AFTER = re.compile(r"[^@]{0,30}\bsiret\b", re.I)
 STREET_JUST_BEFORE = re.compile(
     r"\b(?:rue|avenue|av\.?|place|boulevard|bd|square|all[ée]e|quai|cours) (?:du|de la|des)?\s*$", re.I
 )
+FOREIGN_LINK = re.compile(r"https?://(?![^\s/]*(?:inclusion|zendesk))[^\s]*$")
+ORGANISATION_LINK = re.compile(r"(?:siret|/prescribers?/|/companies/)[^\s]*[^\n]{0,40}$", re.I)
 USER_ID_AFTER_WORD = re.compile(
     r"\b(?:usager|candidate?|salari[ée]e?|b[ée]n[ée]ficiaire|compte)\b[^\n]{0,140}?\bidentifiant\s*(?:n°|:|est)?\s*"
     r"(\d{4,10})(?!\d)",
@@ -381,5 +401,7 @@ HOW_TO_REACH_ME = re.compile(
     r"|\b(?:je suis|suis joignable|me joindre|me contacter|m['’]appeler|me rappeler)[^.\n]{0,25}$",
     re.I,
 )
+REACHABLE = re.compile(r"\b(?:il|elle|monsieur|madame) (?:est|sera|reste) joignable\b[^.\n]{0,20}$", re.I)
+REQUEST_FORM_PHONE = re.compile(r"demandeur\s*:[^\n]{0,80}t[ée]l[ée]phone\s*:\s*$", re.I)
 PHONE_LABEL = re.compile(r"(?:^|\n|-)\s*(?:n°\s*(?:de\s*)?)?(?:t[ée]l[ée]phone|t[ée]l\.?|portable)\s*:\s*$", re.I)
 PERSONAL_FORM = re.compile(r"naissance|adresse postale|identifiant", re.I)

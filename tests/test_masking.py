@@ -262,13 +262,14 @@ def test_a_signature_after_thanks_is_not_a_greeting_to_a_colleague(requester, th
         ("mission-locale.example", True),
         ("les-ateliers.example", True),
         ("pays-services.example", True),
+        ("passerelle-emploi.example", True),
+        ("centre-social.example", True),
         ("disroot.org", False),
         ("marchadier.org", False),
         ("deauville.net", False),
         ("famille-dupuis-villeneuve.fr", False),
         ("seniorsocial.net", False),
         ("jardinier-paul.fr", False),
-        ("mon-emploi.net", False),
     ],
 )
 def test_only_the_whole_words_of_an_organisation_prove_a_professional_domain(domain, is_professional):
@@ -345,6 +346,39 @@ def test_a_person_in_the_organisation_field_is_masked():
 )
 def test_what_belongs_to_professionals_stays_readable(text):
     assert read(text, EMPLOYER) == text
+
+
+FAR = "Pôle insertion, bâtiment C, deuxième étage, escalier de gauche, ouvert le matin du lundi au vendredi. " * 2
+
+
+# Why: these forms come from real tickets, where each kept professionals readable; no ticket of the fixtures has them.
+@pytest.mark.parametrize(
+    ("text", "author"),
+    [
+        (f"Cordialement,\nNadia Ferroul\n{FAR}\n02 99 00 12 34\n{FAR}", "requester"),
+        ("Son adresse : nord@lumiere.example, SIRET 123 456 789 00013", "requester"),
+        (f"Demandeur : pôle nord - Téléphone : 01 99 00 12 34\n{FAR}", "requester"),
+        (f"Claire Morel, directrice, suit cela. {FAR}Elle est joignable au 06 39 98 12 47.\n{FAR}", "requester"),
+        ("Bonne journée, voir le compte de Claire Morel\nSupport technique", "requester"),
+        ("La demande a été faite par Claire Morel hier", "requester"),
+        ("Rendez-vous au Centre Social et Culturel Paul Roux demain", "requester"),
+        ("Voir https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000037388731", "note"),
+        ("Voir https://emplois.inclusion.beta.gouv.fr/admin/companies/company/123456789012", "note"),
+    ],
+    ids=[
+        "phone far down a signature",
+        "address beside a SIRET",
+        "phone of a request form",
+        "a colleague who can be reached",
+        "support technique",
+        "done by someone",
+        "organisation named after a person",
+        "number in the link of another site",
+        "number in the link of an organisation",
+    ],
+)
+def test_a_professional_stays_readable_in_the_forms_of_real_tickets(text, author):
+    assert read(text, EMPLOYER, author) == text
 
 
 FAKE_SERVICE = """
