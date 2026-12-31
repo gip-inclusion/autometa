@@ -63,7 +63,7 @@ class Span(NamedTuple):
 
 
 def pieces(text: str, size: int = 900) -> Iterator[tuple[int, str]]:
-    """Cuts at line ends, else at spaces, and keeps each piece's position."""
+    """Cuts at line ends, else at spaces, with each piece's position; a short last line is read again with the next."""
     start = 0
     while start < len(text):
         end = min(len(text), start + size)
@@ -75,4 +75,7 @@ def pieces(text: str, size: int = 900) -> Iterator[tuple[int, str]]:
                 end = cut + 1
         if text[start:end].strip():
             yield start, text[start:end]
-        start = end
+        last_line = text.rfind("\n", start, end - 1) + 1
+        # Why: a name written over two lines must be whole in one piece.
+        is_short = end < len(text) and text[end - 1] == "\n" and start < last_line and end - last_line < 80
+        start = last_line if is_short else end

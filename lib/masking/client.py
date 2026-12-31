@@ -1,10 +1,12 @@
 """Has a ticket masked by the container's masking process, started on demand and shared by every reader."""
 
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -20,7 +22,7 @@ from .ticket import Found, Requester, Zone, pieces
 
 # Why: an agent's command is cut at 120 s; the refusal must come well before, with its reason.
 PATIENCE_SEC = 60
-# What the process allows itself for one request; a longer silence means it is stuck, not that the ticket is long.
+# What the process allows itself for one request.
 REQUEST_SEC = 15
 READY = b"ready"
 TOO_LONG = "trop long"
@@ -30,17 +32,27 @@ class TicketNotMasked(MaskingUnavailable):
     """Masking works, but not on this ticket: asking again would change nothing."""
 
 
+class OutOfTime(TicketNotMasked):
+    """The time ran out while the process was at work, on this ticket or on those before it: a later try may pass."""
+
+    def __init__(self) -> None:
+        super().__init__("le temps a manqué")
+
+
 class MaskedTicket(NamedTuple):
     texts: list[str]
     labels: list[list[str]]
 
 
+@functools.cache
+def version() -> str:
+    """Of this package: a process started by older code is never asked."""
+    sources = sorted(Path(__file__).parent.glob("*.py"))
+    return hashlib.sha256(b"".join(source.read_bytes() for source in sources)).hexdigest()[:12]
+
+
 def socket_path() -> Path:
-    """One socket per version of this package: a process started by older code is never asked."""
-    version = hashlib.sha256()
-    for source in sorted(Path(__file__).parent.glob("*.py")):
-        version.update(source.read_bytes())
-    return outage.run_dir() / f"{version.hexdigest()[:12]}.sock"
+    return outage.run_dir() / f"{version()}.sock"
 
 
 def process_id(path: Optional[Path] = None) -> Optional[int]:
@@ -55,6 +67,17 @@ def process_id(path: Optional[Path] = None) -> Optional[int]:
     except OSError:
         return None
     return None
+
+
+def stop_if_stuck(path: Path, asked: float) -> bool:
+    """Ends a process that has taken no request for longer than it allows itself for one, so that another can start."""
+    lock = path.with_suffix(".lock")
+    limit = REQUEST_SEC + 5
+    if time.monotonic() - asked < limit or time.time() - lock.stat().st_mtime < limit:
+        return False
+    if process := process_id(path):
+        os.kill(process, signal.SIGKILL)
+    return True
 
 
 def launch(path: Path, deadline: float) -> None:
@@ -110,6 +133,8 @@ def ask(path: Path, request: dict, deadline: float) -> Any:
             # Why: an answer cut short, or none: the process was stopped, by the memory guard for instance.
             stops += 1
         except TimeoutError:
+            if stop_if_stuck(path, asked):
+                raise MaskingUnavailable("the masking process did not answer") from None
             break
         else:
             if "refused" in answer:
@@ -117,9 +142,9 @@ def ask(path: Path, request: dict, deadline: float) -> Any:
             return answer["done"]
     if stops == 3:
         raise MaskingUnavailable("the masking process was stopped three times")
-    if time.monotonic() - asked < REQUEST_SEC + 5:
-        raise TicketNotMasked(TOO_LONG)
-    raise MaskingUnavailable("the masking process does not answer")
+    if process_id(path) is not None and not path.exists():
+        raise MaskingUnavailable("the masking process is still starting")
+    raise OutOfTime
 
 
 def encodable(text: str) -> str:

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from threading import Event
 
@@ -22,6 +23,7 @@ from tokenizers.pre_tokenizers import Whitespace
 
 from lib.masking import (
     MaskingUnavailable,
+    OutOfTime,
     Requester,
     TicketNotMasked,
     Zone,
@@ -499,27 +501,60 @@ def test_a_short_ticket_does_not_wait_for_the_end_of_a_long_one(shared):
         long.result()
 
 
-def test_a_ticket_still_being_read_at_the_deadline_is_too_long_and_no_outage(shared, alert):
+def test_a_ticket_still_being_read_at_the_deadline_is_out_of_time_and_no_outage(shared, alert):
     ask("rien")
 
-    with pytest.raises(TicketNotMasked, match="trop long"):
+    with pytest.raises(OutOfTime):
         ask("SLOW mot " * 1000, deadline=time.monotonic() + 0.5)
+
+    assert ask("rien") == "rien"
+    alert.assert_not_called()
+
+
+def test_an_answer_whose_time_is_already_over_blames_neither_the_ticket_nor_the_process(shared, alert):
+    with pytest.raises(OutOfTime):
+        ask("dossier 1", deadline=time.monotonic() - 1)
 
     alert.assert_not_called()
 
 
-def test_a_silent_process_is_an_outage_at_the_deadline(shared, alert, mocker):
-    mocker.patch.object(client, "REQUEST_SEC", -5)
+def test_a_stuck_process_is_ended_by_the_reader_it_left_without_answer(shared, alert, mocker):
+    mocker.patch.object(client, "REQUEST_SEC", -4.8)
     ask("rien")
-    process = client.process_id()
-    os.kill(process, signal.SIGSTOP)
+    stuck = client.process_id()
+    os.kill(stuck, signal.SIGSTOP)
 
-    with pytest.raises(MaskingUnavailable, match="does not answer"):
+    with pytest.raises(MaskingUnavailable, match="did not answer"):
         ask("dossier 1", deadline=time.monotonic() + 0.5)
 
-    os.kill(process, signal.SIGCONT)
-    assert outage.last_cause() == "the masking process does not answer"
+    assert outage.last_cause() == "the masking process did not answer"
     alert.assert_called_once()
+    assert ask("dossier 2") == "dossier 2"
+    assert client.process_id() != stuck
+
+
+def test_a_process_silent_for_too_short_to_tell_is_left_alone(shared, alert):
+    ask("rien")
+    slow = client.process_id()
+    os.kill(slow, signal.SIGSTOP)
+
+    with pytest.raises(OutOfTime):
+        ask("dossier 1", deadline=time.monotonic() + 0.5)
+
+    os.kill(slow, signal.SIGCONT)
+    assert client.process_id() == slow
+    alert.assert_not_called()
+
+
+def test_a_process_still_loading_is_never_taken_for_stuck(run_dir, alert, mocker):
+    mocker.patch.object(client, "REQUEST_SEC", -5)
+    mocker.patch.object(client, "process_id", return_value=1)
+    kill = mocker.patch.object(client.os, "kill")
+
+    with pytest.raises(MaskingUnavailable, match="still starting"):
+        ask("dossier 1", deadline=time.monotonic() + 0.3)
+
+    kill.assert_not_called()
 
 
 def test_a_process_stopped_while_a_reader_waits_is_started_again(shared, tmp_path):
@@ -603,12 +638,14 @@ def test_an_outage_that_ends_is_forgotten(shared, alert):
     assert outage.last_cause() == ""
 
 
-def test_an_alert_is_sent_again_for_another_cause_or_another_day(run_dir, alert):
-    for cause in ("a", "a", "b"):
+def test_each_cause_is_told_once_a_day_even_when_they_alternate(run_dir, alert, mocker):
+    today = mocker.patch.object(outage, "date").today
+    today.return_value = date(2026, 12, 31)
+    for cause in ("a", "b") * 5:
         outage.record(cause)
     assert alert.call_count == 2
 
-    os.utime(run_dir / "told", (0, 0))
+    today.return_value = date(2027, 1, 1)
     outage.record("b")
 
     assert alert.call_count == 3
@@ -662,6 +699,15 @@ def test_pieces_cover_the_whole_text_in_order():
     found = list(pieces(text))
 
     assert "".join(piece for _, piece in found) == text
+
+
+@pytest.mark.parametrize("length", range(700, 900, 7))
+def test_a_name_over_two_lines_is_whole_in_one_piece(length):
+    text = "mot " * 40 + "\n" + "x" * (length - 161) + "\nKarim\nBenslimane\n" + "suite " * 100
+
+    found = list(pieces(text))
+
+    assert any("Karim\nBenslimane" in piece for _, piece in found)
     assert all(text[start : start + len(piece)] == piece for start, piece in found)
 
 

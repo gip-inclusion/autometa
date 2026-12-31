@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from lib import query, zendesk, zendesk_privacy
-from lib.masking import MaskedTicket, MaskingUnavailable, TicketNotMasked, service
+from lib.masking import MaskedTicket, MaskingUnavailable, OutOfTime, TicketNotMasked, service
 from lib.masking.ticket import Found
 from lib.query import CallerType
 from lib.zendesk import TicketWithheld, ZendeskAPI, ZendeskError
@@ -311,6 +311,16 @@ def test_a_ticket_too_long_says_so_and_does_not_hold_back_the_next(api, mask):
     mask.side_effect = TicketNotMasked("trop long")
 
     with pytest.raises(TicketWithheld, match=r"\(trop long\)\. Réessayer n'y changera rien"):
+        api.get_ticket(42)
+    mask.side_effect = without_model
+
+    assert api.get_ticket(42).subject == "PASS IAE de [USAGER 1]"
+
+
+def test_a_ticket_out_of_time_may_be_asked_again(api, mask):
+    mask.side_effect = OutOfTime()
+
+    with pytest.raises(TicketWithheld, match="Réessayer plus tard"):
         api.get_ticket(42)
     mask.side_effect = without_model
 

@@ -81,6 +81,8 @@ def serve(path: Path, find_names: FindNames, ready: Callable[[], None]) -> None:
                 return
             with link:
                 try:
+                    # Why: the readers in line see by this date that it is at work, and do not take it for stuck.
+                    os.utime(path.with_suffix(".lock"))
                     answer(link, find_names)
                 except (OSError, ValueError) as error:
                     logger.debug("Reader left before its answer: %s", type(error).__name__)

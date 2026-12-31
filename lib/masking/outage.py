@@ -3,7 +3,7 @@
 import fcntl
 import logging
 import os
-import time
+from datetime import date
 from pathlib import Path
 
 from web import alerts, config
@@ -30,14 +30,14 @@ def private_run_dir() -> Path:
 
 
 def is_news(cause: str) -> bool:
-    """True once a day for a given cause, however many readers meet it."""
+    """True once a day for each cause, however many readers meet it."""
+    line = f"{date.today()} {cause}"
     with (private_run_dir() / "told").open("a+") as told:
         fcntl.flock(told, fcntl.LOCK_EX)
         told.seek(0)
-        if told.read() == cause and time.time() - os.fstat(told.fileno()).st_mtime < 86400:
+        if line in told.read().splitlines():
             return False
-        told.truncate(0)
-        told.write(cause)
+        told.write(f"{line}\n")
         return True
 
 

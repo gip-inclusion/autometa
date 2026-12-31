@@ -11,7 +11,7 @@ import httpx
 
 from . import zendesk_privacy as privacy
 from .api_signals import emit_api_signal
-from .masking import MaskedTicket, MaskingUnavailable, Requester, TicketNotMasked, Zone, mask_ticket
+from .masking import MaskedTicket, MaskingUnavailable, OutOfTime, Requester, TicketNotMasked, Zone, mask_ticket
 from .masking.client import PATIENCE_SEC
 
 logger = logging.getLogger(__name__)
@@ -176,18 +176,22 @@ class TicketWithheld(ZendeskError):
 
     def __init__(self, refusal: MaskingUnavailable) -> None:
         super().__init__(503, "masquage indisponible")
-        self.reason = str(refusal)
-        self.is_final = isinstance(refusal, TicketNotMasked)
+        self.refusal = refusal
 
     def __str__(self) -> str:
-        if self.is_final:
+        if isinstance(self.refusal, OutOfTime):
             return (
-                f"Ticket non transmis : ses usagers n'ont pas pu être masqués ({self.reason}). "
+                "Ticket non transmis : le temps a manqué pour masquer ses usagers. Réessayer plus tard ; si cela se "
+                "répète, il est trop long : le lire dans Zendesk."
+            )
+        if isinstance(self.refusal, TicketNotMasked):
+            return (
+                f"Ticket non transmis : ses usagers n'ont pas pu être masqués ({self.refusal}). "
                 "Réessayer n'y changera rien : lire le ticket dans Zendesk."
             )
         return (
             "Ticket non transmis : le masquage des usagers est indisponible. Réessayer dans quelques minutes ; "
-            f"si cela dure, lire le ticket dans Zendesk et prévenir l'équipe Autometa. Cause : {self.reason}."
+            f"si cela dure, lire le ticket dans Zendesk et prévenir l'équipe Autometa. Cause : {self.refusal}."
         )
 
 
