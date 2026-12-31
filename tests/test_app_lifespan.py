@@ -13,6 +13,7 @@ from web import app as app_module
 def _mock_lifespan_deps(mocker):
     mocker.patch("web.app.warmup")
     mocker.patch("web.app.prepare_embedding_model")
+    mocker.patch("web.app.prefetch_masking_model")
     mocker.patch("web.app.sync_to_s3.start_sync_watcher")
     mocker.patch("web.app.runner.startup", new=mocker.AsyncMock())
     mocker.patch("web.app.runner.shutdown", new=mocker.AsyncMock())
