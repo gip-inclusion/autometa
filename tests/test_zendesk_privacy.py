@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from lib import query, zendesk, zendesk_privacy
-from lib.masking import MaskedTicket, MaskingUnavailable, service
+from lib.masking import MaskedTicket, MaskingUnavailable, TicketNotMasked, service
 from lib.query import CallerType
 from lib.zendesk import TicketWithheld, ZendeskAPI, ZendeskError
 
@@ -139,10 +139,15 @@ ANSWERS = {
 }
 
 
-def without_model(zones, requester, staff):
+def without_model(zones, requester, staff, deadline=None):
     """The masking process's own work, without the name model."""
-    ticket = {"zones": [astuple(zone) for zone in zones], "requester": astuple(requester), "staff": staff}
-    return MaskedTicket(**service.mask(ticket, lambda text: []))
+    ticket = {
+        "zones": [astuple(zone) for zone in zones],
+        "requester": astuple(requester),
+        "staff": staff,
+        "names": [[] for _ in zones],
+    }
+    return MaskedTicket(**service.mask(ticket))
 
 
 @pytest.fixture
@@ -280,16 +285,48 @@ def test_a_broken_masking_is_not_waited_for_on_every_ticket(api, mask):
     results = list(api.iter_tickets([42] * 20))
 
     assert all("Ticket non transmis" in result.error for result in results)
-    assert mask.call_count == 3
+    assert mask.call_count == 1
 
 
-def test_a_ticket_after_a_refused_one_is_read(api, mask):
-    mask.side_effect = MaskingUnavailable
-    with pytest.raises(TicketWithheld):
+def test_a_client_reads_again_after_the_repair(api, mask, mocker):
+    clock = mocker.patch("lib.zendesk.time.monotonic", return_value=1000.0)
+    mask.side_effect = MaskingUnavailable("no answer")
+    results = list(api.iter_tickets([42] * 5))
+    mask.side_effect = without_model
+    clock.return_value += 31
+
+    assert all("Cause : no answer" in result.error for result in results)
+    assert api.get_ticket(42).subject == "PASS IAE de [USAGER 1]"
+
+
+def test_a_ticket_too_long_says_so_and_does_not_hold_back_the_next(api, mask):
+    mask.side_effect = TicketNotMasked("trop long")
+
+    with pytest.raises(TicketWithheld, match=r"\(trop long\)\. Réessayer n'y changera rien"):
         api.get_ticket(42)
     mask.side_effect = without_model
 
     assert api.get_ticket(42).subject == "PASS IAE de [USAGER 1]"
+
+
+@pytest.mark.parametrize("read", [lambda api: api.search_tickets("PASS"), lambda api: api._get("views/5/tickets")])
+def test_the_rows_of_an_answer_share_one_deadline(api, mask, read):
+    read(api)
+
+    assert mask.call_count == 2
+    assert len({call.args[3] for call in mask.call_args_list}) == 1
+
+
+def test_the_pages_of_a_search_share_one_deadline(api, mask):
+    pages = [{"results": rows(1), "next_page": f"{BASE}search.json?page=2"}, {"results": rows(1), "next_page": None}]
+    api._client.request.side_effect = [
+        httpx.Response(200, json=page, request=httpx.Request("GET", BASE)) for page in pages
+    ]
+
+    api.search_tickets("PASS")
+
+    assert mask.call_count == 2
+    assert len({call.args[3] for call in mask.call_args_list}) == 1
 
 
 def test_neither_logs_nor_errors_quote_a_ticket(api, mask, caplog):

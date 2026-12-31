@@ -1,33 +1,16 @@
 """Finds people's names in French text with CamemBERT, quantised: onnxruntime only, no torch."""
 
 import re
-from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 import onnxruntime
 from tokenizers import Encoding, Tokenizer
 
-from .ticket import Found
+from .ticket import Found, pieces
 
 # Rank of « I-PER » in the model's labels: O, I-LOC, I-PER, I-MISC, I-ORG.
 PERSON = 2
-
-
-def pieces(text: str, size: int = 900) -> Iterator[tuple[int, str]]:
-    """Cuts at line ends, else at spaces, and keeps each piece's position."""
-    start = 0
-    while start < len(text):
-        end = min(len(text), start + size)
-        if end < len(text):
-            cut = text.rfind("\n", start + 200, end)
-            if cut < 0:
-                cut = text.rfind(" ", start + 200, end)
-            if cut > 0:
-                end = cut + 1
-        if text[start:end].strip():
-            yield start, text[start:end]
-        start = end
 
 
 class NameFinder:

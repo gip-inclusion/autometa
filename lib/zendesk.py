@@ -4,13 +4,15 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Iterator, Optional
 
 import httpx
 
 from . import zendesk_privacy as privacy
 from .api_signals import emit_api_signal
-from .masking import MaskedTicket, MaskingUnavailable, Requester, Zone, mask_ticket
+from .masking import MaskedTicket, MaskingUnavailable, Requester, TicketNotMasked, Zone, mask_ticket
+from .masking.client import PATIENCE_SEC
 
 logger = logging.getLogger(__name__)
 
@@ -172,13 +174,20 @@ class ZendeskError(Exception):
 class TicketWithheld(ZendeskError):
     """The users of a ticket could not be masked, so none of its text is given."""
 
-    def __init__(self) -> None:
+    def __init__(self, refusal: MaskingUnavailable) -> None:
         super().__init__(503, "masquage indisponible")
+        self.reason = str(refusal)
+        self.is_final = isinstance(refusal, TicketNotMasked)
 
     def __str__(self) -> str:
+        if self.is_final:
+            return (
+                f"Ticket non transmis : ses usagers n'ont pas pu être masqués ({self.reason}). "
+                "Réessayer n'y changera rien : lire le ticket dans Zendesk."
+            )
         return (
             "Ticket non transmis : le masquage des usagers est indisponible. Réessayer dans quelques minutes ; "
-            "si cela dure, lire le ticket dans Zendesk et prévenir l'équipe Autometa."
+            f"si cela dure, lire le ticket dans Zendesk et prévenir l'équipe Autometa. Cause : {self.reason}."
         )
 
 
@@ -253,7 +262,7 @@ class ZendeskAPI:
         )
         self._last_call: float = 0.0
         self._last_ticket: Optional[tuple[int, float, dict]] = None
-        self._refusals = 0
+        self._masking_down: Optional[tuple[float, str]] = None
 
     def close(self) -> None:
         self._client.close()
@@ -264,18 +273,18 @@ class ZendeskAPI:
     def __exit__(self, *args):
         self.close()
 
-    def _mask(self, zones: list[Zone], requester: Requester, staff: list[str]) -> MaskedTicket:
-        # Why: a refusal can take a minute; past three in a row, a loop over tickets must not wait for each.
-        if self._refusals >= 3:
-            raise MaskingUnavailable
+    def _mask(self, deadline: float, zones: list[Zone], requester: Requester, staff: list[str]) -> MaskedTicket:
+        # Why: an outage can take a minute to be sure of; a loop over tickets must neither wait for each, nor lose
+        # those that come after the repair.
+        if self._masking_down and time.monotonic() < self._masking_down[0]:
+            raise MaskingUnavailable(self._masking_down[1])
         try:
-            masked = mask_ticket(zones, requester, staff)
+            return mask_ticket(zones, requester, staff, deadline)
         except MaskingUnavailable as refusal:
-            self._refusals += 1
             logger.error("Zendesk: users not masked, text withheld (%s)", refusal)
+            if not isinstance(refusal, TicketNotMasked):
+                self._masking_down = (time.monotonic() + 30, str(refusal))
             raise
-        self._refusals = 0
-        return masked
 
     def _get(self, path: str, params: Optional[dict] = None) -> Any:
         return self._request("GET", path, params=params)
@@ -287,14 +296,15 @@ class ZendeskAPI:
         params: Optional[dict] = None,
         json: Optional[dict] = None,
         only: tuple[str, ...] = (),
+        deadline: Optional[float] = None,
     ) -> Any:
-        """Any Zendesk answer, its users masked; `only` first reduces its rows to these keys."""
+        """Any Zendesk answer, its users masked before the deadline; `only` first reduces its rows to these keys."""
         payload = self._send(method, path, params, json)
         # Why: a side-load can bring people with any answer.
         if privacy.is_clear(path) and "users" not in payload:
             return payload
         if only:
-            return self._mask_answer(privacy.keep_only(payload, only))
+            return self._mask_answer(privacy.keep_only(payload, only), deadline)
         ticket_id = privacy.whole_ticket_id(path)
         if ticket_id and method == "GET":
             whole = self._whole_ticket(ticket_id)
@@ -306,13 +316,13 @@ class ZendeskAPI:
                 "comments": [comments[c["id"]] for c in payload.get("comments", []) if c["id"] in comments],
             }
             return {**self._mask_answer(answer), **{key: known[key] for key in whole if key in payload}}
-        return self._mask_answer(payload)
+        return self._mask_answer(payload, deadline)
 
-    def _mask_answer(self, payload: dict) -> dict:
+    def _mask_answer(self, payload: dict, deadline: Optional[float] = None) -> dict:
         try:
-            return privacy.mask_answer(payload, self._mask)
-        except MaskingUnavailable:
-            raise TicketWithheld from None
+            return privacy.mask_answer(payload, partial(self._mask, deadline or time.monotonic() + PATIENCE_SEC))
+        except MaskingUnavailable as refusal:
+            raise TicketWithheld(refusal) from None
 
     def _whole_ticket(self, ticket_id: int) -> dict:
         """A ticket, all its comments and its people, read together: only the whole says who is who."""
@@ -329,9 +339,10 @@ class ZendeskAPI:
             users |= {user["id"]: user for user in page.get("users", [])}
             path, params = (page.get("next_page") or "").replace(f"{self.base_url}/", ""), None
         try:
-            whole = privacy.mask_whole(answer["ticket"], comments, list(users.values()), self._mask)
-        except MaskingUnavailable:
-            raise TicketWithheld from None
+            mask = partial(self._mask, time.monotonic() + PATIENCE_SEC)
+            whole = privacy.mask_whole(answer["ticket"], comments, list(users.values()), mask)
+        except MaskingUnavailable as refusal:
+            raise TicketWithheld(refusal) from None
         self._last_ticket = (ticket_id, time.monotonic(), whole)
         return whole
 
@@ -368,8 +379,10 @@ class ZendeskAPI:
     ) -> Iterator[dict]:
         """Yield every item of a paginated listing, following next_page."""
         params = {"per_page": 100, **(params or {})}
+        # Why: a listing is one answer to its reader, however many pages it takes.
+        deadline = time.monotonic() + PATIENCE_SEC
         while path:
-            data = self._request("GET", path, params=params, only=only)
+            data = self._request("GET", path, params=params, only=only, deadline=deadline)
             yield from data.get(key, [])
             next_page = data.get("next_page")
             path = next_page.replace(f"{self.base_url}/", "") if next_page else ""
@@ -455,8 +468,9 @@ class ZendeskAPI:
 
         results: list[ZendeskTicket] = []
         path = "search.json"
+        deadline = time.monotonic() + PATIENCE_SEC
         while path and len(results) < max_results:
-            data = self._request("GET", path, params=params, only=SEARCH_KEYS)
+            data = self._request("GET", path, params=params, only=SEARCH_KEYS, deadline=deadline)
             for t in data.get("results", []):
                 if len(results) >= max_results:
                     break

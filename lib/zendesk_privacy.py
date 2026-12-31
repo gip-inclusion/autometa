@@ -271,10 +271,8 @@ def mask_answer(payload: dict, mask: Mask) -> dict:
     """Any other answer, item by item; a list keeps its rows, dates and tags when their texts cannot be masked."""
     users = {user["id"]: user for user in payload.get("users") or []}
     staff = [user["name"] for user in users.values() if is_staff(user) and user.get("name")]
-    refusals = 0
 
     def mask_item(item: Any, is_row: bool) -> Any:
-        nonlocal refusals
         if is_user_record(item):
             own = Requester(item.get("name") or "", item.get("email") or "")
             return item if is_staff(item) else mask_record(item, own, "USAGER")
@@ -282,14 +280,10 @@ def mask_answer(payload: dict, mask: Mask) -> dict:
         if not slots:
             return item
         try:
-            if refusals >= 2:
-                raise MaskingUnavailable
             mask_slots(slots, requester_of(item, users), staff, lambda *ticket: without_numbers(mask(*ticket)))
-            refusals = 0
         except MaskingUnavailable:
             if not is_row:
                 raise
-            refusals += 1
             fill(slots, [WITHHELD] * len(slots))
         return item
 

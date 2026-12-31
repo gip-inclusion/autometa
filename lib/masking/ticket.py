@@ -1,5 +1,6 @@
 """What the masking of a ticket takes and gives: its texts, its requester, the names found and what replaces them."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, Optional
 
@@ -52,3 +53,19 @@ class Span(NamedTuple):
     start: int
     end: int
     label: str
+
+
+def pieces(text: str, size: int = 900) -> Iterator[tuple[int, str]]:
+    """Cuts at line ends, else at spaces, and keeps each piece's position."""
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + size)
+        if end < len(text):
+            cut = text.rfind("\n", start + 200, end)
+            if cut < 0:
+                cut = text.rfind(" ", start + 200, end)
+            if cut > 0:
+                end = cut + 1
+        if text[start:end].strip():
+            yield start, text[start:end]
+        start = end

@@ -30,10 +30,15 @@ def _mock_response(mocker, *, status_code=200, json_data=None, headers=None, url
     return resp
 
 
-def mask_without_model(zones, requester, staff):
+def mask_without_model(zones, requester, staff, deadline):
     """The masking process's own work, without the name model."""
-    ticket = {"zones": [astuple(zone) for zone in zones], "requester": astuple(requester), "staff": staff}
-    return MaskedTicket(**service.mask(ticket, lambda text: []))
+    ticket = {
+        "zones": [astuple(zone) for zone in zones],
+        "requester": astuple(requester),
+        "staff": staff,
+        "names": [[] for _ in zones],
+    }
+    return MaskedTicket(**service.mask(ticket))
 
 
 def answer_by_path(api, mocker, answers):

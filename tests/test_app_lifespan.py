@@ -108,6 +108,17 @@ def test_lifespan_starts_serving_while_embedding_preparation_is_pending(mocker):
     load.assert_called_once()
 
 
+def test_shutdown_stops_the_download_of_the_masking_model(mocker):
+    _mock_lifespan_deps(mocker)
+    mocker.patch("web.app.failure_detection.ensure_schema")
+    finished = Event()
+    mocker.patch("web.app.prefetch_masking_model", side_effect=lambda stop: stop.wait(5) and finished.set())
+
+    asyncio.run(_drive_lifespan())
+
+    assert finished.is_set()
+
+
 @pytest.mark.parametrize("error", [HFValidationError("invalid model"), ValueError("corrupted cache")])
 def test_lifespan_logs_embedding_failure_once_and_keeps_serving(mocker, caplog, error):
     _mock_lifespan_deps(mocker)
