@@ -316,20 +316,6 @@ def test_the_service_reads_names_in_sentences_only():
     assert read_texts == ["c"]
 
 
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [
-        ("attestation_employeur.pdf", "attestation_employeur.pdf"),
-        ("IMG_2034.jpg", "IMG_2034.jpg"),
-        ("CV_[USAGER 1].pdf", "CV_[USAGER 1].pdf"),
-        ("CV_Marchadier.pdf", "[USAGER ? · nom de fichier].pdf"),
-        ("Marchadier", "[USAGER ? · nom de fichier]"),
-    ],
-)
-def test_a_file_name_with_an_unknown_word_is_hidden(name, expected):
-    assert service.hide_file_name(name) == expected
-
-
 def test_the_application_starts_without_the_model(mocker, caplog):
     mocker.patch.object(files, "fetch_model", side_effect=files.ModelMissing("absent"))
 

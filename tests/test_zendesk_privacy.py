@@ -331,10 +331,19 @@ def test_the_dashboards_search_masks_subjects_and_keeps_its_shape(api, mocker):
         ("help_center/articles.json", True),
         ("help_center/articles/1/translations/fr.json", True),
         ("help_center/sections/2/articles.json", True),
+        ("help_center/articles/search.json", True),
+        ("help_center/articles/1/labels.json", True),
+        ("help_center/categories/3/sections.json", True),
         ("help_center/articles/1/comments.json", False),
+        ("help_center/articles/1/subscriptions.json", False),
+        ("help_center/articles/1/votes.json", False),
+        ("help_center/articles/1/translations/fr/comments.json", False),
+        ("guide/search.json", False),
+        ("guide/user_segments.json", False),
         ("help_center/community/posts.json", False),
         ("macros/12.json", True),
         ("macros.json", True),
+        ("macros/12/apply.json", False),
         ("guide/permission_groups.json", True),
         ("groups/3.json", True),
         ("views/active.json", True),
@@ -352,6 +361,44 @@ def test_the_dashboards_search_masks_subjects_and_keeps_its_shape(api, mocker):
 )
 def test_only_paths_without_users_are_given_unread(path, clear):
     assert zendesk_privacy.is_clear(path) is clear
+
+
+def test_people_that_come_with_an_article_are_masked(api, mocker):
+    answer = {"articles": [{"id": 1, "title": "Prolonger un PASS"}], "users": [CANDIDATE, STAFF]}
+    mocker.patch.dict(ANSWERS, {"help_center/articles.json": answer})
+
+    assert leaks(api._get("help_center/articles.json?include=users")) == []
+
+
+def test_numbers_typed_in_the_fields_of_an_organisation_or_an_object_are_masked(api, mocker):
+    answer = {
+        "organization": {
+            "id": 30473760509585,
+            "group_ids": [16096931518225],
+            "organization_fields": {"tel": 639981247, "nir": 198037511604258, "effectif": 12},
+        },
+        "custom_object_records": [{"id": "a", "custom_object_fields": {"tel": [639981247]}}],
+    }
+    mocker.patch.dict(ANSWERS, {"organizations/7.json": answer})
+
+    masked = api._get("organizations/7.json")
+
+    assert not [number for number in ("639981247", "198037511604258") if number in json.dumps(masked)]
+    assert masked["organization"]["organization_fields"]["effectif"] == 12
+    assert masked["organization"]["group_ids"] == [16096931518225]
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("CV Pierre Martin.pdf", "[USAGER ? · nom de fichier].pdf"),
+        ("attestation_employeur.PDF", "[USAGER ? · nom de fichier].PDF"),
+        ("CV.Marchadier", "[USAGER ? · nom de fichier]"),
+        ("Marchadier", "[USAGER ? · nom de fichier]"),
+    ],
+)
+def test_a_file_name_is_always_replaced(name, expected):
+    assert zendesk_privacy.hide_file_name(name) == expected
 
 
 def test_the_client_has_no_switch_to_turn_masking_off():
@@ -403,6 +450,15 @@ def test_a_clearance_check_gets_the_link_to_the_document(api, mocker):
     assert found.organisation_id == 48213
     assert found.document_url == "https://storage.tally.so/private/arrete.pdf?id=a&accessToken=b&signature=c"
     assert "1120954" not in repr(found)
+
+
+def test_an_empty_line_of_a_clearance_request_never_gives_the_next_one(api, mocker):
+    text = f"ID : 48213\nNom :\nDemandée par : {USER}\nType sélectionné par l'utilisateur :\nDemandée par : {USER}"
+    mocker.patch.dict(ANSWERS, notification(text))
+
+    found = api.clearance_request(42)
+
+    assert (found.organisation_id, found.organisation_name, found.declared_type) == (48213, None, None)
 
 
 @pytest.mark.parametrize(

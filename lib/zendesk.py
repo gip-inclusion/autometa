@@ -290,7 +290,8 @@ class ZendeskAPI:
     ) -> Any:
         """Any Zendesk answer, its users masked; `only` first reduces its rows to these keys."""
         payload = self._send(method, path, params, json)
-        if privacy.is_clear(path):
+        # Why: a side-load can bring people with any answer.
+        if privacy.is_clear(path) and "users" not in payload:
             return payload
         if only:
             return self._mask_answer(privacy.keep_only(payload, only))

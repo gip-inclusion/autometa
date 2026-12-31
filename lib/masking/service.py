@@ -4,7 +4,6 @@ import fcntl
 import json
 import logging
 import os
-import re
 import signal
 import socket
 import sys
@@ -13,7 +12,6 @@ from pathlib import Path
 
 from .client import STARTED, socket_path
 from .files import fetch_model
-from .lexicons import fold, words
 from .rules import apply, find_users
 from .ticket import Found, Requester, Zone
 
@@ -22,27 +20,14 @@ logger = logging.getLogger(__name__)
 IDLE_SEC = 600
 # Why: the largest tickets take a few seconds; past this, a pattern or the model is stuck.
 TICKET_SEC = 25
-FILE_WORDS = frozenset("cv pass iae nir siret siae img image images scan screenshot capture pdf doc whatsapp".split())
-
-
-def hide_file_name(name: str) -> str:
-    """Hides a file name that still holds a word French does not know: it may name someone the ticket does not."""
-    stem, dot, extension = name.rpartition(".")
-    left = re.findall(r"[^\W\d_]{2,}", re.sub(r"\[USAGER [^\]]*\]", " ", stem or extension))
-    if all(fold(word) in words() or fold(word) in FILE_WORDS for word in left):
-        return name
-    return f"[USAGER ? · nom de fichier]{dot}{extension if stem else ''}"
 
 
 def mask(ticket: dict, find_names: Callable[[str], list[Found]]) -> dict:
     zones = [Zone(*zone) for zone in ticket["zones"]]
     names = [find_names(zone.text) if zone.reads_names and zone.text.strip() else [] for zone in zones]
     spans = find_users(zones, Requester(*ticket["requester"]), names, ticket["staff"])
-    texts = [apply(zone.text, found) for zone, found in zip(zones, spans, strict=True)]
     return {
-        "texts": [
-            hide_file_name(text) if zone.kind == "attachment" else text for zone, text in zip(zones, texts, strict=True)
-        ],
+        "texts": [apply(zone.text, found) for zone, found in zip(zones, spans, strict=True)],
         "labels": [[span.label for span in found] for found in spans],
     }
 

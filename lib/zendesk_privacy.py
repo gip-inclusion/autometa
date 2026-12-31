@@ -1,6 +1,7 @@
 """Masks the users in what Zendesk answers, whatever the endpoint; only known harmless paths pass unread."""
 
 import html
+import mimetypes
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -15,8 +16,9 @@ WITHHELD = "[texte non transmis : masquage des usagers indisponible]"
 
 # Zendesk objects that hold no user's data: help centre, macros, settings, counts and times. Any other path is masked.
 CLEAR_PATH = re.compile(
-    r"help_center/(?:articles|sections|categories)(?:/(?!comments)\w+)*(?:\.json)?"
-    r"|(?:guide|macros)(?:/\w+)*(?:\.json)?"
+    r"help_center/(?:articles(?:/\d+(?:/translations(?:/[\w-]+)?|/labels)?|/search)?"
+    r"|sections(?:/\d+(?:/articles)?)?|categories(?:/\d+(?:/sections)?)?)(?:\.json)?"
+    r"|guide/permission_groups(?:\.json)?|macros(?:/\d+|/active|/search)?(?:\.json)?"
     r"|(?:groups|brands|triggers|ticket_fields|ticket_forms|custom_statuses)(?:/\d+)?(?:\.json)?"
     r"|views(?:/active|/\d+|/\d+/count|/count|/count_many)?(?:\.json)?"
     r"|search/count(?:\.json)?|users/me(?:\.json)?|tickets/\d+/metrics(?:\.json)?"
@@ -53,8 +55,8 @@ FIELD_KINDS = {
 CLEARANCE_TAGS = frozenset({"zammadix_verification-habilitation", "zammadix_habilitation_prefectorale"})
 CLEARANCE_SENDERS = ("@inclusion.beta.gouv.fr", "@tally.so")
 CLEARANCE_ORGANISATION = re.compile(r"^\s*(?:ID de l['’]organisation|ID\s*:)\s*(\d+)\s*$", re.M)
-CLEARANCE_NAME = re.compile(r"^\s*Nom\s*:\s*(\S.*?)\s*$", re.M)
-CLEARANCE_TYPE = re.compile(r"^\s*Type sélectionné[^:\n]*:\s*(\S.*?)\s*$", re.M)
+CLEARANCE_NAME = re.compile(r"^\s*Nom\s*:[ \t]*(\S.*?)\s*$", re.M)
+CLEARANCE_TYPE = re.compile(r"^\s*Type sélectionné[^:\n]*:[ \t]*(\S.*?)\s*$", re.M)
 CLEARANCE_DOCUMENT = re.compile(r'href="(https://storage\.tally\.so/[^"]+)"')
 
 
@@ -77,6 +79,7 @@ class Slot:
     key: Any
     zone: Zone
     as_html: bool = False
+    is_number: bool = False
     is_aside: bool = False
 
 
@@ -108,6 +111,17 @@ def keep_only(payload: dict, keys: tuple[str, ...]) -> dict:
 
 def plain(text: str) -> str:
     return html.unescape(text).replace("\xa0", " ")
+
+
+def hide_file_name(name: str) -> str:
+    """Only the extension stays: a name made of ordinary words may still be someone's."""
+    extension = f".{name.rpartition('.')[2]}" if mimetypes.guess_type(name)[0] else ""
+    return f"[USAGER ? · nom de fichier]{extension}"
+
+
+def is_long_number(value: Any) -> bool:
+    """A number that may be a phone or a social security number, unlike a count or a size."""
+    return type(value) in (int, float) and value >= 1e8
 
 
 def written_number(text: str) -> str:
@@ -146,6 +160,8 @@ def slots_of(node: Any, author: str = "requester") -> Iterator[Slot]:
         for rank, item in enumerate(node):
             if isinstance(item, str):
                 yield Slot(node, rank, Zone("message", author, plain(item)))
+            elif is_long_number(item):
+                yield Slot(node, rank, Zone("message", author, written_number(str(item))), is_number=True)
             else:
                 yield from slots_of(item, author)
         return
@@ -159,6 +175,8 @@ def slots_of(node: Any, author: str = "requester") -> Iterator[Slot]:
     for key, value in list(node.items()):
         if key in CLEAR_KEYS or value is None or value == "":
             continue
+        if key.endswith(("_id", "_ids")) and not isinstance(value, str):
+            continue
         if key in MESSAGE_KEYS and isinstance(value, str):
             yield Slot(node, key, Zone("message", author, plain(message)), as_html=key == "html_body")
         elif key in ("custom_fields", "fields") and isinstance(value, list):
@@ -166,10 +184,12 @@ def slots_of(node: Any, author: str = "requester") -> Iterator[Slot]:
                 if field.get("value") not in (None, "", True, False) and field["id"] != REQUESTER_TYPE_FIELD:
                     kind = FIELD_KINDS.get(field["id"], "field:")
                     yield Slot(field, "value", Zone(kind, author, written_number(plain(str(field["value"])))))
-        elif key in ("value", "previous_value") and type(value) in (int, float):
-            yield Slot(node, key, Zone("message", author, written_number(str(value))))
+        elif is_long_number(value):
+            yield Slot(node, key, Zone("message", author, written_number(str(value))), is_number=True)
+        elif isinstance(value, str) and key == "file_name":
+            node[key] = hide_file_name(value)
         elif isinstance(value, str):
-            kind = "subject" if key in ("subject", "raw_subject") else "attachment" if key == "file_name" else "message"
+            kind = "subject" if key in ("subject", "raw_subject") else "message"
             yield Slot(node, key, Zone(kind, author, plain(value)), is_aside=kind == "message")
         else:
             yield from slots_of(value, author)
@@ -186,6 +206,8 @@ def fill(slots: list[Slot], texts: list[str]) -> None:
     for slot, text in zip(slots, texts, strict=True):
         # Why: a second net, on the number's key alone, for spellings the masking rules do not know.
         text = redact_nir(text)
+        if slot.is_number and text == slot.zone.text:
+            continue
         slot.holder[slot.key] = f"<p>{html.escape(text).replace('\n', '<br>')}</p>" if slot.as_html else text
 
 
