@@ -6,6 +6,7 @@ import httpx
 from sqlalchemy import text
 
 from lib import brevo
+from lib.masking import files, outage
 from lib.query import (
     CallerType,
     execute_appli_monrecap_query,
@@ -198,6 +199,10 @@ def check_zendesk() -> tuple[bool, str]:
         timeout=PROBE_TIMEOUT_SEC,
     )
     if resp.status_code == 200:
+        if cause := outage.last_cause():
+            return (False, f"tickets retenus, masquage des usagers en panne : {cause}")
+        if not files.is_present():
+            return (False, "tickets retenus, modèle de masquage absent de ce serveur")
         count = resp.json().get("view_count", {}).get("value")
         return (True, f"{count} vues" if count is not None else "joignable")
     return (False, f"HTTP {resp.status_code}")
