@@ -78,12 +78,27 @@ def relation_ids(page: dict, prop: str) -> list[str]:
 def backlog_schema() -> dict:
     """Bases Équipes et Épics, statuts et types du backlog, lus dans son schéma."""
     props = notion.notion_request("GET", f"databases/{config.NOTION_BACKLOG_DB}")["properties"]
+    # Why: la colonne réelle s'appelle « Label » avec une espace finale ; on l'écrit sous son nom réel.
+    names = {name.strip(): name for name in props}
+    column = {name: props[real] for name, real in names.items()}
     return {
-        "teams": props["Pizza team"]["relation"]["database_id"],
-        "epics": props["Epic - feuille de route"]["relation"]["database_id"],
-        "statuses": [o["name"] for o in props["Statut"]["select"]["options"]],
-        "types": [o["name"] for o in props["Type"]["multi_select"]["options"]],
+        "teams": column["Pizza team"]["relation"]["database_id"],
+        "epics": column["Epic - feuille de route"]["relation"]["database_id"],
+        "statuses": [o["name"] for o in column["Statut"]["select"]["options"]],
+        "types": [o["name"] for o in column["Type"]["multi_select"]["options"]],
+        "squads": [o["name"] for o in column["Squad(s) bizdev"]["multi_select"]["options"]],
+        "labels": [o["name"] for o in column["Label"]["multi_select"]["options"]],
+        "label_property": names["Label"],
+        "columns": {name: prop["type"] for name, prop in props.items()},
     }
+
+
+def list_templates(data_source_id: str) -> list[dict]:
+    """Modèles d'une source de données, nom et identifiant."""
+    response = notion.notion_request(
+        "GET", f"data_sources/{data_source_id}/templates?page_size=100", version=notion.DATA_SOURCES_VERSION
+    )
+    return [{"id": t["id"], "name": t["name"]} for t in response["templates"]]
 
 
 def active_teams(teams_database: str) -> list[dict]:
@@ -129,14 +144,19 @@ def recent_titles(team_id: str) -> list[str]:
 
 
 def load_context() -> dict:
-    """Statuts et types du backlog, équipes produit actives, avec leurs épics actifs et leurs titres de tickets récents."""
+    """Schéma et modèles du backlog, équipes produit actives, avec leurs épics actifs et leurs titres de tickets récents."""
     schema = backlog_schema()
     teams = active_teams(schema["teams"])
     epics = active_epics(schema["epics"])
+    data_source_id = notion.data_sources(config.NOTION_BACKLOG_DB)[0]["id"]
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "statuses": schema["statuses"],
         "types": schema["types"],
+        "squads": schema["squads"],
+        "labels": schema["labels"],
+        "data_source_id": data_source_id,
+        "templates": list_templates(data_source_id),
         "teams": [
             {
                 "id": team["id"],
@@ -158,6 +178,12 @@ def format_context(context: dict) -> str:
         "",
         "- Statuts proposables : " + " ; ".join(s for s in context["statuses"] if s in ALLOWED_STATUSES),
         "- Types : " + " ; ".join(context["types"]),
+        "- Squads bizdev : " + " ; ".join(context["squads"]),
+        "- Labels : " + " ; ".join(context["labels"]),
+        "",
+        "# Modèles du Backlog",
+        "",
+        *(f"- {t['name']} — {t['id']}" for t in context["templates"]),
         "",
         "# Équipes produit actives",
         "",

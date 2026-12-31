@@ -92,7 +92,7 @@ def query_data_source(data_source_id: str, filter: dict | None = None, sorts: li
     return query_rows(f"data_sources/{data_source_id}/query", filter, sorts, DATA_SOURCES_VERSION)
 
 
-def block_children(block_id: str) -> list[dict]:
+def block_children(block_id: str, version: str = API_VERSION) -> list[dict]:
     """The direct child blocks of a block or page (paginated), without descending."""
     blocks = []
     cursor = None
@@ -100,7 +100,7 @@ def block_children(block_id: str) -> list[dict]:
         endpoint = f"blocks/{block_id}/children?page_size=100"
         if cursor:
             endpoint += f"&start_cursor={quote(cursor, safe='')}"
-        data = notion_request("GET", endpoint)
+        data = notion_request("GET", endpoint, version=version)
         blocks.extend(data["results"])
         if not data.get("has_more"):
             break

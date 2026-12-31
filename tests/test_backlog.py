@@ -58,15 +58,35 @@ def test_active_epics_reads_every_epic_when_the_complete_group_is_empty(mocker):
     query.assert_called_once_with("epics", filter=None)
 
 
+@pytest.mark.parametrize("label", ["Label ", "Label"])
+def test_backlog_schema_finds_columns_whatever_their_edge_spaces(mocker, label):
+    mocker.patch.object(backlog.config, "NOTION_BACKLOG_DB", "backlog")
+    properties = {
+        "Pizza team ": {"type": "relation", "relation": {"database_id": "teams"}},
+        "Epic - feuille de route": {"type": "relation", "relation": {"database_id": "epics"}},
+        "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}]}},
+        "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Bug"}]}},
+        "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": []}},
+        label: {"type": "multi_select", "multi_select": {"options": [{"name": "Urgent"}]}},
+    }
+    mocker.patch("lib.notion.notion_request", return_value={"properties": properties})
+    schema = backlog.backlog_schema()
+    assert (schema["teams"], schema["labels"], schema["label_property"]) == ("teams", ["Urgent"], label)
+    assert schema["columns"]["Pizza team "] == "relation"
+
+
 def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
     mocker.patch.object(backlog.config, "NOTION_BACKLOG_DB", "backlog")
     schema = {
         "properties": {
-            "Pizza team": {"relation": {"database_id": "teams"}},
-            "Epic - feuille de route": {"relation": {"database_id": "epics"}},
+            "Pizza team": {"type": "relation", "relation": {"database_id": "teams"}},
+            "Epic - feuille de route": {"type": "relation", "relation": {"database_id": "epics"}},
             "Statut": {"type": "select", "select": {"options": [{"name": "Cadrage"}, {"name": "Annulé"}]}},
             "Type": {"type": "multi_select", "multi_select": {"options": [{"name": "Bug"}]}},
-        }
+            "Squad(s) bizdev": {"type": "multi_select", "multi_select": {"options": [{"name": "Inclusion"}]}},
+            "Label ": {"type": "multi_select", "multi_select": {"options": [{"name": "Urgent"}, {"name": "UX"}]}},
+        },
+        "data_sources": [{"id": "ds", "name": "Backlog"}],
     }
     payloads = {}
     tickets = {
@@ -88,6 +108,10 @@ def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
             return {
                 "databases/backlog": schema,
                 "databases/epics": {"properties": {"Statut": {"type": "status", "status": epic_status}}},
+                "data_sources/ds/templates?page_size=100": {
+                    "templates": [{"id": "m1", "name": "Ticket PM", "is_default": True}],
+                    "has_more": False,
+                },
             }[path]
         base = path.split("/")[1]
         payloads[base] = payload
@@ -103,6 +127,8 @@ def test_dod_2_load_context_groups_epics_and_titles_by_team(mocker):
     mocker.patch("lib.notion.notion_request", side_effect=notion)
     context = backlog.load_context()
     assert (context["statuses"], context["types"]) == (["Cadrage", "Annulé"], ["Bug"])
+    assert (context["squads"], context["labels"]) == (["Inclusion"], ["Urgent", "UX"])
+    assert (context["data_source_id"], context["templates"]) == ("ds", [{"id": "m1", "name": "Ticket PM"}])
     assert context["teams"] == [
         {
             "id": "e1",
@@ -135,6 +161,9 @@ def test_format_context_lists_allowed_statuses_types_and_sorted_teams():
         "generated_at": "2026-10-30T02:00:00+00:00",
         "statuses": ["Archivé", "Bac à sable 🏝️", "Cadrage", "𝗗𝗘𝗩 En prod"],
         "types": ["Fonctionnalité", "Bug"],
+        "squads": ["Inclusion"],
+        "labels": ["Urgent", "UX"],
+        "templates": [{"id": "m1", "name": "Ticket PM"}, {"id": "m2", "name": "Bug"}],
         "teams": [
             {"id": "e2", "name": "Prescription", "epics": [], "recent_titles": ["Modale DORA"]},
             {"id": "e1", "name": "Emplois", "epics": [{"id": "p", "name": "RUN EMPLOIS"}], "recent_titles": []},
@@ -142,7 +171,9 @@ def test_format_context_lists_allowed_statuses_types_and_sorted_teams():
     }
     assert backlog.format_context(context) == (
         "# Backlog unifié (au 2026-10-30)\n\n"
-        "- Statuts proposables : Bac à sable 🏝️ ; Cadrage\n- Types : Fonctionnalité ; Bug\n\n"
+        "- Statuts proposables : Bac à sable 🏝️ ; Cadrage\n- Types : Fonctionnalité ; Bug\n"
+        "- Squads bizdev : Inclusion\n- Labels : Urgent ; UX\n\n"
+        "# Modèles du Backlog\n\n- Ticket PM — m1\n- Bug — m2\n\n"
         "# Équipes produit actives\n\n"
         "## Emplois\n- Épics actifs : RUN EMPLOIS\n- Tickets récents : aucun\n\n"
         "## Prescription\n- Tickets récents :\n  - Modale DORA\n"
@@ -304,3 +335,12 @@ def test_notion_user_paginates(mocker):
     )
     assert backlog.notion_user("camille@exemple.fr") == ("u1", "Camille")
     assert "start_cursor=c1" in call.call_args_list[1].args[1]
+
+
+def test_list_templates_reads_the_data_source_templates_with_the_recent_api_version(mocker):
+    request = mocker.patch(
+        "lib.notion.notion_request",
+        return_value={"templates": [{"id": "m1", "name": "Ticket PM", "is_default": False}], "has_more": False},
+    )
+    assert backlog.list_templates("ds") == [{"id": "m1", "name": "Ticket PM"}]
+    request.assert_called_once_with("GET", "data_sources/ds/templates?page_size=100", version="2026-03-11")

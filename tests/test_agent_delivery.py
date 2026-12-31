@@ -60,7 +60,7 @@ class FakeNotion:
         self.parent = parent
         self.calls = []
 
-    def __call__(self, method, endpoint, payload=None):
+    def __call__(self, method, endpoint, payload=None, version=None):
         self.calls.append((method, endpoint, payload))
         if endpoint.startswith("databases/"):
             if self.columns is None:

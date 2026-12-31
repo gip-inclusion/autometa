@@ -63,6 +63,9 @@ def read_context() -> dict | None:
     # renverrait toutes les conversations vers Notion.
     if row is None or datetime.now(UTC) - row.generated_at > timedelta(hours=30):
         return None
+    # Why: un contexte rangé avant l'ajout d'une clé n'a pas la nouvelle forme ; le relire dans Notion.
+    if "templates" not in row.content:
+        return None
     return row.content
 
 

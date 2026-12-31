@@ -10,6 +10,8 @@ import httpx
 from lib import notion
 from web import config
 
+ORDINARY_PAGE = "Page quelconque : ni son contenu ni ses propriétés ne seront recopiés"
+
 
 def check_config(directory: bool = False) -> str | None:
     """Message de la variable d'environnement absente, ou None si tout est renseigné."""
@@ -26,6 +28,11 @@ def conversation_folder() -> Path:
     if not conversation:
         raise ValueError("AUTOMETA_CONVERSATION_ID absent : dossier de la conversation inconnu")
     return config.WORKDIR_ROOT / conversation
+
+
+def template_ids(context: dict) -> set[str]:
+    """Identifiants des modèles du Backlog, au format de notion.db_id_from_url."""
+    return {notion.db_id_from_url(t["id"]) for t in context["templates"]}
 
 
 def run_cli(run: Callable[[argparse.Namespace], str], parser: argparse.ArgumentParser) -> None:
