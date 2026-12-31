@@ -16,9 +16,9 @@ from . import outage
 
 logger = logging.getLogger(__name__)
 
-# Built by scripts/build_masking_model.py from Jean-Baptiste/camembert-ner (MIT) at a pinned revision.
+# Trained by scripts/build_masking_model.py from Jean-Baptiste/camembert-ner (MIT), on invented tickets only.
 FILES = {
-    "model.onnx": "8a84a4a23618e7f11e5341c9bb97ff8deb86e110f1e19bb5d094e4b7e9c365f4",
+    "model.onnx": "72832ba2bf21d9a416b03c9c4bb489163335da608cd82617d95a6f0cbabb9641",
     "tokenizer.json": "56f2a5a97f6ecdc3d0e47d744863933f5207ae5ef7a811bd46846c6ed685b327",  # gitleaks:allow
 }
 # Why: the hash names the folder, so a new model never replaces the one a running container still expects.

@@ -35,7 +35,10 @@ from lib.masking.rules import apply, find_users
 from lib.masking.ticket import Found, pieces
 from web import config
 
-TICKETS = json.loads((Path(__file__).parent / "fixtures" / "masking_tickets.json").read_text())
+FIXTURES = Path(__file__).parent / "fixtures"
+TICKETS = json.loads((FIXTURES / "masking_tickets.json").read_text())
+# Why: neither the model nor the rules were made on these; their scores are the honest ones.
+HELD_OUT = json.loads((FIXTURES / "masking_tickets_held_out.json").read_text())
 # Why: read once; other tests reload the configuration with another data folder.
 MODEL = config.MODELS_DIR / files.FOLDER / "model.onnx"
 needs_model = pytest.mark.skipif(not MODEL.exists(), reason="name model absent (scripts/build_masking_model.py)")
@@ -70,27 +73,43 @@ def zones_of(ticket):
     return [Zone(zone["kind"], zone["author"], zone["text"]) for zone in ticket["zones"]]
 
 
-# Smallest number of the users' data masked, by kind, out of those the fixture holds. Raise them with better rules.
+# Of the users' data the fixture holds, how much is masked at least. To be raised with better rules.
 USERS_MASKED = {
-    "nom": (388, 390),
-    "courriel": (41, 41),
-    "pass": (49, 49),
-    "nir": (24, 24),
-    "naissance": (28, 28),
-    "telephone": (14, 14),
-    "id_interne": (12, 12),
-    "iban": (4, 4),
-    "adresse": (11, 12),
-    "ft_id": (7, 8),
+    ("training", "nom"): (387, 390),
+    ("training", "courriel"): (41, 41),
+    ("training", "pass"): (49, 49),
+    ("training", "nir"): (24, 24),
+    ("training", "naissance"): (28, 28),
+    ("training", "telephone"): (14, 14),
+    ("training", "id_interne"): (12, 12),
+    ("training", "iban"): (4, 4),
+    ("training", "adresse"): (11, 12),
+    ("training", "ft_id"): (7, 8),
+    ("held out", "nom"): (345, 369),
+    ("held out", "courriel"): (33, 34),
+    ("held out", "pass"): (38, 38),
+    ("held out", "nir"): (16, 16),
+    ("held out", "naissance"): (25, 26),
+    ("held out", "telephone"): (17, 19),
+    ("held out", "id_interne"): (12, 14),
+    ("held out", "iban"): (2, 2),
+    ("held out", "adresse"): (7, 15),
+    ("held out", "ft_id"): (6, 7),
 }
-# Largest number of the others' data touched by mistake.
+# Of what belongs to professionals (P) or to nobody (O), how much is touched at most.
 OTHERS_MASKED = {
-    ("P", "nom"): (24, 335),
-    ("P", "telephone"): (1, 14),
-    ("P", "courriel"): (2, 45),
-    ("O", "structure"): (1, 112),
-    ("O", "ville"): (8, 47),
-    ("O", "numero"): (0, 55),
+    ("training", "P", "nom"): (22, 335),
+    ("training", "P", "telephone"): (1, 14),
+    ("training", "P", "courriel"): (2, 45),
+    ("training", "O", "structure"): (1, 112),
+    ("training", "O", "ville"): (8, 47),
+    ("training", "O", "numero"): (0, 55),
+    ("held out", "P", "nom"): (27, 317),
+    ("held out", "P", "telephone"): (0, 18),
+    ("held out", "P", "courriel"): (1, 20),
+    ("held out", "O", "structure"): (4, 117),
+    ("held out", "O", "ville"): (3, 33),
+    ("held out", "O", "numero"): (1, 34),
 }
 
 
@@ -110,31 +129,32 @@ def score(tickets, masked):
 
 @pytest.fixture(scope="module")
 def measured():
-    masked = [
-        find_users(zones_of(t), Requester(*t["requester"]), [[Found(*name) for name in z["names"]] for z in t["zones"]])
-        for t in TICKETS
-    ]
-    return score(TICKETS, masked)
+    def mask(ticket):
+        names = [[Found(*name) for name in zone["names"]] for zone in ticket["zones"]]
+        return find_users(zones_of(ticket), Requester(*ticket["requester"]), names)
+
+    halves = {"training": TICKETS, "held out": HELD_OUT}
+    return {half: score(tickets, [mask(ticket) for ticket in tickets]) for half, tickets in halves.items()}
 
 
-@pytest.mark.parametrize("kind", USERS_MASKED)
-def test_the_users_data_is_masked_as_measured(measured, kind):
-    masked, total = measured["U", kind]
+@pytest.mark.parametrize(("half", "kind"), USERS_MASKED)
+def test_the_users_data_is_masked_as_measured(measured, half, kind):
+    masked, total = measured[half]["U", kind]
 
-    assert total == USERS_MASKED[kind][1]
-    assert masked >= USERS_MASKED[kind][0]
+    assert total == USERS_MASKED[half, kind][1]
+    assert masked >= USERS_MASKED[half, kind][0]
 
 
-@pytest.mark.parametrize("owner_and_kind", OTHERS_MASKED)
-def test_what_belongs_to_others_stays_readable_as_measured(measured, owner_and_kind):
-    masked, total = measured[owner_and_kind]
+@pytest.mark.parametrize(("half", "owner", "kind"), OTHERS_MASKED)
+def test_what_belongs_to_others_stays_readable_as_measured(measured, half, owner, kind):
+    masked, total = measured[half][owner, kind]
 
-    assert total == OTHERS_MASKED[owner_and_kind][1]
-    assert masked <= OTHERS_MASKED[owner_and_kind][0]
+    assert total == OTHERS_MASKED[half, owner, kind][1]
+    assert masked <= OTHERS_MASKED[half, owner, kind][0]
 
 
 def test_no_two_people_share_a_number():
-    for ticket in TICKETS:
+    for ticket in TICKETS + HELD_OUT:
         zones = zones_of(ticket)
         found = [[Found(*name) for name in zone["names"]] for zone in ticket["zones"]]
         people = {}
