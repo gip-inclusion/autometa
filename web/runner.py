@@ -333,6 +333,8 @@ class TaskRunner:
         if pressure is None:
             return True
         used, limit = pressure
+        # Why: le processus de masquage des tickets ne fait attendre personne : le garde-fou l'arrête avant tout agent.
+        used -= memory_guard.masking()[1]
         guard = limit * config.MEMORY_GUARD_THRESHOLD
         # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
         # fixes que la mémoire remplace ; un de plus n'attend que si les 230 Mio que prend un agent à son démarrage
@@ -347,10 +349,7 @@ class TaskRunner:
         taken = {conv: size for size, _, conv in memory_guard.agents([get_agent(name) for name in engines()])}
         playing = [running.turn.conversation_id for running in self._running.values()]
         expected = used + sum(max(0, agent - taken.get(conv, 0)) for conv in playing)
-        # Why: lire un ticket Zendesk charge 420 Mio pour tout le conteneur (mesuré le 31/12/2026) ; le tour de trop
-        # attend plutôt que de mener au seuil où le garde-fou arrêterait ce masquage.
-        masking = max(0, 420 * memory_guard.MIB - memory_guard.masking()[1])
-        return expected < limit * 0.70 and expected + agent + masking < guard
+        return expected < limit * 0.70 and expected + agent < guard
 
     async def _consumer_loop(self):
         self._wake = asyncio.Event()
