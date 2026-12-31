@@ -86,7 +86,7 @@ USERS_MASKED = {
     ("training", "iban"): (4, 4),
     ("training", "adresse"): (11, 12),
     ("training", "ft_id"): (7, 8),
-    ("held out", "nom"): (345, 369),
+    ("held out", "nom"): (348, 369),
     ("held out", "courriel"): (33, 34),
     ("held out", "pass"): (38, 38),
     ("held out", "nir"): (16, 16),
@@ -105,9 +105,9 @@ OTHERS_MASKED = {
     ("training", "O", "structure"): (1, 112),
     ("training", "O", "ville"): (8, 47),
     ("training", "O", "numero"): (0, 55),
-    ("held out", "P", "nom"): (27, 317),
+    ("held out", "P", "nom"): (43, 317),
     ("held out", "P", "telephone"): (0, 18),
-    ("held out", "P", "courriel"): (1, 20),
+    ("held out", "P", "courriel"): (3, 20),
     ("held out", "O", "structure"): (4, 117),
     ("held out", "O", "ville"): (3, 33),
     ("held out", "O", "numero"): (1, 34),
@@ -291,6 +291,18 @@ def test_a_user_is_masked_whatever_professional_clue_stands_near(text):
     masked = read(text, EMPLOYER)
 
     assert not re.search(r"karim|benslimane|12 47", masked, re.I)
+
+
+@pytest.mark.parametrize(("certainty", "is_masked"), [(0.97, True), (0.9, False)])
+@pytest.mark.parametrize("text", ["Voir avec {} pour son arrêt maladie", "J'ai vu avec {}, il veut partir"])
+def test_one_professional_clue_does_not_outweigh_a_model_sure_of_a_user(text, certainty, is_masked):
+    text = text.format("Karim Benslimane")
+    start = text.index("Karim")
+    seen = Found(start, start + 16, certainty, certainty, 1 - certainty)
+
+    spans = find_users([Zone("message", "requester", text)], EMPLOYER, [[seen]])[0]
+
+    assert ("Benslimane" not in apply(text, spans)) is is_masked
 
 
 @pytest.mark.parametrize("name", ["Сергей Иванов", "محمد العربي", "王小明"])

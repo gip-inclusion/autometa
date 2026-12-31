@@ -522,7 +522,7 @@ class Ticket:
                 if heard and max(name.user, name.professional) > 0.8:
                     # Why: letting a user through is worse than hiding a professional, so « user » weighs more.
                     if name.user > name.professional:
-                        mention.user += 2
+                        mention.user += 3 if name.user > 0.95 else 2
                     elif mention.professional or (self.requester_role and name.professional > 0.95):
                         mention.professional += 1
                     break
