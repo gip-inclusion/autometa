@@ -179,6 +179,18 @@ def test_a_missing_chart_renderer_is_noted_only_where_chart_images_are_asked(
     assert ("make merman" in problem) if noted else (problem is None)
 
 
+@pytest.mark.parametrize(("installed", "expected_fragment"), [(True, None), (False, "build_masking_model.py")])
+def test_a_missing_masking_model_is_noted_with_the_way_to_build_it(tmp_path, installed, expected_fragment):
+    folder = tmp_path / "models" / "un-modele"
+    folder.mkdir(parents=True)
+    if installed:
+        (folder / "model.onnx").touch()
+
+    problem = _module.warn_masking_model({"DATA_DIR": str(tmp_path)})
+
+    assert problem is None if expected_fragment is None else expected_fragment in problem
+
+
 def test_the_playwright_cache_defaults_to_the_place_of_the_platform(mocker):
     mocker.patch.object(_module.sys, "platform", "linux")
 

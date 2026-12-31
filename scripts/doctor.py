@@ -139,6 +139,15 @@ def warn_chart_renderer(settings):
     )
 
 
+def warn_masking_model(settings):
+    if any(Path(settings.get("DATA_DIR") or "data", "models").glob("*/model.onnx")):
+        return None
+    return (
+        "Le modèle qui masque les usagers est absent : les tickets Zendesk seront retenus, le reste marche. "
+        "La commande est en tête de scripts/build_masking_model.py."
+    )
+
+
 REQUIRED = [
     ("Docker", check_docker),
     ("PostgreSQL", check_postgres),
@@ -154,6 +163,7 @@ OPTIONAL = [
     ("Navigateur", warn_browser),
     ("Graphiques des cartes Slack", warn_chart_renderer),
     ("Sources de données", warn_data_sources),
+    ("Masquage des tickets", warn_masking_model),
 ]
 
 
