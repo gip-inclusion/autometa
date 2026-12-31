@@ -93,7 +93,6 @@ JOB_SEEKER_ID_AFTER_WORD = re.compile(
     r"|(?:france travail|p[ôo]le emploi|\bFT\b)\s*[:=(]\s*(\d{8,11})(?!\d)",
     re.I,
 )
-ORDER_REFERENCE = re.compile(r"commande|r[ée]f|facture|devis", re.I)
 ADMIN_USER_ID = re.compile(r"/admin/users/user/(\d+)")
 
 STREET = (
@@ -163,8 +162,6 @@ ELIDED_WORD = re.compile(
     r"(?:j|c|n|s|m|t|d|l|qu)'(?:ai|est|en|a|ont|y|il|ils|elle|elles|on|avais|avait|aimerais|accompagne|un|une)"
 )
 BORN_AFTER = re.compile(r"\s*,?\s*n[ée]e?\b")
-FILE_EXTENSION = re.compile(r"^\.(?:jpe?g|png|pdf|docx?|xlsx?|gif|heic|zip|csv|odt|txt)\b", re.I)
-FILE_NAME_END = re.compile(r"\.(?:jpe?g|png|pdf|docx?)$", re.I)
 LEADING_TITLE = re.compile(rf"\s*(?:(?:(?i:de|du|la|le|à)\s+)*(?i:{TITLE})\.?\s+)?")
 FORM_LINE = re.compile(
     r"^[ \t>*\-•]*((?:nom|pr[ée]nom|noms?\s*(?:et|/|,)\s*pr[ée]noms?|pr[ée]noms?\s*(?:et|/|,)\s*noms?|nom complet"
@@ -280,29 +277,6 @@ ORGANISATION_WORD = re.compile(
     rf"|ressourcerie|recyclerie|cr[èe]che|{STREET}))[ \u00a0]+(?:(?:de|du|des|la|le|les|d['’]|l['’])\s*)*$",
     re.I,
 )
-# « Centre Social et Culturel Untel »: the name closes the name of an organisation written in one go.
-ORGANISATION_HEAD = re.compile(
-    r"\b(?:association|centre|maison|mission|service|p[ôo]le|agence|foyer|r[ée]gie|r[ée]sidence|fondation|ateliers?"
-    r"|chantiers?|[ée]cole|espace|permanence|structure|entreprise|soci[ée]t[ée]|chrs|chu|ccas|ferme|pension|organisme"
-    r"|boutique|galerie|[ée]picerie|ressourcerie|recyclerie)[ \u00a0]+(?:[\w'’\-]+[ \u00a0]+){0,4}$",
-    re.I,
-)
-SEVERAL_WORDS_BEFORE = re.compile(r"\b[A-ZÀ-Þ]\w+[ \u00a0]+(?:[\w'’\-]+[ \u00a0]+){1,4}$")
-ORGANISATION_LINKS = frozenset(
-    "de du des la le les et d' l' & a relais social sociale socio-culturel culturel locale familiale famille quartier "
-    "intermediaire d'insertion d'accueil solidaire communal maternelle".split()
-)
-PUBLIC_BODY = re.compile(r"(?:ville|commune|d[ée]partement|r[ée]gion|m[ée]tropole|conseil)\b", re.I)
-BUSINESS_WORD_AFTER = re.compile(
-    r"\s+(?:services?|emplois?|insertion|formations?|int[ée]rim|solidarit[ée]s?|environnement|propret[ée]|initiatives?"
-    r"|d[ée]veloppement)\b",
-    re.I,
-)
-POSTCODE_JUST_BEFORE = re.compile(r"(?<!\d)\d{5}[ \u00a0]+$")
-ARTICLE_JUST_BEFORE = re.compile(r"(?:^|[\s(])l['’]$", re.I)
-LABEL_AFTER = re.compile(r"\s+(?:de|du|des) (?:votre|la|l['’]|notre)\s*[\w'’]+\s*:")
-SOFTWARE_JUST_BEFORE = re.compile(r"\b(?:logiciel|plateforme|passerelle|application|outil)\s+$", re.I)
-OUR_PRODUCT_AFTER = re.compile(r"\s+de l['’]inclusion", re.I)
 NEW_ORGANISATION = re.compile(
     r"organisation[^\n:]{0,20}:[*\s]*(?:-\s*)?nom\s*:\s*([^\n]{2,140}?)\s*(?:\n|-?\s*\bID\b\s*:)", re.I
 )
@@ -318,7 +292,6 @@ CLOSING = re.compile(
 CLOSING_JUST_BEFORE = re.compile(r"(?:cordialement|cdlt?|cdt|salutations)\s*[,.\-]?\s*$", re.I)
 GREETING_JUST_BEFORE = re.compile(rf"(?:bonjour|bonsoir|merci|coucou|hello)\s*,?\s*(?:{TITLE}\.?\s*)?$", re.I)
 SUPPORT_GREETING = re.compile(rf"\s*(?:bonjour|bonsoir|re-?bonjour|ch[eè]re?)\s*(?:(?i:{TITLE})\.?\s*)?$", re.I)
-SENT_BY = re.compile(rf"\bpar\s+(?:{TITLE}\.?\s*)?$", re.I)
 SENDER_LINE = re.compile(r"\s*>*\s*(?:de|from|envoyé par)\s*:", re.I)
 MAIL_HEADER = re.compile(r"\s*>*\s*(?:de|à|a|cc|from|to|envoyé par)\s*:", re.I)
 
@@ -331,7 +304,6 @@ PHONE_OF_USER_AFTER = re.compile(
     rf"(?:m[èe]re|p[èe]re|fils|fille|mari|femme|conjointe?|s[œo]e?ur|fr[èe]re|{USER_WORD})",
     re.I,
 )
-OWN_PHONE_CLUE = re.compile(r"\bmon (?:num|t[ée]l|port|06)", re.I)
 
 NOT_NAMES = frozenset(
     (
@@ -353,60 +325,35 @@ TEAM = (
     r"(?:coll[èe]gues?|collaborat(?:eur|rice)s?|membres?|r[ée]f[ée]rente?s?|administrat(?:eur|rice)s?|secr[ée]taire"
     r"|coordinat(?:eur|rice)s?|cheff?e? de service|conseill[eè]re?s?)"
 )
-SUPPORT_AFTER = re.compile(
-    r"^\s*,?\s*(?:support technique|[^\n]{0,30}\n?\s*support technique|responsable d['’][ée]quipe)", re.I
-)
-PROFESSIONAL_CLUES_BEFORE = (
-    re.compile(
-        r"\b(?:ma|mon|notre|nos|mes|une?|des|cette|ce|votre|les?|vos)\s+(?:\w+\s+)?"
-        rf"{TEAM}\b[^.\n:]{{0,30}}[\s:,(]*(?:{TITLE}\.?\s*)?$",
-        re.I,
-    ),
-    re.compile(
-        r"\b(?:rattacher|inviter|nommer|retirer)\s+(?:[^.\n]{0,20}\b(?:de|à|par)\s+)?" + rf"(?:{TITLE}\.?\s*)?$", re.I
-    ),
-    re.compile(rf"\bvous\s+et\s+(?:{TITLE}\.?\s*)?$", re.I),
-    re.compile(r"\bcontact\s*:?\s*$", re.I),
-    re.compile(r"\badministrat(?:eur|rice)\b[^.\n]{0,60}\(\s*$", re.I),
+TEAM_BEFORE = re.compile(
+    r"\b(?:ma|mon|notre|nos|mes|une?|des|cette|ce|votre|les?|vos)\s+(?:\w+\s+)?"
+    rf"{TEAM}\b[^.\n:]{{0,30}}[\s:,(]*(?:{TITLE}\.?\s*)?$",
+    re.I,
 )
 TEAM_AFTER = re.compile(
     rf"^\s*,?\s*(?:\w+['’ ]\w+\s+)?(?:est |était )?(?:cette |ma |mon |une? |notre |la |le )?{TEAM}\b", re.I
 )
-ACCOUNT_WORD = re.compile(r"connect|compte|acc[èe]s|plateforme|inscri|administr|espace", re.I)
-MEMBER_BEFORE = re.compile(r"(?:y est rattachée?|membre)[^.\n]{0,20}:?\s*$", re.I)
 MEMBER_AFTER = re.compile(
     r"^\s*(?:ne )?(?:fait|fais) (?:pas |plus )?partie de|^[^.\n]{0,12}\bà son service"
     r"|^\s*(?:se connecte|a quitté (?:notre|l['’]association)|vous (?:invite|rattache|contacte))",
     re.I,
 )
-SEVERAL_TITLED = re.compile(r"\b(?:mesdames|messieurs)\s+(?:[\w'’\-]+\s*(?:,|et)\s*)*$", re.I)
 JOB_GLUED_AFTER = re.compile(rf"[ \u00a0]+(?=[A-ZÀ-Þ])(?i:{JOB})")
 RECEIVED_AFTER = re.compile(r"\s*l['’]a re[çc]ue?s?\b", re.I)
-FORWARDED_AFTER = re.compile(
-    r"\s*(?:nous |m['’])a (?:transmis|transf[ée]r[ée]|orient[ée]|contact[ée]|inform[ée]|indiqu[ée]|dit)", re.I
-)
 SITE_USER_BEFORE = re.compile(r"\butilisat(?:eur|rice)\b[^.\n]{0,25}[«\"\s]*$", re.I)
-COLLEAGUE_GREETING = re.compile(r"(?:^|\n)\s*(?:hello|coucou|salut|hey)\s*$", re.I)
 TO_ASP = re.compile(r"\s*(?:à|sur|dans) l['’]asp", re.I)
 SELF_BEFORE = re.compile(rf"\b(?:je suis|je m['’]appelle|je soussign[ée]e?)\s*,?\s*(?:{TITLE}\.?\s*)?$", re.I)
 TITLE_ALONE = re.compile(rf"\s*(?:{TITLE}\.?\s*)?", re.I)
-THANKS_AHEAD = re.compile(r"avance", re.I)
 THANKS_OR_YOURS = re.compile(r"avance|bien [àa] vous", re.I)
-CLOSING_LINE = re.compile(r"(?:bien )?(?:cordialement|cdlt?|cdt|salutations)|bien [àa] vous", re.I)
-SIGNATURE_DETAIL = re.compile(r"\b(?:service|direction|t[ée]l|mail|bureau)\b|" + JOB, re.I)
-SIGNATURE_START = re.compile(CLOSING.pattern + r"[^\n]{0,12}(?:\n|(?=[A-ZÀ-Þ]))|" + CLOSING.pattern + r"[^\n]*\n", re.I)
 NEXT_LINE = re.compile(r"[ .]*\n[ \t•\-]*")
 COORDINATED = re.compile(rf"[ ]*(?:,|et|ou|&|/)[ ]*(?:(?:de|à|que)\s+)?(?:{TITLE}\.?[ ]*)?", re.I)
 LISTED = re.compile(rf"[ ]*(?:,|et|ou|&|/)[ ]*(?:{TITLE}\.?[ ]*)?|[ .,;]*\n[ \t•\-]*(?:{TITLE}\.?[ ]*)?", re.I)
 GREETING_NEAR = re.compile(r"(?:bonjour|bonsoir|merci)[^\n]{0,20}$", re.I)
 
 MAIL_BRACKET = re.compile(r"[\"'»\s]*[<(]\s*")
-SIRET_NEAR_AFTER = re.compile(r"[^@]{0,30}\bsiret\b", re.I)
 STREET_JUST_BEFORE = re.compile(
     r"\b(?:rue|avenue|av\.?|place|boulevard|bd|square|all[ée]e|quai|cours) (?:du|de la|des)?\s*$", re.I
 )
-FOREIGN_LINK = re.compile(r"https?://(?![^\s/]*(?:inclusion|zendesk))[^\s]*$")
-ORGANISATION_LINK = re.compile(r"(?:siret|/prescribers?/|/companies/)[^\s]*[^\n]{0,40}$", re.I)
 USER_ID_AFTER_WORD = re.compile(
     r"\b(?:usager|candidate?|salari[ée]e?|b[ée]n[ée]ficiaire|compte)\b[^\n]{0,140}?\bidentifiant\s*(?:n°|:|est)?\s*"
     r"(\d{4,10})(?!\d)",
@@ -431,7 +378,5 @@ HOW_TO_REACH_ME = re.compile(
     r"|\b(?:je suis|suis joignable|me joindre|me contacter|m['’]appeler|me rappeler)[^.\n]{0,25}$",
     re.I,
 )
-REACHABLE = re.compile(r"\b(?:il|elle|monsieur|madame) (?:est|sera|reste) joignable\b[^.\n]{0,20}$", re.I)
-REQUEST_FORM_PHONE = re.compile(r"demandeur\s*:[^\n]{0,80}t[ée]l[ée]phone\s*:\s*$", re.I)
 PHONE_LABEL = re.compile(r"(?:^|\n|-)\s*(?:n°\s*(?:de\s*)?)?(?:t[ée]l[ée]phone|t[ée]l\.?|portable)\s*:\s*$", re.I)
 PERSONAL_FORM = re.compile(r"naissance|adresse postale|identifiant", re.I)

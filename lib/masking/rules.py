@@ -345,14 +345,13 @@ class Ticket:
         found = name_words(written)
         if not found or (len(found) == 1 and (len(found[0]) < 2 or found[0] in p.NOT_NAMES)):
             return
-        if any(p.ELIDED_WORD.fullmatch(word) for word in found) or self.is_file_name(text, start, end):
+        if any(p.ELIDED_WORD.fullmatch(word) for word in found):
             return
         if source == "model" and self.is_plain_word(text, start, end, found):
             return
         explicit = p.EXPLICIT_USER_BEFORE.search(text[max(0, start - 70) : start])
-        if (source != "title" and not (explicit and self.in_ticket_organisation(rank, start, end))) and (
-            self.is_organisation(rank, start, end, found) or self.is_place_or_product(text, start, end, found)
-        ):
+        named_by_title = source == "title" or (explicit and self.in_ticket_organisation(rank, start, end))
+        if not named_by_title and self.is_organisation(rank, start, end, found):
             return
         for mention in self.mentions:
             if mention.zone == rank and mention.start < end and start < mention.end:
@@ -362,10 +361,6 @@ class Ticket:
                 mention.words = name_words(text[mention.start : mention.end])
                 return
         self.mentions.append(Mention(rank, start, end, found, source))
-
-    def is_file_name(self, text: str, start: int, end: int) -> bool:
-        cut_short = re.match(r"\w\b", text[end:]) and p.FILE_EXTENSION.match(text[end - 3 :])
-        return bool(p.FILE_EXTENSION.match(text[end:]) or cut_short or p.FILE_NAME_END.search(text[start:end]))
 
     def is_plain_word(self, text: str, start: int, end: int, found: tuple[str, ...]) -> bool:
         """What the model takes for a name but reads as a verb, « L'Équipage » or « Vita services »."""
@@ -377,29 +372,6 @@ class Ticket:
             word in words() and re.search(rf"\s{re.escape(word)}\b", text[start:end]) for word in found[1:]
         )
 
-    def is_place_or_product(self, text: str, start: int, end: int, found: tuple[str, ...]) -> bool:
-        before, after = text[max(0, start - 14) : start], text[end : end + 40]
-        if p.POSTCODE_JUST_BEFORE.search(before[-8:]) or p.ARTICLE_JUST_BEFORE.search(before[-3:]):
-            return True
-        if p.LABEL_AFTER.match(after) or p.OUR_PRODUCT_AFTER.match(after[:20]) or p.PUBLIC_BODY.match(text[start:end]):
-            return True
-        if len(found) == 1:
-            software = p.SOFTWARE_JUST_BEFORE.search(before) and text[start:end].isupper()
-            return bool(p.BUSINESS_WORD_AFTER.match(after[:20]) or software)
-        return False
-
-    def closes_organisation(self, text: str, start: int) -> bool:
-        """A name at the end of an organisation's own: « Centre Social Untel »."""
-        line = text[max(0, start - 70) : start].split("\n")[-1]
-        head = p.ORGANISATION_HEAD.search(line)
-        return bool(
-            text[start].isupper()
-            and p.SEVERAL_WORDS_BEFORE.search(text[max(0, start - 60) : start].split("\n")[-1])
-            and head
-            and head[0][0].isupper()
-            and all(word[0].isupper() or fold(word) in p.ORGANISATION_LINKS for word in head[0].split())
-        )
-
     def is_organisation(self, rank: int, start: int, end: int, found: tuple[str, ...]) -> bool:
         text = self.zones[rank].text
         first = re.sub(r"^[lLdD]['’]", "", text[start:end].split()[0])
@@ -407,7 +379,6 @@ class Ticket:
             p.ORGANISATION_WORD.search(text[max(0, start - 40) : start])
             or (len(found) > 1 and p.ORGANISATION_WORD.fullmatch(first + " "))
             or self.in_ticket_organisation(rank, start, end)
-            or self.closes_organisation(text, start)
         )
 
     def places_of_organisations(self, text: str) -> list[tuple[int, int]]:
@@ -473,8 +444,6 @@ class Ticket:
                 mention.user += 4
             elif self.requester_role == "professional" and not re.match(r"\s*(?:[-–|:]|n[ée]e?)", after[:3]):
                 mention.professional += 3
-        if p.SENT_BY.search(before):
-            mention.professional += 1
         if zone.author in ("requester", "other"):
             greeted = p.GREETING_JUST_BEFORE.search(before) and re.match(r"\s*[,.!\n]|\s*$", after)
             if greeted and self.requester_role != "user":
@@ -489,22 +458,16 @@ class Ticket:
         zone = self.zones[mention.zone]
         before = zone.text[max(0, mention.start - 70) : mention.start]
         after = zone.text[mention.end : mention.end + 70]
-        titled = p.TITLE_JUST_BEFORE.search(before)
-        by_requester = zone.author == "requester"
-        clues = [bool(clue.search(before)) for clue in p.PROFESSIONAL_CLUES_BEFORE]
-        # Why: an employer also calls « collaboratrice » an employee in insertion; an account says it is a colleague.
-        clues.append(bool(p.TEAM_AFTER.search(after)) and ("collab" not in fold(after) or p.ACCOUNT_WORD.search(after)))
-        clues.append(p.MEMBER_BEFORE.search(before) or p.MEMBER_AFTER.search(after))
-        clues.append(p.SEVERAL_TITLED.search(before) and not by_requester)
-        clues.append(p.JOB_GLUED_AFTER.match(after) and not titled)
-        clues.append(p.RECEIVED_AFTER.match(after))
-        clues.append(p.FORWARDED_AFTER.match(after) and not by_requester)
-        clues.append(p.SITE_USER_BEFORE.search(before) and self.requester_role != "user")
+        clues = (
+            p.TEAM_BEFORE.search(before),
+            # Why: an employer also calls « collaboratrice » an employee in insertion.
+            p.TEAM_AFTER.search(after) and "collab" not in fold(after),
+            p.MEMBER_AFTER.search(after),
+            p.JOB_GLUED_AFTER.match(after) and not p.TITLE_JUST_BEFORE.search(before),
+            p.RECEIVED_AFTER.match(after),
+            p.SITE_USER_BEFORE.search(before) and self.requester_role != "user",
+        )
         mention.professional += 3 * sum(map(bool, clues))
-        if p.SUPPORT_AFTER.match(after) and not titled:
-            mention.professional += 6
-        if zone.author in ("note", "support") and not titled and p.COLLEAGUE_GREETING.search(before):
-            mention.professional += 4
 
     def weigh_signature(self, mention: Mention) -> None:
         """A name alone on its line after a closing formula, title included, is the writer's."""
@@ -529,10 +492,7 @@ class Ticket:
                 mention.user += 7
                 mention.is_self = True
         elif titled and opens_line and closes_line:
-            if p.CLOSING_LINE.match(line_before.strip()) and p.SIGNATURE_DETAIL.search(rest[:200]):
-                mention.professional += 3
-            closing = p.CLOSING.search(line_before) or p.THANKS_AHEAD.search(line_before)
-            if self.requester_role == "professional" and len(rest) < 260 and closing:
+            if self.requester_role == "professional" and len(rest) < 260 and p.CLOSING.search(line_before):
                 mention.professional += 3
 
     def hear_model(self) -> None:
@@ -798,13 +758,14 @@ class Ticket:
                     person.user += 2
                 elif person and domain_role:
                     person.professional += 2
-                of_organisation = self.about_professional_account or (
-                    self.requester_role != "user"
-                    and zone.author == "requester"
-                    and p.SIRET_NEAR_AFTER.match(zone.text[match.end() :])
-                )
                 shared = domain_role or p.SHARED_MAILBOX.match(local)
-                role = None if person else "professional" if of_organisation or (shared and not public) else "user"
+                role = (
+                    None
+                    if person
+                    else "professional"
+                    if self.about_professional_account or (shared and not public)
+                    else "user"
+                )
                 if zone.kind == "field:Email et/ou ID candidat" and (role != "professional" or match[0].lower() != own):
                     role = "user"
                     person = person if person and person.is_user else None
@@ -859,14 +820,10 @@ class Ticket:
                 person = self.last_person(rank, number.start, 250)
                 if person and not person.is_user:
                     continue
-            before = text[max(0, number.start - 200) : number.start]
+            before = text[max(0, number.start - 25) : number.start]
             if number.kind == "date de naissance" and (
-                not is_birth_date(text, number) or p.STREET_JUST_BEFORE.search(before[-25:])
+                not is_birth_date(text, number) or p.STREET_JUST_BEFORE.search(before)
             ):
-                continue
-            if number.kind in ("identifiant", "n° de PASS") and p.FOREIGN_LINK.search(before):
-                continue
-            if number.kind != "téléphone" and "://" in before[-120:] and p.ORGANISATION_LINK.search(before[-120:]):
                 continue
             take(number.start, number.end, number.kind)
         for match in p.USER_ID_AFTER_WORD.finditer(text):
@@ -890,24 +847,13 @@ class Ticket:
         zone = self.zones[rank]
         number = match.start() + re.search(r"\d", match[0]).start()
         around = zone.text[max(0, number - 70) : number]
-        if p.OFFICE_CLUE.search(around[-45:]) or self.in_signature(rank, number):
+        if p.OFFICE_CLUE.search(around[-45:]):
             return False
         if p.HOME_CLUE.search(around):
             return True
         person = self.last_person(rank, number, 220)
         of_user = person.is_user if person else self.requester_role == "user" and zone.author == "requester"
         return of_user and bool(re.search(r"\d{5}", match[0]))
-
-    def in_signature(self, rank: int, position: int) -> bool:
-        """Whether this place is in a professional's signature: a closing formula, then no user named."""
-        zone = self.zones[rank]
-        if zone.author not in ("requester", "note") or self.requester_role == "user":
-            return False
-        closings = [match.end() for match in p.SIGNATURE_START.finditer(zone.text[:position])]
-        if not closings or position - closings[-1] > 500:
-            return False
-        named = [m for m in self.mentions_in[rank] if closings[-1] - 2 <= m.start and m.end <= position]
-        return bool(named) and not any(mention.person.is_user for mention in named)
 
     def is_professional_phone(self, rank: int, match: re.Match) -> bool:
         zone = self.zones[rank]
@@ -921,20 +867,14 @@ class Ticket:
         if p.PHONE_OF_USER_AFTER.match(zone.text[match.end() : match.end() + 60]):
             return False
         before = zone.text[max(0, match.start() - 160) : match.start()]
-        if self.is_phone_of_professional(rank, match.start(), before):
+        by_professional = self.requester_role == "professional"
+        if by_professional and zone.author == "requester" and p.HOW_TO_REACH_ME.search(before):
             self.professional_phones.add(number)
             return True
         if p.SWITCHBOARD_CLUE.search(before[-45:]):
             return True
         if p.USER_PHONE_CLUE.search(before[-45:]):
             return False
-        by_professional = self.requester_role == "professional"
-        if by_professional and zone.author == "requester" and p.OWN_PHONE_CLUE.search(before[-45:]):
-            return True
-        asked_for = p.REQUEST_FORM_PHONE.search(before) and by_professional
-        if self.in_signature(rank, match.start()) or asked_for:
-            self.professional_phones.add(number)
-            return True
         in_form = p.PHONE_LABEL.search(before) and p.PERSONAL_FORM.search(
             zone.text[max(0, match.start() - 500) : match.start()]
         )
@@ -948,14 +888,6 @@ class Ticket:
             and len(zone.text) - match.end() < 80
             and not re.search(r"\b(?:il|elle|lui)\b", before[-60:])
         )
-
-    def is_phone_of_professional(self, rank: int, position: int, before: str) -> bool:
-        """« Mon numéro est le… », or « elle est joignable au… » said of a colleague."""
-        if self.requester_role == "professional" and self.zones[rank].author == "requester":
-            if p.HOW_TO_REACH_ME.search(before):
-                return True
-        person = self.last_person(rank, position, 400) if p.REACHABLE.search(before) else None
-        return bool(person and not person.is_user)
 
     def closest_user(self, rank: int, position: int) -> Optional[Person]:
         """The user named closest before in the zone, else after; failing that, the ticket's only user."""

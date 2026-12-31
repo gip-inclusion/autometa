@@ -77,8 +77,7 @@ def candidates(text: str, in_siret_field: bool) -> Iterator[Number]:
         if is_valid_nir(re.sub(r"[^\dAB]", "", match[0])) or clue:
             yield number(match, "n° de sécurité sociale", 1.8)
     for match in p.JOB_SEEKER_ID.finditer(text):
-        if not p.ORDER_REFERENCE.search(before(match, 20)):
-            yield number(match, "identifiant France Travail", 2)
+        yield number(match, "identifiant France Travail", 2)
     for match in p.JOB_SEEKER_ID_AFTER_WORD.finditer(text):
         yield number(match, "identifiant France Travail", 2.1, 1 if match[1] else 2)
     for match in overlapping(p.PHONE, text):
