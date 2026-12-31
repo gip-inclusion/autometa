@@ -696,7 +696,7 @@ def _queued_stream(client, conv_id, *queued, outcome, email="test@example.com"):
         return found
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(store, "others_waiting", look)
+        patch.setattr("web.routes.conversations.store.others_waiting", look)
         # Why: sans le sondage de secours, un signal que le flux ignorerait se voit.
         patch.setattr("web.routes.conversations.config.SSE_MESSAGE_WAIT_TIMEOUT", 60)
         thread = _end_turn(conv_id, outcome, looked)
