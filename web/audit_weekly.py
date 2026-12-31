@@ -336,6 +336,9 @@ def candidates(read, windows: list[tuple[int, int]]) -> list[dict]:
         found = collections.defaultdict(set)
         for conv, criterion, severity in session.execute(
             select(AuditFinding.conversation_id, AuditFinding.criterion, AuditFinding.severity)
+            .join(AuditRun, AuditRun.id == AuditFinding.run_id)
+            # Why: the second look measures what the nights missed; what only a report's audit found is a miss.
+            .where(AuditRun.kind != "reports")
         ):
             found[conv].add(criterion)
             found[conv] |= {"serious"} if severity in audit.SERIOUS else set()

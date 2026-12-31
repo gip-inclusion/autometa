@@ -273,6 +273,51 @@ def test_the_second_look_only_draws_from_substantial_conversations_without_a_ser
     assert {c["id"]: c["aimed"] for c in pool} == {"quiet": False, "published": True}
 
 
+@pytest.mark.parametrize(
+    ("kind", "severity", "expected"),
+    [
+        ("reports", "GRAVE", {"aaa": True}),
+        ("reports", "MOYEN", {"aaa": True}),
+        ("daily", "GRAVE", {}),
+        ("daily", "MOYEN", {"aaa": False}),
+    ],
+)
+def test_what_the_audit_of_a_report_found_does_not_hide_that_the_night_missed_it(kind, severity, expected):
+    """The auditor of the night dismissed a detection on Z9: only its own finding on Z9 takes the aim away."""
+    ids = make_week({"aaa": WORK})
+    with get_db() as session:
+        session.add(
+            AuditCriterion(
+                code="Z9",
+                family="Z",
+                definition="d",
+                detection="regex",
+                pattern="^assistant$",
+                message_types=["assistant"],
+                status="active",
+            )
+        )
+        windows = audit_weekly.week(session)
+        run = AuditRun(kind=kind, status="closed", after_message_id=0, last_message_id=ids["aaa"][-1])
+        session.add(run)
+        session.flush()
+        found = audit.Finding(
+            conversation_id="aaa",
+            message_id=ids["aaa"][-1],
+            criterion="Z9",
+            cause="K-modele",
+            severity=severity,
+            description="d",
+            evidence="e",
+            action="a",
+        )
+        session.add(audit_run.new_finding(run, found, None, None, None))
+
+    pool = audit_weekly.candidates(audit_run.database_rows, windows)
+
+    assert {c["id"]: c["aimed"] for c in pool} == expected
+
+
 def test_the_sample_is_two_thirds_random_and_one_third_aimed():
     pool = [{"id": f"c{n}", "aimed": n >= 20} for n in range(30)]
 
