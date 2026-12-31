@@ -10,6 +10,7 @@ import time
 import pytest
 
 from tests.identity import signed_in
+from web import conversation_html
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -72,6 +73,22 @@ def _render_at_each_signal(monkeypatch):
     monkeypatch.setattr("web.routes.conversations.config.SSE_RENDER_INTERVAL", 0)
 
 
+@pytest.fixture(autouse=True)
+def looks(mocker):
+    """Un jeton par regard achevé du flux : le runner simulé écrit quand le flux a lu, pas après un délai."""
+    done = threading.Semaphore(0)
+    look = conversation_html.Live.look
+
+    def counted(live, running):
+        try:
+            return look(live, running)
+        finally:
+            done.release()
+
+    mocker.patch.object(conversation_html.Live, "look", counted)
+    return done
+
+
 def _texts(html: str) -> list[str]:
     """The text of each block of a blocks event, or of each pill."""
     parts = re.split(r'<div class="(?:event-block|action-pill)[ "][^>]*>', html)[1:]
@@ -106,11 +123,10 @@ def _parse_sse_events(response_data: bytes) -> list[dict]:
     return events
 
 
-def _simulate_pm(conv_id, messages, delay=0.1):
-    """Simulate the task runner writing messages then signaling done via Redis."""
+def _simulate_pm(looks, conv_id, messages):
+    """Simulate the task runner: each message, then the end, once the stream has read what came before."""
 
     def _run():
-        time.sleep(delay)
         import redis as sync_redis
 
         from web import config
@@ -118,8 +134,10 @@ def _simulate_pm(conv_id, messages, delay=0.1):
 
         r = sync_redis.from_url(config.REDIS_URL, decode_responses=True)
         for msg_type, content in messages:
+            looks.acquire(timeout=10)
             store.add_message(conv_id, msg_type, content if isinstance(content, str) else json.dumps(content))
             r.publish(f"autometa:conv:{conv_id}", "update")
+        looks.acquire(timeout=10)
         store.update_conversation(conv_id, needs_response=False)
         question_id = store.last_user_message_id(conv_id)
         r.set(f"autometa:done:{conv_id}", str(question_id), ex=600)
@@ -173,9 +191,9 @@ def test_the_end_of_a_failed_turn_offers_to_ask_again_to_who_may_write(app, clie
     assert _parse_sse_events(response.content)[-1]["data"]["retry"] is retry
 
 
-def test_sse_format_stream_ends_with_done(app, client, conversation):
+def test_sse_format_stream_ends_with_done(app, client, conversation, looks):
     """SSE stream must end with a done event."""
-    t = _simulate_pm(conversation.id, [("assistant", "Hello")])
+    t = _simulate_pm(looks, conversation.id, [("assistant", "Hello")])
     response = client.get(
         f"/api/conversations/{conversation.id}/stream",
         headers={"X-Forwarded-Email": "test@example.com"},
@@ -185,8 +203,8 @@ def test_sse_format_stream_ends_with_done(app, client, conversation):
     assert events[-1]["event"] == "done"
 
 
-def test_an_answer_arrives_rendered_and_whole_once_its_turn_ends(app, client, conversation):
-    t = _simulate_pm(conversation.id, [("assistant", "## Ma réponse")])
+def test_an_answer_arrives_rendered_and_whole_once_its_turn_ends(app, client, conversation, looks):
+    t = _simulate_pm(looks, conversation.id, [("assistant", "## Ma réponse")])
     response = client.get(
         f"/api/conversations/{conversation.id}/stream",
         headers={"X-Forwarded-Email": "test@example.com"},
@@ -199,13 +217,13 @@ def test_an_answer_arrives_rendered_and_whole_once_its_turn_ends(app, client, co
     assert (last["running"], last["status"]) == (False, "")
 
 
-def test_tool_calls_arrive_as_pills_referred_to_under_the_answer(app, client, conversation):
+def test_tool_calls_arrive_as_pills_referred_to_under_the_answer(app, client, conversation, looks):
     messages = [
         ("tool_use", json.dumps({"tool": "Read", "input": {"file_path": "/tmp/x.md"}, "category": "Read: other"})),
         ("tool_result", json.dumps({"output": "data"})),
         ("assistant", "Done"),
     ]
-    t = _simulate_pm(conversation.id, messages)
+    t = _simulate_pm(looks, conversation.id, messages)
     response = client.get(
         f"/api/conversations/{conversation.id}/stream",
         headers={"X-Forwarded-Email": "test@example.com"},
@@ -231,7 +249,7 @@ def _sync_redis():
     return sync_redis.from_url(config.REDIS_URL, decode_responses=True)
 
 
-def test_race_condition_pm_writes_before_sse_connect(app, client):
+def test_race_condition_pm_writes_before_sse_connect(app, client, looks):
     from web.database import store
 
     conv = store.create_conversation(user_id="test@example.com")
@@ -242,7 +260,7 @@ def test_race_condition_pm_writes_before_sse_connect(app, client):
     r = _sync_redis()
     r.publish(f"autometa:conv:{conv.id}", "update")
 
-    t = _simulate_pm(conv.id, [("assistant", "Second part")])
+    t = _simulate_pm(looks, conv.id, [("assistant", "Second part")])
     response = client.get(
         f"/api/conversations/{conv.id}/stream?after={user_msg.id}",
         headers={"X-Forwarded-Email": "test@example.com"},
@@ -281,7 +299,7 @@ def test_race_condition_pm_finishes_before_sse_connect(app, client):
     assert events[-1]["event"] == "done"
 
 
-def test_resend_after_cancel_does_not_lose_answer(app, client):
+def test_resend_after_cancel_does_not_lose_answer(app, client, looks):
     """Resending after a cancel clears the stale done key so the answer streams."""
     from web.database import store
 
@@ -300,7 +318,7 @@ def test_resend_after_cancel_does_not_lose_answer(app, client):
     after_id = resp.json()["after_id"]
     assert not r.exists("autometa:done:" + conv.id), "submit did not clear the stale done key"
 
-    t = _simulate_pm(conv.id, [("assistant", "Real answer")])
+    t = _simulate_pm(looks, conv.id, [("assistant", "Real answer")])
     response = client.get(
         f"/api/conversations/{conv.id}/stream?after={after_id}",
         headers={"X-Forwarded-Email": "test@example.com"},
@@ -311,7 +329,7 @@ def test_resend_after_cancel_does_not_lose_answer(app, client):
     assert "data-partial" not in _blocks(response)[-1]["blocks"]
 
 
-def test_needs_response_true_streams_messages(app, client):
+def test_needs_response_true_streams_messages(app, client, looks):
     """Conversation with needs_response=True streams PM messages."""
     from web.database import store
 
@@ -319,7 +337,7 @@ def test_needs_response_true_streams_messages(app, client):
     store.add_message(conv.id, "user", "Hello")
     store.update_conversation(conv.id, needs_response=True)
 
-    t = _simulate_pm(conv.id, [("assistant", "Response")])
+    t = _simulate_pm(looks, conv.id, [("assistant", "Response")])
     response = client.get(
         f"/api/conversations/{conv.id}/stream",
         headers={"X-Forwarded-Email": "test@example.com"},
@@ -474,7 +492,7 @@ def test_client_disconnect_agent_survives_client_disconnect(app, conversation):
     assert conv.needs_response, "Agent was stopped by client disconnect!"
 
 
-def test_a_done_for_an_older_question_does_not_close_the_stream(app, client):
+def test_a_done_for_an_older_question_does_not_close_the_stream(app, client, looks):
     from web.database import store
 
     conv = store.create_conversation(user_id="test@example.com")
@@ -484,10 +502,9 @@ def test_a_done_for_an_older_question_does_not_close_the_stream(app, client):
 
     def stale_then_real():
         r = _sync_redis()
-        while not r.pubsub_numsub(f"autometa:conv:{conv.id}")[0][1]:
-            time.sleep(0.01)
+        looks.acquire(timeout=10)
         r.publish(f"autometa:conv:{conv.id}", f"done:{older.id}")
-        time.sleep(0.2)
+        looks.acquire(timeout=10)
         store.add_message(conv.id, "assistant", "Réponse à la seconde")
         r.publish(f"autometa:conv:{conv.id}", "update")
         store.update_conversation(conv.id, needs_response=False)
@@ -508,10 +525,10 @@ def test_a_done_for_an_older_question_does_not_close_the_stream(app, client):
     assert events[-1]["data"]["question_id"] == store.last_user_message_id(conv.id)
 
 
-def test_a_block_carries_the_ids_of_its_messages(app, client, conversation):
+def test_a_block_carries_the_ids_of_its_messages(app, client, conversation, looks):
     from web.database import store
 
-    t = _simulate_pm(conversation.id, [("assistant", "Bonjour"), ("assistant", " à vous")])
+    t = _simulate_pm(looks, conversation.id, [("assistant", "Bonjour"), ("assistant", " à vous")])
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
@@ -523,21 +540,23 @@ def test_a_block_carries_the_ids_of_its_messages(app, client, conversation):
     assert {event["settled"] for event in _blocks(response)[:-1]} == {question - 1}
 
 
-def _grow(conv_id, texts, pause):
-    """Le runner qui écrit une réponse, l'allonge sur place à chaque texte, puis clôt le tour."""
+def _grow(looks, conv_id, texts, in_a_burst=False):
+    """Le runner qui écrit une réponse, l'allonge sur place à chaque texte (lu un par un, ou d'une traite), puis clôt le tour."""
     from web.database import store
 
     def _run():
         r = _sync_redis()
-        while not r.pubsub_numsub(f"autometa:conv:{conv_id}")[0][1]:
-            time.sleep(0.01)
+        looks.acquire(timeout=10)
         row = store.add_message(conv_id, "assistant", texts[0])
         r.publish(f"autometa:conv:{conv_id}", "update")
         for text in texts[1:]:
-            time.sleep(pause)
+            if in_a_burst:
+                time.sleep(0.01)
+            else:
+                looks.acquire(timeout=10)
             store.update_message(row.id, text)
             r.publish(f"autometa:conv:{conv_id}", "update")
-        time.sleep(pause)
+        looks.acquire(timeout=10)
         store.update_conversation(conv_id, needs_response=False)
         question_id = store.last_user_message_id(conv_id)
         r.set(f"autometa:done:{conv_id}", str(question_id), ex=600)
@@ -549,8 +568,12 @@ def _grow(conv_id, texts, pause):
     return t
 
 
-def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(app, client, conversation):
-    t = _grow(conversation.id, ["Début", "Début, puis la suite"], 1)
+def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(
+    app, client, conversation, looks, monkeypatch
+):
+    # Why: sans le sondage de secours, un signal que le flux ignorerait se voit.
+    monkeypatch.setattr("web.routes.conversations.config.SSE_MESSAGE_WAIT_TIMEOUT", 60)
+    t = _grow(looks, conversation.id, ["Début", "Début, puis la suite"])
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
@@ -564,20 +587,20 @@ def test_an_answer_rewritten_in_place_is_sent_again_partial_until_its_turn_ends(
 
 
 def test_an_answer_growing_faster_than_the_interval_is_rendered_less_often_but_always_at_its_end(
-    app, client, conversation, monkeypatch
+    app, client, conversation, monkeypatch, looks
 ):
     monkeypatch.setattr("web.routes.conversations.config.SSE_RENDER_INTERVAL", 0.3)
     texts = ["mot " * n for n in range(1, 31)]
 
     started = time.monotonic()
-    t = _grow(conversation.id, texts, 0.01)
+    t = _grow(looks, conversation.id, texts, in_a_burst=True)
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
     t.join()
     answers = [event["blocks"] for event in _blocks(response) if "event-assistant" in event["blocks"]]
 
-    # Why: les trente écritures prennent plus que leurs pauses sur une base lente ; un rendu par intervalle écoulé, et la fin.
+    # Why: les trente écritures prennent plus d'un intervalle sur une base lente ; un rendu par intervalle écoulé, et la fin.
     assert 2 <= len(answers) <= (time.monotonic() - started) / 0.3 + 2
     assert _texts(answers[-1])[-1] == texts[-1].strip() and "data-partial" not in answers[-1]
 
@@ -623,20 +646,20 @@ def test_a_turn_ending_just_before_the_stream_subscribes_closes_it_at_once(app, 
         return await subscribe(conv_id)
 
     monkeypatch.setattr(runner, "subscribe", end_turn_then_subscribe)
-    started = time.monotonic()
     response = client.get(
         f"/api/conversations/{conversation.id}/stream", headers={"X-Forwarded-Email": "test@example.com"}
     )
+    events = [e["event"] for e in _parse_sse_events(response.content)]
 
-    assert _parse_sse_events(response.content)[-1]["event"] == "done"
-    assert time.monotonic() - started < 2
+    assert events[-1] == "done"
+    assert "heartbeat" not in events
 
 
 def _end_turn(conv_id, outcome, looked, patience=10):
     """Le runner qui clôt un tour, une fois la file lue par le flux : elle part dans un tour de plus, ou revient à la page."""
 
     def _run():
-        looked.wait(patience)
+        looked.acquire(timeout=patience)
         import redis as sync_redis
 
         from web import config
@@ -646,7 +669,7 @@ def _end_turn(conv_id, outcome, looked, patience=10):
         closed = store.close_turn(conv_id, outcome)
         if closed.next:
             r.publish(f"autometa:conv:{conv_id}", "queue")
-            time.sleep(0.2)
+            looked.acquire(timeout=patience)
             store.add_message(conv_id, "assistant", "Réponse groupée")
             store.close_turn(conv_id, "clean")
         question_id = store.last_user_message_id(conv_id)
@@ -665,15 +688,17 @@ def _queued_stream(client, conv_id, *queued, outcome, email="test@example.com"):
 
     for text in queued:
         store.queue_message(conv_id, text)
-    looked, others_waiting = threading.Event(), store.others_waiting
+    looked, others_waiting = threading.Semaphore(0), store.others_waiting
 
     def look(*args):
         found = others_waiting(*args)
-        looked.set()
+        looked.release()
         return found
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(store, "others_waiting", look)
+        patch.setattr("web.routes.conversations.store.others_waiting", look)
+        # Why: sans le sondage de secours, un signal que le flux ignorerait se voit.
+        patch.setattr("web.routes.conversations.config.SSE_MESSAGE_WAIT_TIMEOUT", 60)
         thread = _end_turn(conv_id, outcome, looked)
         response = client.get(f"/api/conversations/{conv_id}/stream", **signed_in(email))
         thread.join()
@@ -788,12 +813,11 @@ def test_a_waiting_message_comes_with_the_html_of_its_bubble(app, client, conver
 
 
 def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
-    app, client, conversation, monkeypatch, mocker
+    app, client, conversation, monkeypatch, mocker, looks
 ):
     from web.database import store
     from web.routes import conversations
 
-    monkeypatch.setattr("web.routes.conversations.config.SSE_MAX_SECONDS", 0.5)
     store.queue_message(conversation.id, "plus tard")
     rendered = mocker.spy(conversations, "waiting_bubbles")
     on_the_loop = []
@@ -811,11 +835,12 @@ def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
 
     def signal_the_queue():
         r = _sync_redis()
-        while not r.pubsub_numsub(f"autometa:conv:{conversation.id}")[0][1]:
-            time.sleep(0.01)
+        looks.acquire(timeout=10)
         for _ in range(3):
             r.publish(f"autometa:conv:{conversation.id}", "queue")
-            time.sleep(0.05)
+            looks.acquire(timeout=10)
+        monkeypatch.setattr("web.routes.conversations.config.SSE_MAX_SECONDS", 0)
+        r.publish(f"autometa:conv:{conversation.id}", "update")
         r.close()
 
     t = threading.Thread(target=signal_the_queue, daemon=True)
@@ -830,16 +855,13 @@ def test_the_bubbles_of_a_queue_that_did_not_change_are_not_rendered_again(
     assert on_the_loop and not any(on_the_loop)
 
 
-def test_the_stream_tells_which_dashboard_has_new_files(client, conversation):
+def test_the_stream_tells_which_dashboard_has_new_files(client, conversation, looks):
     def change_then_end():
         r = _sync_redis()
-        while not r.pubsub_numsub(f"autometa:conv:{conversation.id}")[0][1]:
-            time.sleep(0.01)
-        time.sleep(0.2)
+        looks.acquire(timeout=10)
         r.publish("autometa:dashboards", "candidatures")
         r.close()
-        time.sleep(0.3)
-        _end_turn(conversation.id, "clean", threading.Event(), 0).join()
+        _end_turn(conversation.id, "clean", threading.Semaphore(0), 0).join()
 
     t = threading.Thread(target=change_then_end, daemon=True)
     t.start()
