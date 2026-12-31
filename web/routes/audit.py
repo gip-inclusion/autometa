@@ -124,6 +124,7 @@ def findings_page(
             .order_by(rank, AuditFinding.message_at.desc(), AuditFinding.id)
             .limit(PAGE)
         ).all()
+        reports = audit_notify.reports_of(session, [f.id for f, *_ in rows])
         facets = [
             {
                 "key": key,
@@ -155,6 +156,7 @@ def findings_page(
                     "issue": code,
                     "issue_title": issue_title,
                     "title": title,
+                    "reports": reports[f.id],
                     "correctable": audit_notify.correctable(f, personal),
                     "told": columns(sent) if sent else None,
                 }

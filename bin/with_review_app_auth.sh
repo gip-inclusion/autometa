@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Second mode d'entrée du proxy, sur les seules review apps : un secret technique connu du seul
-# runner de CI, qui laisse passer un navigateur piloté — lequel n'a pas de compte Google. Un
+# runner de CI, qui laisse passer un navigateur piloté — lequel n'a pas de compte Inclusion Connect. Un
 # visiteur humain n'a toujours que l'écran de connexion.
 # Voir docs/paved-road/l3-e2e.md § « Accès aux review apps ».
 set -euo pipefail

@@ -885,6 +885,33 @@ class AuditFinding(Base):
     )
 
 
+class AuditFindingReport(Base):
+    """A version of a report an auditor read a finding in; one finding may be in several reports, and in several versions."""
+
+    __tablename__ = "audit_finding_reports"
+
+    finding_id: Mapped[int] = mapped_column(ForeignKey("audit_findings.id", ondelete="CASCADE"), primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("reports.id", ondelete="CASCADE"), primary_key=True)
+    report_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    __table_args__ = (Index("idx_audit_finding_reports_report", "report_id"),)
+
+
+class AuditReportRead(Base):
+    """One version of a report the audit read, or tried to: `read_at` is empty until an auditor has read it whole."""
+
+    __tablename__ = "audit_report_reads"
+
+    report_id: Mapped[int] = mapped_column(ForeignKey("reports.id", ondelete="CASCADE"), primary_key=True)
+    report_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why: a figure no tool output gives is not known to be wrong; the page quotes it as the report writes it. A quote
+    # the report does not hold is null: it counts, without a text that may not come from the report.
+    untraced: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+
+
 class AuditObservation(Base):
     """Something an auditor saw that no criterion of the grid covers; the raw material of new criteria."""
 

@@ -39,7 +39,8 @@ def make_task(slug, **overrides):
         "path": slug,
         "cron_path": f"{slug}/cron.py",
         "enabled": True,
-        "timeout": 5,
+        # Why: large, un runner de CI chargé met parfois plus de cinq secondes à démarrer Python.
+        "timeout": 60,
         "schedule": "daily",
         "batch": "maintenance",
         **overrides,
@@ -1117,7 +1118,7 @@ def test_run_all_gives_the_summary_the_timeout_of_every_discovered_task(mocker):
 
     cron.run_all(batch=cron.DASHBOARD_BATCH)
 
-    assert summary.call_args.args[-1] == {"a": 5, "b": 900}
+    assert summary.call_args.args[-1] == {"a": 60, "b": 900}
 
 
 def test_the_publications_batch_runs_in_a_large_container():

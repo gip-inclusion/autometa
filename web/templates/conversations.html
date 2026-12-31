@@ -232,6 +232,10 @@
                 <div class="conv-item-content">
                   <div class="conv-item-row">
                     <span class="conv-item-title">{{ report.title }}</span>
+                    {% if item.audit.errors or item.audit.warnings %}
+                    {% set audit_label = "Erreur relevée par l'audit, texte non corrigé" if item.audit.errors else "Point signalé par l'audit, non vérifié" %}
+                    <i class="{{ 'ri-error-warning-fill' if item.audit.errors else 'ri-error-warning-line' }} conv-item-audit" role="img" title="{{ audit_label }}" aria-label="{{ audit_label }}"></i>
+                    {% endif %}
                     {% for tag in report.tag_objects if tag.type == 'product' %}
                     <span class="badge badge-tag badge-product">{{ tag.label }}</span>
                     {% endfor %}

@@ -22,6 +22,8 @@ FastAPI multi-workers. Les tours d'agent (une question et toute sa réponse) viv
 
 **Changements en cours de conversation** : un moteur qui reprend sa session y retrouve les consignes du premier message. Ce qui a changé (le jour, qui écrit, les autres conversations de la personne) est joint au message par `web/changes.py`, sans toucher aux consignes ni donc au cache du prompt ; rien n'est joint quand rien n'a changé. Ce que chaque session sait déjà, et depuis quand pour chaque personne, est gardé avec son repère dans `engine_state`, seulement une fois le tour pris par le moteur ; une session résumée est informée de nouveau, et qui écrit est redit quand la session n'en a pas tenu compte à coup sûr (limite d'usage, commande de skill).
 
+**Connexion** : Inclusion Connect (Authentik), par OIDC. Selon `AUTH_MODE`, c'est oauth2-proxy, devant l'application, qui connecte (`proxy`, par défaut) ou l'application elle-même (`app`). Le code lit l'identité au même endroit dans les deux cas, `web/identity.py`. Voir `docs/authentification.md`.
+
 **Rendu d'une conversation** : le serveur produit le HTML, la page ne transforme plus de Markdown. `lib/answer_html.py` convertit le Markdown d'une réponse et le nettoie ; `web/conversation_html.py` assemble les blocs de la page (questions, réponses, cartes de rapport, appels d'outils). Le même rendu sert à l'ouverture de la page et pendant un tour, où le flux SSE envoie des blocs HTML prêts à poser. Ce qui reste au navigateur : dessiner les graphiques Mermaid et brancher les comportements.
 
 **Requête API** : Agent exécute Python → `lib.query.execute_*_query()` → client API avec retry → signal d'observabilité sur stdout → TaskRunner parse → DB.

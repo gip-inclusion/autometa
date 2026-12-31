@@ -2,10 +2,12 @@ import re
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
+from web.database import store
 from web.db import get_db
 from web.helpers import utcnow
-from web.models import AuditCriterion, AuditFinding, AuditIssue, AuditRun
+from web.models import AuditCriterion, AuditFinding, AuditFindingReport, AuditIssue, AuditRun
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("_db")]
 
@@ -429,3 +431,52 @@ def test_an_issue_unseen_for_two_weeks_is_pointed_out_as_possibly_fixed(get):
 
     assert quiet == {"S1": True, "S2": False, "S3": False}
     assert "Marquer résolu" in html
+
+
+def test_a_finding_links_to_each_report_it_is_in_with_the_last_version_read(get):
+    reports = [store.create_report(title=title, content="96 comptes.") for title in ("Comptes <actifs>", "Bilan")]
+    make_run()
+    make_finding("Total du rapport faux")
+    make_finding("Total de la réponse faux")
+    with get_db() as session:
+        found = session.scalar(select(AuditFinding.id).where(AuditFinding.description == "Total du rapport faux"))
+        session.add_all(
+            AuditFindingReport(finding_id=found, report_id=reports[k].id, report_version=version)
+            for k, version in ((0, 1), (0, 2), (1, 4))
+        )
+
+    html = get("/audit/findings?days=0").text
+
+    linked = '<a href="/rapports/{}"><i class="ri-file-text-line"></i> Rapport « {} », version {}</a>'
+    assert linked.format(reports[0].id, "Comptes &lt;actifs&gt;", 2) in html
+    assert linked.format(reports[1].id, "Bilan", 4) in html
+    assert html.count('href="/rapports/') == 2
+    assert html.count('class="audit-item" id="finding-') == 2
+
+
+@pytest.mark.parametrize(
+    ("stats", "shown", "hidden"),
+    [
+        ({"read": 2, "reports": 3, "known": 1, "failed": 1}, ["2 rapports lus sur 3", "1 incident déjà connu", "1 en échec"], ["abandonné"]),
+        ({"read": 0, "reports": 1, "given_up": 1}, ["0 rapport lu sur 1", "1 abandonné, non audité"], ["en échec"]),
+        ({}, ["0 rapport lu sur 2"], ["abandonné"]),
+    ],
+    ids=["read", "given up", "running"],
+)  # fmt: skip
+def test_a_run_of_reports_says_how_many_it_read(get, stats, shown, hidden):
+    with get_db() as session:
+        session.add(
+            AuditRun(
+                kind="reports",
+                status="closed",
+                after_message_id=9,
+                last_message_id=9,
+                stats=stats,
+                batches=[{"id": "00", "reports": [1, 2], "status": "pending"}],
+            )
+        )
+
+    html = get("/audit/runs").text
+
+    assert [part for part in shown if part not in html] == []
+    assert [part for part in [*hidden, "messages 10"] if part in html] == []

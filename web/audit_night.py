@@ -1,10 +1,10 @@
-"""The audit's night: the weekly pass when this week's is still to do, then the nightly run."""
+"""The audit's night: the weekly pass when this week's is still to do, the conversations, then the reports."""
 
 import argparse
 import logging
 from collections.abc import Callable
 
-from web import alerts, audit_run, audit_weekly, config
+from web import alerts, audit_reports, audit_run, audit_weekly, config
 from web.audit_run import Policy
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ def alerted(what: str, step: Callable, *args):
 def night(
     policy: Policy, after: int | None = None, last: int | None = None, weekly: bool = False, only_weekly: bool = False
 ) -> None:
-    """The weekly pass when asked or still to do this week, then the nightly run."""
+    """The weekly pass when asked or still to do this week, then the conversations and the reports."""
     try:
         # Why: before the night's batches, which fill the usage window the pass needs and could put it off for ever.
         if weekly or only_weekly or audit_weekly.overdue():
@@ -40,9 +40,14 @@ def night(
     finally:
         # Why: a failed weekly pass does not cost the night its audit.
         if not only_weekly:
-            run = alerted("la nuit", audit_run.nightly, policy, after, last)
-            # Why: the stats name conversations, and the task's output is open to any signed-in user.
-            logger.info("audit: %s", f"run {run.id} {run.status}" if run else "no nightly run")
+            try:
+                run = alerted("la nuit", audit_run.nightly, policy, after, last)
+                # Why: the stats name conversations, and the task's output is open to any signed-in user.
+                logger.info("audit: %s", f"run {run.id} {run.status}" if run else "no nightly run")
+            finally:
+                # Why: nor does a failed night of conversations cost the reports theirs.
+                run = alerted("l'audit des rapports", audit_reports.nightly, policy)
+                logger.info("audit: %s", f"reports run {run.id} {run.status}" if run else "no reports run")
 
 
 def main() -> None:
@@ -52,7 +57,9 @@ def main() -> None:
     parser.add_argument("--last", type=int, help="le dernier message de la fenêtre")
     parser.add_argument("--unaudited", action="store_true", help="clore la fenêtre sans l'auditer")
     parser.add_argument("--weekly", action="store_true", help="faire la passe hebdomadaire quel que soit le jour")
-    parser.add_argument("--only-weekly", action="store_true", help="la passe hebdomadaire seule, sans run nocturne")
+    parser.add_argument(
+        "--only-weekly", action="store_true", help="la passe hebdomadaire seule, sans run nocturne ni rapports"
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     policy = Policy(source=args.source)
