@@ -49,6 +49,26 @@ FIELD_KINDS = {
 }
 
 
+# The two notifications of a clearance to check, written by our own tools: their labels, and who sends them.
+CLEARANCE_TAGS = frozenset({"zammadix_verification-habilitation", "zammadix_habilitation_prefectorale"})
+CLEARANCE_SENDERS = ("@inclusion.beta.gouv.fr", "@tally.so")
+CLEARANCE_ORGANISATION = re.compile(r"^\s*(?:ID de l['’]organisation|ID\s*:)\s*(\d+)\s*$", re.M)
+CLEARANCE_NAME = re.compile(r"^\s*Nom\s*:\s*(\S.*?)\s*$", re.M)
+CLEARANCE_TYPE = re.compile(r"^\s*Type sélectionné[^:\n]*:\s*(\S.*?)\s*$", re.M)
+CLEARANCE_DOCUMENT = re.compile(r'href="(https://storage\.tally\.so/[^"]+)"')
+
+
+@dataclass
+class ClearanceRequest:
+    """What checking an organisation's clearance needs from its ticket, and nothing of the person who asked."""
+
+    ticket_id: int
+    organisation_id: int
+    organisation_name: Optional[str]
+    declared_type: Optional[str]
+    document_url: Optional[str]
+
+
 @dataclass
 class Slot:
     """Where a text sits in the answer, and what it is."""
@@ -260,3 +280,23 @@ def mask_answer(payload: dict, mask: Mask) -> dict:
         else:
             masked[key] = mask_item({key: value}, False)[key]
     return masked
+
+
+def clearance_request(ticket: dict, comments: list[dict], users: list[dict]) -> Optional[ClearanceRequest]:
+    """Read by code in the notification's fixed lines; None for any other ticket."""
+    if not comments or CLEARANCE_TAGS.isdisjoint(ticket.get("tags") or []):
+        return None
+    sender = next((user.get("email") or "" for user in users if user["id"] == comments[0]["author_id"]), "")
+    text = plain(comments[0].get("plain_body") or "")
+    organisation = CLEARANCE_ORGANISATION.search(text)
+    if not organisation or not sender.endswith(CLEARANCE_SENDERS):
+        return None
+    name, declared = CLEARANCE_NAME.search(text), CLEARANCE_TYPE.search(text)
+    document = CLEARANCE_DOCUMENT.search(comments[0].get("html_body") or "")
+    return ClearanceRequest(
+        ticket_id=ticket["id"],
+        organisation_id=int(organisation[1]),
+        organisation_name=name[1] if name else None,
+        declared_type=declared[1] if declared else None,
+        document_url=html.unescape(document[1]) if document else None,
+    )

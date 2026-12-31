@@ -23,8 +23,11 @@ source, chaque verdict son raisonnement.
 ## Entrées
 
 - **Principale** : SIRET, type déclaré et identifiant de l'organisation, copiés depuis l'admin.
-- **Secondaire** : un numéro de ticket Zendesk (skill `zendesk`, lecture seule). Le ticket donne
-  l'identifiant, le nom et le type déclaré, jamais le SIRET. Celui-ci se lit dans la table
+- **Secondaire** : un numéro de ticket Zendesk. `get_zendesk().clearance_request(<ticket>)` (`lib.sources`)
+  en rend l'identifiant de l'organisation, son nom, le type déclaré et le lien de la pièce déposée, sans
+  la personne qui a demandé ; `None` si le ticket n'est pas une demande d'habilitation. Ne pas lire ces
+  informations dans le texte du ticket : le nom d'une organisation y est parfois masqué comme celui d'une
+  personne, et le lien de la pièce n'y figure pas. Le ticket ne donne jamais le SIRET. Celui-ci se lit dans la table
   `organisations`, copiée une fois par jour : une organisation inscrite le jour même y manque. Dans ce
   cas, demander le SIRET affiché dans l'admin.
 - Facultatif : un nom de domaine (`@exemple.fr`).
@@ -59,7 +62,7 @@ Un seul appel rassemble les faits structurés ; le web ne sert qu'en dernier rec
    sont pas proposés à l'inscription). La structure dépose sa pièce via un formulaire, qui crée un
    ticket « Habilitation Préfectorale à vérifier » (étiquette
    `zammadix_habilitation_prefectorale`) avec l'identifiant de l'organisation et un lien vers le
-   fichier. Chercher ce ticket, lire la pièce (skill `pdf`) et dire ce qu'elle est : un arrêté
+   fichier. Chercher ce ticket, lire la pièce (`document_url` de `clearance_request`, skill `pdf`) et dire ce qu'elle est : un arrêté
    préfectoral d'habilitation IAE (préfecture, date, durée), ou autre chose (agrément d'ESAT,
    récépissé d'association, déclaration d'organisme de formation, avis SIRENE, arrêté national de
    2021…). Sans ticket : le dire, la pièce n'a pas été déposée.

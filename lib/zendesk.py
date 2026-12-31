@@ -406,6 +406,14 @@ class ZendeskAPI:
                 return c
         return None
 
+    def clearance_request(self, ticket_id: int) -> Optional[privacy.ClearanceRequest]:
+        """The organisation, declared type and document of a clearance to check; None for any other ticket."""
+        ticket = self._send("GET", f"tickets/{ticket_id}")["ticket"]
+        first = self._send(
+            "GET", f"tickets/{ticket_id}/comments", {"sort_order": "asc", "include": "users", "per_page": 1}
+        )
+        return privacy.clearance_request(ticket, first.get("comments", []), first.get("users", []))
+
     def iter_tickets(
         self,
         ticket_ids: list[int],

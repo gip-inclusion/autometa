@@ -366,6 +366,56 @@ def test_a_users_phone_is_masked_even_without_its_leading_zero(api, mocker):
     assert api._get("tickets/42")["ticket"]["custom_fields"][0]["value"].endswith("· téléphone]")
 
 
+def notification(text, link="", sender="noreply@inclusion.beta.gouv.fr", tags=("zammadix_verification-habilitation",)):
+    author = {"id": 9, "name": "Plateforme", "email": sender, "role": "end-user"}
+    first = {**comment(1, author, "x"), "plain_body": text, "html_body": f'<p>{text}</p><a href="{link}">pièce</a>'}
+    return {
+        "tickets/42": {"ticket": ticket(tags=list(tags))},
+        "tickets/42/comments": {"comments": [first], "users": [author]},
+    }
+
+
+NEW_ORGANISATION = (
+    "Une nouvelle organisation est à vérifier.\nOrganisation&nbsp;:\nNom&nbsp;: MAISON DU TILLEUL\nID&nbsp;: 48213\n"
+    f"Type sélectionné par l’utilisateur&nbsp;: CCAS - Centre communal\nDemandée par : {USER}"
+)
+DOCUMENT = "https://storage.tally.so/private/arrete.pdf?id=a&amp;accessToken=b&amp;signature=c"
+
+
+def test_a_clearance_check_gets_the_organisation_and_not_the_person(api, mask, mocker):
+    mocker.patch.dict(ANSWERS, notification(NEW_ORGANISATION))
+
+    found = api.clearance_request(42)
+
+    assert (found.organisation_id, found.organisation_name) == (48213, "MAISON DU TILLEUL")
+    assert found.declared_type == "CCAS - Centre communal"
+    assert leaks(found) == []
+    assert mask.call_count == 0
+
+
+def test_a_clearance_check_gets_the_link_to_the_document(api, mocker):
+    text = "Demande à vérifier\nID de l'organisation 48213\nID de l'utilisateur 1120954"
+    tags = ("zammadix_habilitation_prefectorale",)
+    mocker.patch.dict(ANSWERS, notification(text, DOCUMENT, "notifications@tally.so", tags))
+
+    found = api.clearance_request(42)
+
+    assert found.organisation_id == 48213
+    assert found.document_url == "https://storage.tally.so/private/arrete.pdf?id=a&accessToken=b&signature=c"
+    assert "1120954" not in repr(found)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"sender": USER_EMAIL}, {"tags": ("prolongation",)}, {"text": "Bonjour"}],
+    ids=["sent by someone else", "another subject", "no organisation"],
+)
+def test_any_other_ticket_is_not_a_clearance_request(api, mocker, changes):
+    mocker.patch.dict(ANSWERS, notification(**{"text": NEW_ORGANISATION, **changes}))
+
+    assert api.clearance_request(42) is None
+
+
 def test_a_search_does_not_read_the_messages(api, mask):
     api.search_tickets("PASS")
 
