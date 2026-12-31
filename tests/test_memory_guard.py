@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import signal
 
 import pytest
 
@@ -12,7 +13,12 @@ from web.agents.cli import CLIBackend
 
 MIB = 1024 * 1024
 LIMIT = 2048 * MIB
-TREES = {11: 300 * MIB, 22: 1200 * MIB, 33: 500 * MIB}
+TREES = {44: 400 * MIB, 11: 300 * MIB, 22: 1200 * MIB, 33: 500 * MIB}
+
+
+@pytest.fixture(autouse=True)
+def masking_pid(mocker):
+    return mocker.patch("web.memory_guard.process_id", return_value=None)
 
 
 def make_backend(mocker, pids):
@@ -36,6 +42,22 @@ def test_at_or_above_the_threshold_the_heaviest_agent_is_killed(mocker, used):
 
     heavy.kill_for_memory.assert_called_once_with("conv-b", 1200 * MIB)
     light.kill_for_memory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("used", "is_agent_killed"),
+    # Sans les 400 Mio du masquage, 2 000 Mio repassent sous les 85 % de 2 Gio (1 741) ; 2 200, non.
+    [(2000, False), (2200, True)],
+)
+def test_the_masking_process_is_killed_before_any_agent(mocker, masking_pid, used, is_agent_killed):
+    masking_pid.return_value = 44
+    kill_tree = mocker.patch("web.memory_guard.process_tree.kill_tree")
+    backend = make_backend(mocker, {"conv-b": 22})
+
+    run_check(mocker, used * MIB, [backend])
+
+    kill_tree.assert_called_once_with(44, signal.SIGKILL)
+    assert backend.kill_for_memory.called is is_agent_killed
 
 
 def test_below_the_threshold_nothing_is_measured_nor_killed(mocker):

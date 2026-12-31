@@ -347,7 +347,10 @@ class TaskRunner:
         taken = {conv: size for size, _, conv in memory_guard.agents([get_agent(name) for name in engines()])}
         playing = [running.turn.conversation_id for running in self._running.values()]
         expected = used + sum(max(0, agent - taken.get(conv, 0)) for conv in playing)
-        return expected < limit * 0.70 and expected + agent < guard
+        # Why: lire un ticket Zendesk charge 420 Mio pour tout le conteneur (mesuré le 31/12/2026) ; le tour de trop
+        # attend plutôt que de mener au seuil où le garde-fou arrêterait ce masquage.
+        masking = max(0, 420 * memory_guard.MIB - memory_guard.masking()[1])
+        return expected < limit * 0.70 and expected + agent + masking < guard
 
     async def _consumer_loop(self):
         self._wake = asyncio.Event()

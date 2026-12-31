@@ -281,6 +281,7 @@ def patch_agents(mocker, sizes):
     backend.agent_pids.return_value = {conv_id: pid for pid, conv_id in enumerate(sizes, 1)}
     mocker.patch("web.runner.get_agent", return_value=backend)
     memory = [size * 1024**2 for size in sizes.values()]
+    mocker.patch("web.memory_guard.process_id", return_value=None)
     mocker.patch("web.memory_guard.process_tree.tree_memory", side_effect=lambda pid: memory[pid - 1])
 
 
@@ -316,6 +317,22 @@ def test_a_turn_whose_engine_has_no_process_counts_for_a_whole_agent(mocker, fak
     assert runner.has_room()
     patch_memory(mocker, used=2900 - gone * 380)
     assert not runner.has_room()
+
+
+@pytest.mark.parametrize(
+    ("masking", "used", "room"),
+    # 85 % de 4 Gio : 3 481 Mio ; 2 700 + 380 pour le tour, et 420 pour le masquage tant qu'il n'est pas chargé.
+    [(0, 2600, True), (0, 2700, False), (420, 2700, True)],
+    ids=["il tient encore", "il ne tiendrait plus", "déjà compté"],
+)
+def test_the_fifth_turn_leaves_room_for_the_masking_process(mocker, fake_redis, masking, used, room):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=used)
+    patch_agents(mocker, {f"c{n}": 380 for n in range(5)})
+    mocker.patch("web.memory_guard.masking", return_value=(44, masking * 1024**2))
+    runner._running = {n: make_running(f"c{n}", n) for n in range(5)}
+
+    assert runner.has_room() is room
 
 
 def test_an_agent_heavier_than_expected_frees_nothing_for_the_others(mocker, fake_redis):

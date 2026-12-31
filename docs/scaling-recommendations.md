@@ -45,19 +45,23 @@ Other turns wait and start by themselves when memory frees or a turn ends.
   starts would reach the guard's threshold: 4 × 380 = 1520 MiB, which leaves 220 MiB for the web process under 85 % of 2 GiB. A
   heavier web process does not make the fourth turn wait; the guard then stops the heaviest agent if
   all four reach 380 MiB together.
+- Reading a Zendesk ticket starts one masking process for the whole container: 420 MiB, until ten minutes without a
+  read. From the fifth turn on, a turn starts only if that process would still fit under the guard's threshold.
+  Below, it may not: the guard then stops it before any agent, and its readers ask again.
 - The `turns` table tells how long each turn waited (`started_at - created_at`).
 - Without a readable memory limit (local, macOS), only the ceiling applies.
 
 Turns playing at the same time, with 220 MiB for the web process:
 
-| Container | Turns | If every agent takes 380 MiB | Guard's threshold |
-|---|---|---|---|
-| 1 GiB | 1 | 600 MiB | 870 MiB |
-| 2 GiB | 4 | 1740 MiB | 1741 MiB |
-| 4 GiB | 7 | 2880 MiB | 3482 MiB |
-| 8 GiB | 12 (the ceiling) | 4780 MiB | 6963 MiB |
+| Container | Turns | If every agent takes 380 MiB | With the masking process | Guard's threshold |
+|---|---|---|---|---|
+| 1 GiB | 1 | 600 MiB | 1020 MiB: masking gives way | 870 MiB |
+| 2 GiB | 4 | 1740 MiB | 2160 MiB: masking gives way | 1741 MiB |
+| 4 GiB | 7 | 2880 MiB | 3300 MiB | 3482 MiB |
+| 8 GiB | 12 (the ceiling) | 4780 MiB | 5200 MiB | 6963 MiB |
 
-On 4 GiB, seven turns hold up to 580 MiB for the web process.
+On 4 GiB, seven turns hold up to 400 MiB for the web process, six above that. On 2 GiB and less, tickets are withheld
+while the agents fill the container.
 
 ### 2.3 Session retry on crash — **DONE**
 
