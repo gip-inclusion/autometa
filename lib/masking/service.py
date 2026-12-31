@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from .client import READY, REQUEST_SEC, TOO_LONG
 from .files import fetch_model
+from .lexicons import words
 from .names import NameFinder
 from .rules import apply, find_users
 from .ticket import Found, Requester, Zone
@@ -107,6 +108,8 @@ def main() -> None:
         lock.truncate(0)
         lock.write(str(os.getpid()))
         lock.flush()
+        # Why: read before the first ticket, a missing list is a failure to start, which is told, not a refused ticket.
+        words()
         serve(path, NameFinder(fetch_model()).find, tell_ready)
 
 

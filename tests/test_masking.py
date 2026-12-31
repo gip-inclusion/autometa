@@ -30,6 +30,7 @@ from lib.masking import (
     mask_ticket,
     names,
     outage,
+    service,
 )
 from lib.masking.rules import apply, find_users
 from lib.masking.ticket import Found, pieces
@@ -500,6 +501,17 @@ def test_a_process_that_cannot_start_says_why_and_alerts_the_team_once(run_dir, 
     alert.assert_called_once()
     assert "no bucket is configured" in alert.call_args.args[0]
     assert "no bucket is configured" in outage.last_cause()
+
+
+def test_a_missing_word_list_is_a_failure_to_start_and_not_a_refused_ticket(run_dir, mocker):
+    mocker.patch.object(service.sys, "argv", ["service", str(run_dir / "s.sock")])
+    mocker.patch.object(service, "words", side_effect=FileNotFoundError("words.txt"))
+    serve = mocker.patch.object(service, "serve")
+
+    with pytest.raises(FileNotFoundError):
+        service.main()
+
+    serve.assert_not_called()
 
 
 def test_an_outage_that_ends_is_forgotten(shared, alert):
