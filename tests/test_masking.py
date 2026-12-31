@@ -12,7 +12,6 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 
 from lib.masking import MaskingUnavailable, Requester, Zone, client, files, mask_ticket, names, service
-from lib.masking.digits import is_valid_nir
 from lib.masking.rules import apply, find_users
 from lib.masking.ticket import Found
 from web import config
@@ -115,11 +114,6 @@ def test_a_bare_first_name_shared_by_two_near_homonyms_names_neither():
 )
 def test_the_requester_is_masked_unless_known_as_a_professional(requester, expected):
     assert read("Voir Léa Martin", requester) == expected
-
-
-@pytest.mark.parametrize(("number", "valid"), [(NIR, True), (NIR[:-1] + "0", False), ("12", False)])
-def test_nir_key(number, valid):
-    assert is_valid_nir(number) is valid
 
 
 FAKE_SERVICE = """

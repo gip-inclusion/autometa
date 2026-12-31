@@ -4,6 +4,8 @@ import re
 from collections.abc import Iterator
 from typing import NamedTuple
 
+from lib.pii import is_valid_nir
+
 from . import patterns as p
 
 
@@ -21,12 +23,6 @@ def overlapping(pattern: re.Pattern, text: str) -> Iterator[re.Match]:
     while match := pattern.search(text, position):
         yield match
         position = match.start() + 1
-
-
-def is_valid_nir(number: str) -> bool:
-    """True if the key matches; a Corsican department letter counts as 0, as this format check needs no more."""
-    number = number.replace("A", "0").replace("B", "0")
-    return len(number) == 15 and int(number[13:]) == 97 - int(number[:13]) % 97
 
 
 def is_luhn(number: str) -> bool:
