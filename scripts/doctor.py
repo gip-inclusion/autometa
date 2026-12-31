@@ -140,10 +140,15 @@ def warn_chart_renderer(settings):
 
 
 def warn_masking_model(settings):
-    if any(Path(settings.get("DATA_DIR") or "data", "models").glob("*/model.onnx")):
+    # Why: demandé à part, car le diagnostic doit tenir même quand l'application ne se charge pas.
+    question = "import sys; from lib.masking.files import is_present; sys.exit(not is_present())"
+    if (
+        subprocess.run(["uv", "run", "--frozen", "python", "-c", question], capture_output=True, check=False).returncode
+        == 0
+    ):
         return None
     return (
-        "Le modèle qui masque les usagers est absent : les tickets Zendesk seront retenus, le reste marche. "
+        "Le modèle attendu pour masquer les usagers est absent : les tickets Zendesk seront retenus, le reste marche. "
         "La commande est en tête de scripts/build_masking_model.py."
     )
 
