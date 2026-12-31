@@ -61,7 +61,7 @@ def test_a_turn_is_played_and_closed_while_redis_is_unreachable(mocker, outage):
     """Un Redis qui refuse la connexion ou qui l'accepte sans répondre : le tour finit quand même, clos dans la base."""
     truncate_all_tables()
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
-    mocker.patch("web.runner.session_sync")
+    mocker.patch("web.runner.session_sync").get_session_path.return_value.exists.return_value = False
     mocker.patch("web.runner.get_agent", return_value=FakeBackend())
     conv_id = store.create_conversation(user_id="alice@example.com").id
     question = store.start_turn(conv_id, "bonjour")

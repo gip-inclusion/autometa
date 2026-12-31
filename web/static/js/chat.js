@@ -419,6 +419,9 @@ function initTitleEditing() {
         titleDisplay.classList.remove('d-none');
         editBtn.classList.remove('d-none');
         if (autoBtn) autoBtn.classList.add('d-none');
+      } else {
+        const { error } = await response.json().catch(() => ({}));
+        showError(error || "Le titre n'a pas pu être enregistré.");
       }
     } catch (error) {
       console.error('Failed to save title:', error);

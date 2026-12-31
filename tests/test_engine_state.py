@@ -16,8 +16,18 @@ def test_engine_state_falls_back_to_session_id_for_primary(app, mocker):
     conv_id = make_conversation()
     store.update_conversation(conv_id, session_id="sess-1")
 
-    assert store.get_engine_state(conv_id, "cli") == {"session_id": "sess-1", "seen_through": None, "model": None}
-    assert store.get_engine_state(conv_id, "cli-ollama") == {"session_id": None, "seen_through": None, "model": None}
+    assert store.get_engine_state(conv_id, "cli") == {
+        "session_id": "sess-1",
+        "seen_through": None,
+        "model": None,
+        "told": None,
+    }
+    assert store.get_engine_state(conv_id, "cli-ollama") == {
+        "session_id": None,
+        "seen_through": None,
+        "model": None,
+        "told": None,
+    }
 
 
 def test_set_engine_state_merges_without_clobbering(app):
@@ -25,14 +35,24 @@ def test_set_engine_state_merges_without_clobbering(app):
     store.set_engine_state(conv_id, "cli-ollama", session_id="sess-2")
     store.set_engine_state(conv_id, "cli-ollama", seen_through=42)
 
-    assert store.get_engine_state(conv_id, "cli-ollama") == {"session_id": "sess-2", "seen_through": 42, "model": None}
+    assert store.get_engine_state(conv_id, "cli-ollama") == {
+        "session_id": "sess-2",
+        "seen_through": 42,
+        "model": None,
+        "told": None,
+    }
 
 
 def test_set_engine_state_preserves_falsy_seen_through(app):
     conv_id = make_conversation()
     store.set_engine_state(conv_id, "cli-ollama", session_id="sess-3", seen_through=0)
 
-    assert store.get_engine_state(conv_id, "cli-ollama") == {"session_id": "sess-3", "seen_through": 0, "model": None}
+    assert store.get_engine_state(conv_id, "cli-ollama") == {
+        "session_id": "sess-3",
+        "seen_through": 0,
+        "model": None,
+        "told": None,
+    }
 
 
 def test_engines_keep_independent_state(app):
@@ -45,7 +65,12 @@ def test_engines_keep_independent_state(app):
 
 
 def test_get_engine_state_unknown_conversation_returns_default(app):
-    assert store.get_engine_state("does-not-exist", "cli") == {"session_id": None, "seen_through": None, "model": None}
+    assert store.get_engine_state("does-not-exist", "cli") == {
+        "session_id": None,
+        "seen_through": None,
+        "model": None,
+        "told": None,
+    }
 
 
 def test_set_engine_state_unknown_conversation_returns_false(app):
@@ -123,6 +148,7 @@ def test_a_new_conversation_opens_on_a_model_says_so_and_keeps_it(app):
         "session_id": "sess-1",
         "seen_through": question,
         "model": "sonnet",
+        "told": None,
     }
 
 

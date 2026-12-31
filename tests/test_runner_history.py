@@ -18,7 +18,7 @@ def _setup(mocker, transcript, *, session_id="sess-1", seen_through=None, resuma
     mocker.patch.object(
         runner.store,
         "get_engine_state",
-        return_value={"session_id": session_id, "seen_through": seen_through, "model": None},
+        return_value={"session_id": session_id, "seen_through": seen_through, "model": None, "told": None},
     )
     mocker.patch.object(
         runner.store, "get_messages_since", side_effect=lambda conv_id, after: [m for m in transcript if m.id > after]

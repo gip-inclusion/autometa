@@ -50,6 +50,7 @@ def make_runner(mocker, redis, *events: AgentMessage):
     mocker.patch("web.runner.config.AGENT_FALLBACK_BACKEND", "")
     mocker.patch("web.runner.session_sync")
     mocker.patch("web.runner.notify_alert_channel")
+    mocker.patch("web.runner.changes.prompt", side_effect=lambda conv_id, author, told, request: (request, {}))
     return TaskRunner(), asked
 
 

@@ -343,6 +343,18 @@ def test_generate_title_asks_for_a_short_title_from_the_whole_conversation(clien
     assert store.get_conversation(conv.id).title == "Candidats en Bretagne"
 
 
+@pytest.mark.parametrize("title, status", [("a" * 200, 200), ("a" * 201, 400), (12, 400)])
+def test_a_title_is_a_text_of_at_most_200_characters(client, title, status):
+    conv = store.create_conversation(user_id=ALICE)
+    store.update_conversation(conv.id, title="Avant")
+
+    r = client.patch(f"/api/conversations/{conv.id}", json={"title": title}, headers=headers())
+
+    assert r.status_code == status
+    assert r.json() == ({"title": title} if status == 200 else {"error": "Le titre doit faire 200 caractères au plus."})
+    assert store.get_conversation(conv.id).title == (title if status == 200 else "Avant")
+
+
 def test_auth_status_reports_backend(client):
     r = client.get("/api/auth/status")
 

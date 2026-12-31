@@ -359,6 +359,8 @@ async def update_conversation(conv_id: str, request: Request, user_email: str = 
 
     title = data.get("title")
     if title is not None:
+        if not isinstance(title, str) or len(title) > 200:
+            return JSONResponse({"error": "Le titre doit faire 200 caractères au plus."}, status_code=400)
         store.update_conversation(conv_id, title=title)
         return {"title": title}
 

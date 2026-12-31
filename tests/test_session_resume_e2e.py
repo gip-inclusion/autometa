@@ -120,6 +120,7 @@ def runner_with_sessions(mocker, fake_redis, tmp_path, session_store):
         "session_id": sessions.get(conv_id),
         "seen_through": None,
         "model": None,
+        "told": None,
     }
     mock_store.get_messages_since.side_effect = lambda conv_id, after: [
         m for m in asked if m.conversation_id == conv_id and m.id > after

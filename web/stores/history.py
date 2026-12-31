@@ -1,6 +1,8 @@
 """Recherche de passages et relecture dans les messages des conversations."""
 
-from sqlalchemy import func, or_, select, text
+from datetime import datetime
+
+from sqlalchemy import ColumnElement, and_, false, func, or_, select, text
 
 from web import access
 from web.db import get_db
@@ -90,6 +92,20 @@ PASSAGE_DETAILS = text(r"""
 STATEMENT_TIMEOUT = text("set local statement_timeout = '5s'")
 
 
+def tellable(session, user_id: str, conv_id: str) -> ColumnElement[bool]:
+    """Les autres conversations de la personne dont le titre peut être dit à l'agent dans celle-ci."""
+    conv = session.get(ConvModel, conv_id)
+    # Why: aucune pour une conversation venue de Slack ; ses réponses partent dans un fil, parfois d'un canal
+    # public, où les titres des conversations de la personne n'ont pas à être cités.
+    if conv is None or conv.origin == "slack":
+        return false()
+    # Why: la liste reste dans la session du moteur, que d'autres peuvent lire si cette conversation est partagée ou
+    # copiée ensuite : un titre privé n'y entre jamais de lui-même, même si la personne est seule ici.
+    exploration = or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None))
+    shown = ConvModel.access != access.RESTRICTED
+    return and_(ConvModel.user_id == user_id, exploration, ConvModel.id != conv_id, shown)
+
+
 class HistoryMixin:
     def search_passages(
         self,
@@ -143,24 +159,28 @@ class HistoryMixin:
 
     def list_titles_before(self, user_id: str, conv_id: str, limit: int) -> list:
         """Dernières conversations de la personne ouvertes avant celle-ci : date, identifiant, titre."""
-        # Why: aucune pour une conversation venue de Slack ; ses réponses partent dans un fil, parfois d'un canal
-        # public, où les titres des conversations privées de la personne n'ont pas à être cités.
-        opened = (
-            select(ConvModel.created_at).where(ConvModel.id == conv_id, ConvModel.origin != "slack").scalar_subquery()
-        )
-        stmt = (
-            select(ConvModel.created_at, ConvModel.id, ConvModel.title)
-            .where(
-                ConvModel.user_id == user_id,
-                or_(ConvModel.conv_type == "exploration", ConvModel.conv_type.is_(None)),
-                ConvModel.created_at < opened,
-            )
-            .order_by(ConvModel.created_at.desc())
-            .limit(limit)
-        )
+        opened = select(ConvModel.created_at).where(ConvModel.id == conv_id).scalar_subquery()
         with get_db() as session:
-            # Why: la liste entre dans le prompt de cette conversation ; les titres des conversations privées de la
-            # personne n'y entrent que si elle est seule à la lire.
-            if not access.alone(session.get(ConvModel, conv_id), user_id):
-                stmt = stmt.where(ConvModel.access != access.RESTRICTED)
-            return session.execute(stmt).all()
+            session.execute(STATEMENT_TIMEOUT)
+            return session.execute(
+                select(ConvModel.created_at, ConvModel.id, ConvModel.title)
+                .where(tellable(session, user_id, conv_id), ConvModel.created_at < opened)
+                .order_by(ConvModel.created_at.desc())
+                .limit(limit)
+            ).all()
+
+    def list_titles_since(self, user_id: str, conv_id: str, since: datetime, limit: int) -> list:
+        """Les autres conversations de la personne ouvertes ou reprises depuis `since` : date, identifiant, titre, et leur nombre."""
+        at = func.greatest(ConvModel.created_at, func.max(MsgModel.timestamp)).label("at")
+        with get_db() as session:
+            session.execute(STATEMENT_TIMEOUT)
+            return session.execute(
+                select(at, ConvModel.id, ConvModel.title, func.count().over().label("total"))
+                .join(MsgModel, and_(MsgModel.conversation_id == ConvModel.id, MsgModel.type == "user"))
+                # Why: toute question avance `updated_at` ; ce filtre évite de relire les messages de tout l'historique.
+                .where(tellable(session, user_id, conv_id), ConvModel.updated_at > since)
+                .group_by(ConvModel.id)
+                .having(at.element > since)
+                .order_by(at.desc())
+                .limit(limit)
+            ).all()

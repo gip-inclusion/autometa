@@ -267,7 +267,7 @@ def test_a_successful_first_pass_still_advances_its_marker(mocker):
 
     _play(TaskRunner())
 
-    runner.store.set_engine_state.assert_called_once_with("c1", "cli", session_id="s1", seen_through=3)
+    runner.store.set_engine_state.assert_called_once_with("c1", "cli", session_id="s1", seen_through=3, told={})
 
 
 def test_the_usage_limit_alert_fires_even_when_the_fallback_takes_over(mocker):

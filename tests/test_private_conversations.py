@@ -693,26 +693,24 @@ def test_the_agent_lists_its_persons_private_conversations_only_in_a_conversatio
 
 
 @pytest.mark.parametrize(
-    "level, owner, member, found",
+    "level, owner, member",
     [
-        (access.RESTRICTED, OWNER, None, True),
-        (access.RESTRICTED, OWNER, MEMBER, False),
-        (access.RESTRICTED, OTHER, OWNER, False),
-        (access.SHARED, OWNER, None, False),
-        (access.OPEN, OWNER, None, False),
+        (access.RESTRICTED, OWNER, None),
+        (access.RESTRICTED, OWNER, MEMBER),
+        (access.RESTRICTED, OTHER, OWNER),
+        (access.SHARED, OWNER, None),
+        (access.OPEN, OWNER, None),
     ],
     ids=["private-alone", "private-with-a-member", "private-of-another", "shared", "open"],
 )
-def test_the_prompt_names_its_persons_private_conversations_only_in_a_conversation_only_they_read(
-    level, owner, member, found
-):
+def test_the_prompt_never_names_its_persons_private_conversations(level, owner, member):
     private, shared = conversation(member=None), conversation(access.SHARED, member=None)
     current = conversation(level, owner=owner, member=member, title="Ici")
 
     listed = [cid for _, cid, _ in store.list_titles_before(OWNER, current, limit=15)]
 
     assert shared in listed
-    assert (private in listed) is found
+    assert private not in listed
 
 
 # 13. Les copies

@@ -4,13 +4,13 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 from lib.prompts import prompt
 from web import config
 from web.database import store
+from web.helpers import format_day, now_local
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def build_system_prompt(conversation_id: str | None = None) -> str | None:
     agents_md_path = config.BASE_DIR / "AGENT.md"
     if not agents_md_path.exists():
         return None
-    today = date.today().strftime("%A %d %B %Y")
+    today = format_day(now_local())
     agents_content = agents_md_path.read_text()
     context_index = build_context_index()
     parts = [agents_content, f"\nAujourd'hui, nous sommes le {today}."]
