@@ -1,0 +1,2 @@
+# Listes produites depuis des sources publiques (lib/masking/data/README.md) : repliées dans les diffs.
+lib/masking/data/*.txt linguist-generated=true -diff
