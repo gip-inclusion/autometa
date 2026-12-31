@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from web import config
 
-from .rules import Requester, Zone
+from .ticket import Requester, Zone
 
 # Why: an agent's command is cut at 120 s; the refusal must come before, with its reason.
 PATIENCE_SEC = 75

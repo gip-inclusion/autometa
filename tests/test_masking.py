@@ -13,7 +13,8 @@ from botocore.exceptions import EndpointConnectionError
 
 from lib.masking import MaskingUnavailable, Requester, Zone, client, files, mask_ticket, names, service
 from lib.masking.digits import is_valid_nir
-from lib.masking.rules import Found, apply, find_users
+from lib.masking.rules import apply, find_users
+from lib.masking.ticket import Found
 from web import config
 
 TICKETS = json.loads((Path(__file__).parent / "fixtures" / "masking_tickets.json").read_text())
@@ -125,7 +126,7 @@ FAKE_SERVICE = """
 import sys, time
 from pathlib import Path
 from lib.masking import service
-from lib.masking.rules import Found
+from lib.masking.ticket import Found
 service.TICKET_SEC = 0.5
 def find(text):
     Path(sys.argv[2]).open("a").write("x")

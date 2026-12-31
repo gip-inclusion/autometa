@@ -14,7 +14,8 @@ from pathlib import Path
 from .client import STARTED, socket_path
 from .files import fetch_model
 from .lexicons import fold, words
-from .rules import Found, Requester, Zone, apply, find_users
+from .rules import apply, find_users
+from .ticket import Found, Requester, Zone
 
 logger = logging.getLogger(__name__)
 

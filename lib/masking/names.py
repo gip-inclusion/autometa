@@ -8,7 +8,7 @@ import numpy as np
 import onnxruntime
 from tokenizers import Encoding, Tokenizer
 
-from .rules import Found
+from .ticket import Found
 
 # Rank of « I-PER » in the model's labels: O, I-LOC, I-PER, I-MISC, I-ORG.
 PERSON = 2
