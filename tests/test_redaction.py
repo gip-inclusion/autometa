@@ -130,6 +130,7 @@ def test_the_zendesk_oauth_client_secret_is_masked(mocker):
         "DORA_STAGING_DB_URL",
         "MONRECAP_APPLI_DB_URL",
         "OLLAMA_API_KEY",
+        "MISTRAL_API_KEY",
         "SLACK_CHAT_APP_TOKEN",
         "AIRTABLE_TOKEN",
         "S3_SECRET_KEY",

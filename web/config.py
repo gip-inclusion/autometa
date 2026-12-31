@@ -18,7 +18,7 @@ load_dotenv(BASE_DIR / ".env")
 # Default: ./data (relative to BASE_DIR)
 DATA_DIR = Path(os.getenv("DATA_DIR", BASE_DIR / "data")).resolve()
 
-# Agent backend: "cli", "cli-ollama", or "fake" (scripted turns for the local browser suite only)
+# Agent backend: "cli", "cli-ollama", "cli-mistral", or "fake" (scripted turns for the local browser suite only)
 AGENT_BACKEND = os.getenv("AGENT_BACKEND", "cli").lower()
 
 # Moteur de secours quand la limite d'usage du moteur principal est atteinte. Vide = désactivé.
@@ -70,6 +70,13 @@ OLLAMA_SMALL_MODEL = os.getenv("OLLAMA_SMALL_MODEL", "gemma4:31b-cloud")
 OLLAMA_TITLE_MODEL = os.getenv("OLLAMA_TITLE_MODEL", OLLAMA_MODEL)
 OLLAMA_TAG_MODEL = os.getenv("OLLAMA_TAG_MODEL", OLLAMA_MODEL)
 OLLAMA_REQUEST_TIMEOUT = float(os.getenv("OLLAMA_REQUEST_TIMEOUT", "120"))
+
+# Mistral (AGENT_BACKEND=cli-mistral) : la clé envoie les conversations à l'API de Mistral, un tiers.
+MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "")
+MISTRAL_BASE_URL = os.getenv("MISTRAL_BASE_URL", "https://api.mistral.ai").rstrip("/")
+MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "mistral-5-flash")
+# Fenêtre du modèle, d'après https://docs.mistral.ai/models/mistral-5-flash : le CLI y rapporte son seuil de compaction.
+MISTRAL_CONTEXT_TOKENS = int(os.getenv("MISTRAL_CONTEXT_TOKENS") or 1_000_000)
 
 # Backend capability helpers
 USES_CLAUDE_CLI = AGENT_BACKEND == "cli" or LLM_BACKEND == "cli"
