@@ -1,6 +1,6 @@
 """Rebuilds the masking name model from its public origin, checks its pinned hash, then puts it in our bucket or on disk."""
 
-# uv run --with onnx==1.24.0 --with onnx-ir --with transformers==5.27.1 --with sentencepiece \
+# uv run --with onnx==1.24.0 --with onnx-ir==1.2.0 --with transformers==5.27.1 --with sentencepiece==0.2.3 \
 #     python -m scripts.build_masking_model [--publish]
 
 import argparse
