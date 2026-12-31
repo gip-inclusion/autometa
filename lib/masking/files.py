@@ -17,6 +17,9 @@ from . import outage
 logger = logging.getLogger(__name__)
 
 # Trained by scripts/build_masking_model.py from Jean-Baptiste/camembert-ner (MIT), on invented tickets only.
+# Why: this one, trained at commit 88bca5ac, was measured on real tickets. Three street names of the training tickets and
+# the cutting of long texts have changed since: training again gives another model, to be measured before its hash is
+# put here.
 FILES = {
     "model.onnx": "72832ba2bf21d9a416b03c9c4bb489163335da608cd82617d95a6f0cbabb9641",
     "tokenizer.json": "56f2a5a97f6ecdc3d0e47d744863933f5207ae5ef7a811bd46846c6ed685b327",  # gitleaks:allow

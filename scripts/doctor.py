@@ -149,7 +149,7 @@ def warn_masking_model(settings):
         return None
     return (
         "Le modèle attendu pour masquer les usagers est absent : les tickets Zendesk seront retenus, le reste marche. "
-        "La commande est en tête de scripts/build_masking_model.py."
+        "Le copier du bucket de staging, ou l'entraîner : la commande est en tête de scripts/build_masking_model.py."
     )
 
 
