@@ -202,7 +202,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.0.48" },
     { name = "sshtunnel", specifier = ">=0.4.0" },
     { name = "statsmodels", specifier = ">=0.15.0" },
-    { name = "tokenizers", specifier = ">=0.22.2" },
+    { name = "tokenizers", specifier = ">=0.22.2,<1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.42.0" },
     { name = "xlrd", specifier = ">=2.0.1" },
 ]

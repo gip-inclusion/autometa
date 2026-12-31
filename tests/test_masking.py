@@ -8,8 +8,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pytest
 from botocore.exceptions import EndpointConnectionError
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 
 from lib.masking import MaskingUnavailable, Requester, Zone, client, files, mask_ticket, names, service
 from lib.masking.rules import apply, find_users
@@ -293,6 +297,22 @@ def test_pieces_cover_the_whole_text_in_order():
 
     assert "".join(piece for _, piece in found) == text
     assert all(text[start : start + len(piece)] == piece for start, piece in found)
+
+
+def test_the_name_finder_works_with_the_installed_libraries(mocker, tmp_path):
+    """Without the real model, which the CI does not have: a tokenizer of three words, and a model that names one."""
+    vocabulary = {"[UNK]": 0, "Bonjour": 1, "Marchadier": 2}
+    tokenizer = Tokenizer(WordLevel(vocabulary, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    session = mocker.patch.object(names.onnxruntime, "InferenceSession").return_value
+    session.run.side_effect = lambda _, inputs: [
+        np.array([[[0, 0, 9, 0, 0] if token == 2 else [9, 0, 0, 0, 0] for token in inputs["input_ids"][0]]], float)
+    ]
+
+    found = names.NameFinder(tmp_path).find("Bonjour Marchadier")
+
+    assert [(name.start, name.end) for name in found] == [(8, 18)]
 
 
 @needs_model
