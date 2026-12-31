@@ -875,6 +875,12 @@ def test_merge_can_be_rerun_after_a_new_verdict(mocker):
     assert len(audit.findings_for(run.id)["off_grid"]) == 1
 
 
+def test_a_masked_text_loses_the_nul_characters_the_database_refuses():
+    seen = audit.OffGrid(conversation_id="c1", symptom="a\x00b", mechanism="m", why_serious="w")
+
+    assert audit.masked(seen).symptom == "ab"
+
+
 def test_free_text_quoting_a_secret_url_is_masked_and_stays_readable(mocker):
     leaky = {
         "conversation_id": "c1",

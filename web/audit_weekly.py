@@ -136,13 +136,16 @@ def apply(grouping: Grouping, offered: set[int]) -> collections.Counter:
             session.flush()
             issues[new.id] = issues[issue.code] = issue
             counts["new_issues"] += 1
+        joined = set()
         for target, placed in members.items():
             issue = issues.get(target)
             for finding in placed if issue else []:
                 finding.issue_id = issue.id
-                finding.status = audit_run.status_in(issue.status, finding.severity)
+                settled = audit_run.settled_by(issue, finding.message_at)
+                finding.status = audit_run.status_in(issue.status, finding.severity, settled)
+                joined |= set() if settled else {issue.id}
                 counts["grouped"] += 1
-        audit_run.reopen(session, {issues[target].id for target in members if target in issues})
+        audit_run.reopen(session, joined)
     return counts
 
 
@@ -333,6 +336,9 @@ def candidates(read, windows: list[tuple[int, int]]) -> list[dict]:
         found = collections.defaultdict(set)
         for conv, criterion, severity in session.execute(
             select(AuditFinding.conversation_id, AuditFinding.criterion, AuditFinding.severity)
+            .join(AuditRun, AuditRun.id == AuditFinding.run_id)
+            # Why: the second look measures what the nights missed; what only a report's audit found is a miss.
+            .where(AuditRun.kind != "reports")
         ):
             found[conv].add(criterion)
             found[conv] |= {"serious"} if severity in audit.SERIOUS else set()

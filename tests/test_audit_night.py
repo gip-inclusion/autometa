@@ -13,9 +13,16 @@ def overdue(mocker):
     return mocker.patch("web.audit_night.audit_weekly.overdue", return_value=False)
 
 
-@pytest.mark.parametrize(("audits", "ran"), [(True, ["nightly"]), (False, [])])
-def test_the_cron_task_audits_only_where_conversations_are_audited(mocker, audits, ran):
+@pytest.fixture(autouse=True)
+def reports(mocker):
+    """The audit of reports, which takes a database."""
+    return mocker.patch("web.audit_night.audit_reports.nightly", return_value=None)
+
+
+@pytest.mark.parametrize(("audits", "ran"), [(True, ["nightly", "reports"]), (False, [])])
+def test_the_cron_task_audits_only_where_conversations_are_audited(mocker, reports, audits, ran):
     done = []
+    reports.side_effect = lambda *args: done.append("reports")
     mocker.patch("web.audit_night.config.ENV", mocker.Mock(audits_conversations=audits))
     mocker.patch("web.audit_night.audit_run.nightly", side_effect=lambda *args: done.append("nightly"))
 
@@ -27,17 +34,18 @@ def test_the_cron_task_audits_only_where_conversations_are_audited(mocker, audit
 @pytest.mark.parametrize(
     ("arguments", "still_to_do", "ran"),
     [
-        ([], True, ["weekly", "nightly"]),
-        ([], False, ["nightly"]),
-        (["--weekly"], False, ["weekly", "nightly"]),
+        ([], True, ["weekly", "nightly", "reports"]),
+        ([], False, ["nightly", "reports"]),
+        (["--weekly"], False, ["weekly", "nightly", "reports"]),
         (["--only-weekly"], False, ["weekly"]),
         (["--unaudited", "--after", "10"], True, ["unaudited"]),
     ],
 )
-def test_the_weekly_pass_still_to_do_or_asked_for_comes_before_the_nightly_run(
-    mocker, overdue, arguments, still_to_do, ran
+def test_a_night_does_the_weekly_pass_still_to_do_or_asked_for_then_the_conversations_then_the_reports(
+    mocker, overdue, reports, arguments, still_to_do, ran
 ):
     done = []
+    reports.side_effect = lambda *args: done.append("reports")
     overdue.return_value = still_to_do
     mocker.patch("sys.argv", ["audit_night", *arguments])
     mocker.patch("web.audit_night.audit_run.nightly", side_effect=lambda *args: done.append("nightly"))
@@ -59,6 +67,16 @@ def test_a_weekly_pass_that_fails_does_not_cost_the_night_its_audit(mocker, over
         audit_night.night(audit_night.Policy())
 
     nightly.assert_called_once()
+
+
+def test_a_night_of_conversations_that_fails_does_not_skip_the_reports(mocker, reports):
+    mocker.patch("web.audit_night.alerts.notify_alert_channel")
+    mocker.patch("web.audit_night.audit_run.nightly", side_effect=ValueError)
+
+    with pytest.raises(RuntimeError, match="la nuit a échoué"):
+        audit_night.night(audit_night.Policy())
+
+    reports.assert_called_once()
 
 
 def test_a_night_that_crashes_says_so_in_the_channel_without_any_content(mocker):
@@ -87,6 +105,19 @@ def test_a_weekly_pass_that_crashes_says_so_in_the_channel_without_any_content(m
 
     (message,) = posted.call_args.args
     assert "passe hebdomadaire a échoué (KeyError)" in message
+    assert "hunter2secret" not in message
+
+
+def test_an_audit_of_reports_that_crashes_says_so_in_the_channel_without_any_content(mocker, reports):
+    mocker.patch("web.audit_night.audit_run.nightly", return_value=None)
+    reports.side_effect = KeyError("postgresql://app:hunter2secret@db")
+    posted = mocker.patch("web.audit_night.alerts.notify_alert_channel")
+
+    with pytest.raises(RuntimeError, match="KeyError"):
+        audit_night.night(audit_night.Policy())
+
+    (message,) = posted.call_args.args
+    assert "l'audit des rapports a échoué (KeyError)" in message
     assert "hunter2secret" not in message
 
 

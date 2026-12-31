@@ -57,9 +57,9 @@ Ce signal n'est pas bloquant, par conception : un check neuf ne peut pas être i
 > reporté au palier 2, en couloir nightly : c'est le bon endroit pour un test qui dépend d'un
 > déploiement externe.
 
-Toute instance déployée est derrière oauth2-proxy. Un navigateur piloté n'a pas de compte Google.
+Toute instance déployée demande une connexion. Un navigateur piloté n'a pas de compte Inclusion Connect.
 
-Le proxy accepte donc un **second mode d'entrée par secret technique**, connu du seul runner de CI :
+En mode `proxy` (`AUTH_MODE`, voir `docs/authentification.md`), le proxy accepte donc un **second mode d'entrée par secret technique**, connu du seul runner de CI :
 `bin/with_review_app_auth.sh` écrit un fichier `htpasswd` au démarrage de l'instance, à partir de
 `REVIEW_APP_HTPASSWD`, et seulement si `AUTOMETA_ENV` vaut `review`. Un visiteur humain voit
 toujours l'écran de connexion ; la review app n'est à aucun moment consultable depuis internet.

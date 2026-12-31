@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from markupsafe import Markup
 
 from lib import ascii_text, notion
-from web import access
+from web import access, report_marks
 from web.can import Refused, can
 from web.database import get_db, store
 from web.deps import get_current_user, templates
@@ -55,7 +55,7 @@ def rapport_markdown(report_id: int, user_email: str = Depends(get_current_user)
     if not report:
         return JSONResponse({"error": "Report not found"}, status_code=404)
     return PlainTextResponse(
-        report.content,
+        report_marks.with_note(report.content or "", report_marks.marks([report])[report_id]),
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{download_filename(report)}"'},
     )
@@ -82,6 +82,7 @@ def rapport_detail(report_id: int, request: Request, user_email: str = Depends(g
             "current_report_tags": current_report_tags,
             "report_front_matter": report_front_matter,
             "report_html": report_html,
+            "audit_mark": report_marks.marks([current_report])[report_id],
             **data,
         },
     )
@@ -281,7 +282,7 @@ def publish_to_notion(report_id: int):
     try:
         _page_id, url = notion.publish_report(
             title=report.title,
-            content=report.content,
+            content=report_marks.with_note(report.content or "", report_marks.marks([report])[report_id]),
             website=report.website,
             original_query=report.original_query,
         )
