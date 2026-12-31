@@ -12,11 +12,11 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text, update
+from sqlalchemy import Row, func, select, text, update
 
 from lib import prompts
 from web import alerts, audit, config, engine_limits
@@ -342,18 +342,21 @@ def verified(batch: dict, output: audit.AuditOutput, work: Path, policy: Policy)
     return audit.checked(output.findings, {check.key: check for check in checks})
 
 
-def issues_by_code(session) -> dict[str, tuple[int, str]]:
-    return {
-        code: (issue_id, status)
-        for code, issue_id, status in session.execute(select(AuditIssue.code, AuditIssue.id, AuditIssue.status))
-    }
+def issues_by_code(session) -> dict[str, Row]:
+    columns = (AuditIssue.code, AuditIssue.id, AuditIssue.status, AuditIssue.decided_at)
+    return {issue.code: issue for issue in session.execute(select(*columns))}
 
 
 def new_finding(
-    run: AuditRun, finding: audit.Finding, issue: tuple | None, author: str | None, said_at, origin: str = "audit"
+    run: AuditRun,
+    finding: audit.Finding,
+    issue: Row | None,
+    author: str | None,
+    said_at,
+    origin: str = "audit",
+    settled: bool = False,
 ) -> AuditFinding:
     """The row of a finding nobody had recorded, in the known issue its auditor put it in, if any."""
-    issue_id, issue_status = issue or (None, None)
     return AuditFinding(
         run_id=run.id,
         conversation_id=finding.conversation_id,
@@ -369,8 +372,8 @@ def new_finding(
         action=finding.action,
         correction=finding.correction,
         origin=origin,
-        status=status_in(issue_status, finding.severity),
-        issue_id=issue_id,
+        status=status_in(issue.status if issue else None, finding.severity, settled),
+        issue_id=issue.id if issue else None,
     )
 
 
@@ -433,8 +436,16 @@ def raised(stored: AuditFinding, again: audit.Finding) -> bool:
     return True
 
 
-def status_in(issue_status: str | None, severity: str) -> str:
-    """The status a finding takes when it joins an issue, or stays alone."""
+def settled_by(issue: AuditIssue | Row, message_at: datetime | None) -> bool:
+    """The issue was resolved after the message was written: a finding on it is no regression."""
+    # Why: without both dates nothing says the error is older; an admin looks.
+    return issue.status == "resolved" and None not in (issue.decided_at, message_at) and message_at <= issue.decided_at
+
+
+def status_in(issue_status: str | None, severity: str, settled: bool = False) -> str:
+    """The status a finding takes when it joins an issue, or stays alone; `settled` when the issue was resolved since."""
+    if settled:
+        return "resolved"
     # Why: an ignored issue silences its minor recurrences; a serious one always comes back to an admin.
     if issue_status == "ignored":
         return "to_triage" if severity in audit.SERIOUS else "ignored"

@@ -19,6 +19,7 @@ from web.models import (
     AuditCriterion,
     AuditFinding,
     AuditFindingReport,
+    AuditIssue,
     AuditReportRead,
     AuditRun,
     AuditSend,
@@ -979,3 +980,35 @@ def test_a_run_of_reports_leaves_the_conversations_where_they_were(mocker):
     audit_reports.nightly(POLICY)
 
     assert audit_run.watermark() is None
+
+
+@pytest.mark.parametrize("severity", ["GRAVE", "MOYEN"])
+@pytest.mark.parametrize(
+    ("resolved_after", "status"),
+    [(timedelta(hours=1), "resolved"), (-timedelta(hours=1), "to_triage"), (None, "to_triage")],
+    ids=["written before the resolution", "written after the resolution", "resolved at an unknown date"],
+)
+def test_only_an_error_written_after_an_issue_was_resolved_reopens_it(mocker, severity, resolved_after, status):
+    conversation, (message, other) = make_conversation("98 comptes", "12 agences")
+    report = make_report(conversation)
+    with get_db() as session:
+        said_at = session.get(Message, message).timestamp
+        issue = AuditIssue(
+            code="S3",
+            title="Totaux",
+            action="Plan.",
+            signature="s",
+            status="resolved",
+            decided_at=said_at + resolved_after if resolved_after else None,
+        )
+        session.add(issue)
+        session.flush()
+        issue_id = issue.id
+    known_finding(conversation, other, status="resolved", issue_id=issue_id)
+    Models(mocker, found=[error(message, report, issue="S3", severity=severity)])
+
+    audit_reports.nightly(POLICY)
+
+    assert findings("issue_id", "status") == [(issue_id, status)] * 2
+    with get_db() as session:
+        assert session.get(AuditIssue, issue_id).status == status

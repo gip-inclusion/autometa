@@ -460,10 +460,13 @@ def record(run: AuditRun, reports: list, output: ReportOutput, kept: list[Report
             else:
                 author = authors.get(finding.conversation_id)
                 said_at = audit.aware(material.messages[finding.message_id]["timestamp"])
-                stored = audit_run.new_finding(run, finding, issues.get(finding.issue), author, said_at)
+                issue = issues.get(finding.issue)
+                # Why: a report may be months old; an error older than the resolution is no regression.
+                settled = issue is not None and audit_run.settled_by(issue, said_at)
+                stored = audit_run.new_finding(run, finding, issue, author, said_at, settled=settled)
                 session.add(stored)
                 session.flush()
-                joined |= {stored.issue_id} if stored.issue_id else set()
+                joined |= {issue.id} if issue and not settled else set()
                 counts["recorded"] += 1
             for report in named:
                 session.merge(
