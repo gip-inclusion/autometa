@@ -1,0 +1,336 @@
+{
+ "chantier": {
+  "nom": "POC TDB",
+  "humain": "Clément",
+  "etat": "docs/plan/etat.json",
+  "a_lire": [
+   "CLAUDE.md",
+   "docs/plans/tdb-poc.md",
+   "docs/plan/decisions.md"
+  ],
+  "verification": [
+   "make lint",
+   "make test"
+  ],
+  "max_paralleles": 3,
+  "regles": [
+   "La branche de base est poc/tdb, jamais main. Toute mention de « main » dans le protocole veut dire poc/tdb. Clément a autorisé commit et push sur tache/*, fusion et push dans poc/tdb (D4).",
+   "Un `git push` simple part avec un compte GitHub sans droit sur ce dépôt et échoue en 403. Toujours pousser avec : git -c credential.helper= -c 'credential.https://github.com.helper=' -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD. Ne jamais changer la configuration git ni le compte actif de gh.",
+   "Messages de commit en anglais et concis (règle du dépôt, prioritaire sur « commits en français »). Committer avec PATH=$PWD/.venv/bin:$PATH.",
+   "Aucun accès à l'entrepôt, à la prod ou à staging depuis la machine. Les preuves sur l'app de test se font après fusion : T02 par l'orchestratrice, le reste dans T11, T17, T18, T19 et T20.",
+   "Fichiers hors git, en lecture seule : /Users/cdarnis/orca/workspaces/autometa/cdarnispro-feat-poc-tdb/data/tdb-poc/. Données personnelles dans lourd/data : jamais copiées dans le dépôt, un journal ou un rapport.",
+   "Chaque fille a son conteneur Postgres (Dockerfile.db), sa db Redis et ses ports, supprimés à la fin.",
+   "Une seule migration Alembic pour le chantier, posée par T01. Autre besoin de colonne : le noter comme écart et choisir une solution sans migration.",
+   "Zone critique touchée : écrire dans le rapport « Ce changement touche une zone critique et nécessite une relecture humaine. »"
+  ]
+ },
+ "taches": [
+  {
+   "id": "T01",
+   "titre": "Socle",
+   "fiche": "docs/plan/taches/T01-socle.md",
+   "dependances": [],
+   "parallelisable": false,
+   "effort": "M",
+   "couvre": [
+    "D3",
+    "D8",
+    "D14"
+   ]
+  },
+  {
+   "id": "T02",
+   "titre": "Environnement de l'agent",
+   "fiche": "docs/plan/taches/T02-environnement-agent.md",
+   "dependances": [],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D16"
+   ]
+  },
+  {
+   "id": "T03",
+   "titre": "Contrôle du SQL (L1)",
+   "fiche": "docs/plan/taches/T03-controle-sql.md",
+   "dependances": [
+    "T01"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D17"
+   ]
+  },
+  {
+   "id": "T04",
+   "titre": "Moteur de lecture",
+   "fiche": "docs/plan/taches/T04-moteur.md",
+   "dependances": [
+    "T01"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D20"
+   ]
+  },
+  {
+   "id": "T05",
+   "titre": "Gabarit à lecture en direct",
+   "fiche": "docs/plan/taches/T05-gabarit.md",
+   "dependances": [
+    "T01"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D2"
+   ]
+  },
+  {
+   "id": "T06",
+   "titre": "Cache et exécution unique",
+   "fiche": "docs/plan/taches/T06-cache.md",
+   "dependances": [
+    "T03",
+    "T04"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D12",
+    "D13"
+   ]
+  },
+  {
+   "id": "T07",
+   "titre": "API et lecteur",
+   "fiche": "docs/plan/taches/T07-api-lecteur.md",
+   "dependances": [
+    "T03",
+    "T04"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D10"
+   ]
+  },
+  {
+   "id": "T08",
+   "titre": "Écriture GitHub",
+   "fiche": "docs/plan/taches/T08-ecriture-github.md",
+   "dependances": [
+    "T01"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D7"
+   ]
+  },
+  {
+   "id": "T09",
+   "titre": "TDB simple",
+   "fiche": "docs/plan/taches/T09-tdb-simple.md",
+   "dependances": [
+    "T03",
+    "T05",
+    "T07"
+   ],
+   "parallelisable": true,
+   "effort": "L",
+   "couvre": [
+    "D14",
+    "D13"
+   ]
+  },
+  {
+   "id": "T10",
+   "titre": "TDB lourd",
+   "fiche": "docs/plan/taches/T10-tdb-lourd.md",
+   "dependances": [
+    "T03",
+    "T05",
+    "T07"
+   ],
+   "parallelisable": true,
+   "effort": "L",
+   "couvre": [
+    "D14",
+    "D13",
+    "D27"
+   ]
+  },
+  {
+   "id": "T11",
+   "titre": "Constat S1",
+   "fiche": "docs/plan/taches/T11-constat-s1.md",
+   "dependances": [
+    "T02",
+    "T06",
+    "T09",
+    "T10"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D12",
+    "D13"
+   ]
+  },
+  {
+   "id": "T12",
+   "titre": "Brouillon dans le chat",
+   "fiche": "docs/plan/taches/T12-brouillon.md",
+   "dependances": [
+    "T02",
+    "T03",
+    "T05",
+    "T07",
+    "T08"
+   ],
+   "parallelisable": true,
+   "effort": "L",
+   "couvre": [
+    "D9",
+    "D26"
+   ]
+  },
+  {
+   "id": "T13",
+   "titre": "PR, CI et mise en ligne",
+   "fiche": "docs/plan/taches/T13-mise-en-ligne.md",
+   "dependances": [
+    "T03",
+    "T07",
+    "T08"
+   ],
+   "parallelisable": true,
+   "effort": "L",
+   "couvre": [
+    "D6",
+    "D11",
+    "D10"
+   ]
+  },
+  {
+   "id": "T14",
+   "titre": "Skills et consignes de l'agent",
+   "fiche": "docs/plan/taches/T14-skills.md",
+   "dependances": [
+    "T12",
+    "T13"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D17"
+   ]
+  },
+  {
+   "id": "T15",
+   "titre": "Publication",
+   "fiche": "docs/plan/taches/T15-publication.md",
+   "dependances": [
+    "T06",
+    "T09",
+    "T13"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D19",
+    "D21",
+    "D23"
+   ]
+  },
+  {
+   "id": "T16",
+   "titre": "TDB intégré",
+   "fiche": "docs/plan/taches/T16-integre.md",
+   "dependances": [
+    "T05",
+    "T06",
+    "T07"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D15",
+    "D22"
+   ]
+  },
+  {
+   "id": "T17",
+   "titre": "TDB Notion",
+   "fiche": "docs/plan/taches/T17-notion.md",
+   "dependances": [
+    "T03",
+    "T05",
+    "T06",
+    "T07",
+    "T13"
+   ],
+   "parallelisable": true,
+   "effort": "L",
+   "couvre": [
+    "D15",
+    "D14",
+    "D24",
+    "D25"
+   ]
+  },
+  {
+   "id": "T18",
+   "titre": "Constat S2",
+   "fiche": "docs/plan/taches/T18-constat-s2.md",
+   "dependances": [
+    "T11",
+    "T14"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D6",
+    "D7",
+    "D9"
+   ]
+  },
+  {
+   "id": "T19",
+   "titre": "Constat S3",
+   "fiche": "docs/plan/taches/T19-constat-s3.md",
+   "dependances": [
+    "T15",
+    "T16",
+    "T17",
+    "T18"
+   ],
+   "parallelisable": true,
+   "effort": "M",
+   "couvre": [
+    "D15",
+    "D19"
+   ]
+  },
+  {
+   "id": "T20",
+   "titre": "Recette finale",
+   "fiche": "docs/plan/taches/T20-recette.md",
+   "dependances": [
+    "T11",
+    "T18",
+    "T19"
+   ],
+   "parallelisable": false,
+   "effort": "M",
+   "couvre": [
+    "D1",
+    "D4",
+    "D5"
+   ]
+  }
+ ]
+}
