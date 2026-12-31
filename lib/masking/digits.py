@@ -76,6 +76,8 @@ def candidates(text: str, in_siret_field: bool) -> Iterator[Number]:
         clue = p.NIR_CLUE.search(text[max(0, match.start() - 160) : match.end() + 40])
         if is_valid_nir(re.sub(r"[^\dAB]", "", match[0])) or clue:
             yield number(match, "n° de sécurité sociale", 1.8)
+    for match in p.RESIDENCE_PERMIT.finditer(text):
+        yield number(match, "titre de séjour", 2.6, 1)
     for match in p.JOB_SEEKER_ID.finditer(text):
         yield number(match, "identifiant France Travail", 2)
     for match in p.JOB_SEEKER_ID_AFTER_WORD.finditer(text):

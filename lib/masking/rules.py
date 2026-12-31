@@ -446,7 +446,7 @@ class Ticket:
                 mention.professional += 3
         if zone.author in ("requester", "other"):
             greeted = p.GREETING_JUST_BEFORE.search(before) and re.match(r"\s*[,.!\n]|\s*$", after)
-            if greeted and self.requester_role != "user":
+            if greeted and self.requester_role == "professional":
                 mention.professional += 3
             if p.CLOSING_JUST_BEFORE.search(before):
                 self.add_weight(mention, 3)
@@ -738,7 +738,7 @@ class Ticket:
         own = self.requester.email.lower()
         for rank, zone in enumerate(self.zones):
             for match in p.EMAIL.finditer(zone.text):
-                address = match[0].lower().replace("%40", "@")
+                address = "@".join(p.AT.split(match[0].lower()))
                 local, domain = p.AT.split(match[0])[:2]
                 domain_role = self.domain_role(domain)
                 public = domain_role == "user"

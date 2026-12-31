@@ -12,12 +12,11 @@ CONSUMER_DOMAIN = re.compile(
     r"\.(?:[a-z]{2,8}|co\.[a-z]{2}|com\.[a-z]{2})$",
     re.I,
 )
-# What only an organisation's address holds: an institution, a trade of the sector.
+# Whole words of an organisation's address, between dots and hyphens: « deauville.net » or « jardinier-paul.fr » may well be someone's own.
 ORGANISATION_DOMAIN = re.compile(
-    r"\.org$|(?:^|[.\-])(?:gouv\.fr|ccas|cias|cd\d\d|caf|cpam|chu?|chrs|plie|ml|adil|udaf|greta|afpa|croix-rouge)\b"
-    r"|asso|insertion|solidari|emploi|travail|interim|formation|missionlocale|mission-locale|emmaus|secours|entraide"
-    r"|regie|chantier|recycl|ressourcerie|social|habitat|departement|region|ville|mairie|foyer|services|groupe"
-    r"|entreprise|structure|jardin|atelier",
+    r"(?:^|[.\-])(?:gouv|ccas|cias|cd\d\d|caf|cpam|chu?|chrs|plie|ml|adil|udaf|greta|afpa|croix-rouge|asso(?:ciation)?s?"
+    r"|insertion|interim|formations?|mission-?locale|france-?travail|pole-?emploi|cap-?emploi|emmaus|secours|entraide"
+    r"|regie|chantiers?|recyclerie|ressourcerie|departement(?:ale?)?|ville|mairie|foyer|structure|ateliers?|jardins|services|solidarites?)(?=\d*[.\-])",
     re.I,
 )
 SHARED_MAILBOX = re.compile(
@@ -29,8 +28,8 @@ SHARED_MAILBOX = re.compile(
 FIELDS_WITHOUT_USERS = frozenset(("field:Nom structure", "field:SIRET structure", "field:Numéro de téléphone"))
 OWN_DOMAIN = re.compile(r"plateforme|zendesk|inclusion\.(?:beta\.)?gouv")
 OWN_ADDRESS = re.compile(r"plateforme|inclusion\.(?:beta\.)?gouv")
-EMAIL = re.compile(r"[\w.+'-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+")
-AT = re.compile("@|%40")
+EMAIL = re.compile(r"[\w.+'-]+ ?(?:@|%40) ?[\w-]+(?:\.[\w-]+)+")
+AT = re.compile(" ?(?:@|%40) ?")
 
 PHONE = re.compile(
     r"(?<![\d/])(?:(?:\+|00)\s?33[ .\-]*(?:\(0\))?[ .\-]*|\(?0\)?[ .\-/]?)[1-9](?:[ .\-/]{0,2}\d){8}(?![\d])"
@@ -93,7 +92,11 @@ JOB_SEEKER_ID_AFTER_WORD = re.compile(
     r"|(?:france travail|p[ôo]le emploi|\bFT\b)\s*[:=(]\s*(\d{8,11})(?!\d)",
     re.I,
 )
-ADMIN_USER_ID = re.compile(r"/admin/users/user/(\d+)")
+ADMIN_USER_ID = re.compile(r"(?:/admin/users/user/|\bPK\s?:?\s?(?=\d{4}))(\d+)")
+RESIDENCE_PERMIT = re.compile(
+    r"\b(?:(?:titre|carte|permis) de s[ée]jour|r[ée]c[ée]piss[ée]|[ée]tranger|agdref)\b[^\n\d]{0,25}(\d(?: ?\d){9})(?!\d)",
+    re.I,
+)
 
 STREET = (
     r"(?:rue|avenue|av\.?|boulevard|bd|bld|place|impasse|all[ée]es?|chemin|route|cours|quai|square|passage"

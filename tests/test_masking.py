@@ -181,6 +181,10 @@ def test_no_two_people_share_a_number():
         ("Claire Morel, directrice, tél 01 99 00 12 34", "Claire Morel, directrice, tél 01 99 00 12 34"),
         ("SIRET 123 456 789 00013", "SIRET 123 456 789 00013"),
         ("Voir lea.martin%40messagerie.example", "Voir [USAGER ? · courriel]"),
+        ("Voir lea.martin @ messagerie.example", "Voir [USAGER ? · courriel]"),
+        ("Sa fiche : PK 1204477", "Sa fiche : PK [USAGER ? · identifiant]"),
+        ("Titre de séjour n° 9912345678, valable", "Titre de séjour n° [USAGER ? · titre de séjour], valable"),
+        ("N° étranger : 9912345678", "N° étranger : [USAGER ? · titre de séjour]"),
         ("Écrire à contact@asso.example", "Écrire à contact@asso.example"),
     ],
 )
@@ -238,6 +242,37 @@ def test_who_says_to_be_a_candidate_is_masked(requester):
 
     assert "Marchadier" not in masked
     assert "12 47" not in masked
+
+
+@pytest.mark.parametrize("requester", [Requester(), Requester("Théo Marchadier", "theo@marchadier.example")])
+@pytest.mark.parametrize("thanks", ["Merci\n", "Merci,\n\n", "Merci ", "Bonne journée, merci\n"])
+def test_a_signature_after_thanks_is_not_a_greeting_to_a_colleague(requester, thanks):
+    masked = read(f"Bonjour,\nle bouton est gris.\n{thanks}Théo Marchadier\n06 39 98 12 47", requester)
+
+    assert "Marchadier" not in masked
+    assert "12 47" not in masked
+
+
+@pytest.mark.parametrize(
+    ("domain", "is_professional"),
+    [
+        ("ccas-vallorne.fr", True),
+        ("travail.gouv.fr", True),
+        ("asso.example", True),
+        ("mission-locale.example", True),
+        ("les-ateliers.example", True),
+        ("pays-services.example", True),
+        ("disroot.org", False),
+        ("marchadier.org", False),
+        ("deauville.net", False),
+        ("famille-dupuis-villeneuve.fr", False),
+        ("seniorsocial.net", False),
+        ("jardinier-paul.fr", False),
+        ("mon-emploi.net", False),
+    ],
+)
+def test_only_the_whole_words_of_an_organisation_prove_a_professional_domain(domain, is_professional):
+    assert (Requester("Léa Martin", f"lea@{domain}").role == "professional") is is_professional
 
 
 @pytest.mark.parametrize(
