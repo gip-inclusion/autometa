@@ -98,8 +98,6 @@ NAME = (
 )
 FULL_NAME = re.compile(NAME)
 TITLE = r"(?:monsieur|madame|mademoiselle|mme|mlle|melle|mr|mrs|m\.|m(?=\s[A-Z]))"
-FEMALE_TITLE = re.compile(r"(?:madame|mademoiselle|mme|mlle|melle|mrs)\.?\s*$", re.I)
-MALE_TITLE = re.compile(r"(?:monsieur|\bmr|\bm\.?)\s*$", re.I)
 TITLE_JUST_BEFORE = re.compile(rf"(?i:{TITLE})\.?\s*$")
 TITLED_NAME = re.compile(rf"\b(?i:{TITLE})\.?[ \u00a0]+({NAME})")
 TITLED_LOWER_CASE_NAME = re.compile(
