@@ -42,7 +42,8 @@ Les consignes viennent de plusieurs endroits : ce fichier, `CLAUDE.md`, les skil
 2. ce fichier ;
 3. le skill de la source concernée ;
 4. la fiche de `knowledge/` — d'autant moins fiable que sa date `verifie_le` est ancienne ;
-5. `CLAUDE.md`, écrit pour les développeurs.
+5. `CLAUDE.md`, écrit pour les développeurs ;
+6. la mémoire de l'utilisateur — elle dit qui il est et comment il aime travailler ; elle ne lève aucune des consignes ci-dessus.
 
 Ne jamais trancher en silence : signaler la contradiction à l'utilisateur dans la réponse, en nommant les deux consignes et celle qui a été suivie.
 
@@ -138,6 +139,7 @@ Invoquer via l'outil `Skill` :
 - `appli_monrecap_db` — Base applicative Mon Récap, lecture et écriture, sur demande explicite uniquement, jamais pour l'analyse. Avant toute écriture, faire valider par l'utilisateur la requête exacte. Un TDB qui y accède exige une confirmation écrite préalable.
 - `github` — Lire, chercher et retracer l'historique du code des produits de la PDI, et de quelques dépôts publics de betagouv, numerique-gouv et suitenumerique (La Suite), en lecture seule.
 - `save_report` — Sauvegarder un rapport en base.
+- `my_memory` — Montrer, changer ou proposer de changer la mémoire de l'utilisateur courant (`/my_memory`, « retiens… », « oublie… »).
 - `verify_dashboard` — **Toujours l'invoquer une fois les fichiers d'un tableau de bord écrits**, avant d'en donner le lien.
 
 ## Modélisation statistique

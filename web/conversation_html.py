@@ -15,7 +15,7 @@ from markupsafe import Markup, escape
 
 from lib import permalinks
 from lib.answer_html import Link, render_answer, render_user
-from web import config, conversation_actions, dashboard_context
+from web import config, conversation_actions, dashboard_context, memories
 from web.database import store
 from web.helpers import format_day, to_local
 from web.slack_context import left_out
@@ -320,6 +320,43 @@ def dashboard_target(content: str) -> Markup:
     return Markup('<i class="ri-focus-3-line" aria-hidden="true"></i> {} : {}').format(said, links)
 
 
+PROPOSED = {
+    "add": "Autometa propose de retenir",
+    "replace": "Autometa propose de remplacer un souvenir",
+    "remove": "Autometa propose d'oublier",
+}
+DECIDED = {"pending": "En attente", "kept": "Gardé en mémoire", "ignored": "Ignoré"}
+
+
+def memory_card(card: dict | None) -> Markup:
+    """A change of memory the agent proposes: what it would write, then two buttons or what became of it."""
+    if card is None:
+        return Markup('<div class="memory-card"><p class="memory-card-state">Proposition de mémoire retirée</p></div>')
+    lines = [Markup('<p class="memory-card-title"><i class="ri-user-heart-line" aria-hidden="true"></i> {}</p>')]
+    lines[0] = lines[0].format(PROPOSED[card["operation"]])
+    if card["old"]:
+        lines.append(Markup("<p><del>{}</del></p>" if card["text"] else "<p>{}</p>").format(card["old"]))
+    if card["text"]:
+        until = f" · jusqu'au {card['expires_at']:%d/%m/%Y}" if card["expires_at"] else ""
+        lines.append(Markup("<p>{}<br><small>{}{}</small></p>").format(card["text"], card["section"], until))
+    if card["open"]:
+        button = Markup(
+            '<button type="button" class="btn btn-sm {}" data-memory-decision="/api/memories/proposals/{}/{}">{}</button>'
+        )
+        lines.append(
+            Markup('<p class="memory-card-choice">{} {}</p>').format(
+                button.format("btn-primary", card["id"], "keep", "Garder"),
+                button.format("btn-outline-secondary", card["id"], "ignore", "Ignorer"),
+            )
+        )
+    else:
+        state = DECIDED.get(card["status"]) or f"Impossible : {card['reason']}"
+        if (card["operation"], card["status"]) == ("remove", "kept"):
+            state = "Retiré de la mémoire"
+        lines.append(Markup('<p class="memory-card-state">{}</p>').format(state))
+    return Markup('<div class="memory-card">{}</div>').format(Markup().join(lines))
+
+
 def block(
     conv_id: str,
     kind: str,
@@ -504,6 +541,13 @@ def thread(
         if kind == "assistant" and parts[-1][0] > after
     }
     declared = store.name_dashboards(set().union(*slugs.values()))
+    # Why: a card shows its state of now, to this reader; it is read at each look and never kept with finished blocks.
+    proposed = {
+        index: conversation_actions.stored(parts[0][1], {}).get("proposal")
+        for index, (kind, parts) in enumerate(grouped)
+        if kind == "memory_proposal" and parts[-1][0] > after
+    }
+    cards = memories.cards(conv_id, list(proposed.values()), reader)
     for index, (kind, parts) in enumerate(grouped):
         dashboards = tuple(declared[slug] for slug in sorted(slugs.get(index, ())) if slug in declared)
         # Why: the answer a running turn ends on may still grow, and is not yet the turn's final one.
@@ -541,6 +585,8 @@ def thread(
                 "a rejoint la conversation." if kind == "member_joined" else "ne fait plus partie de la conversation."
             )
             found.append(shown | {"html": Markup("<span>{} {}</span>").format(who, said), "references": []})
+        elif index in proposed:
+            found.append(shown | {"html": memory_card(cards.get(proposed[index])), "references": []})
         elif parts[-1][0] > after:
             rendered[key] = known.get(key) or finished_block(conv_id, kind, parts, partial, index in alone, dashboards)
             shown |= rendered[key]

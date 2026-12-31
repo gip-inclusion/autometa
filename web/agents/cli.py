@@ -19,7 +19,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.exc import SQLAlchemyError
 
-from web import config, engine_limits, memory_introspect, process_tree, session_sync
+from web import config, engine_limits, memories, memory_introspect, process_tree, session_sync
 from web.database import store
 from web.helpers import UUID_CONV_ID, format_future_date, validate_conv_id
 
@@ -143,6 +143,17 @@ def usage_limit_reset(text: str, now: datetime | None = None) -> datetime | None
     return reset
 
 
+def event_label(message: AgentMessage) -> str:
+    """Ce que les journaux et les alertes disent d'un événement de l'agent, sans rien citer de l'échange."""
+    # Why: l'agent reçoit la mémoire de la personne à chaque message et peut la redire partout ; la conversation, elle,
+    # se relit en base par son identifiant.
+    if message.type == "tool_use":
+        return f"tool_use: {message.content['tool']}"
+    if message.type in ("assistant", "tool_result"):
+        return f"{message.type}: {len(str(message.content))} caractères"
+    return f"{message.type}: {str(message.content)[:200]}"
+
+
 class CLIBackend(AgentBackend):
     """Agent backend that spawns the claude CLI."""
 
@@ -171,6 +182,8 @@ class CLIBackend(AgentBackend):
             env["AUTOMETA_USER_EMAIL"] = user_email
         if workdir:
             env["TMPDIR"] = str(workdir)
+        # Why: les notes que Claude Code prend de lui-même vont dans un dossier commun à toutes les personnes.
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         return env
 
     def _extra_cmd_args(self) -> list[str]:
@@ -329,8 +342,19 @@ class CLIBackend(AgentBackend):
             if titles:
                 context.append("\nConversations récentes de l'utilisateur (date, lien, titre) :")
                 context += [f"- {opened:%Y-%m-%d}  /c/{cid}  {title or 'Sans titre'}" for opened, cid, title in titles]
+            try:
+                memory = await asyncio.to_thread(memories.for_agent, conversation_id, user_email)
+            except SQLAlchemyError as error:
+                # Why: le texte de l'erreur peut citer un souvenir.
+                logger.warning("Mémoire illisible : %s", type(error).__name__)
+                memory = None
+            if memory:
+                context.append(f"\n{memory}")
         if context:
             cmd.extend(["--append-system-prompt", "\n".join(context)])
+        # Why: par défaut, une reprise rejoue le prompt système du premier message ; dans une conversation à plusieurs,
+        # l'agent recevrait l'adresse et la mémoire de quelqu'un d'autre que l'auteur du message.
+        cmd.extend(["--system-prompt-snapshot", "off"])
 
         cmd.extend(self._tool_permission_args())
 
@@ -426,7 +450,7 @@ class CLIBackend(AgentBackend):
 
                         for agent_msg in self._parse_events(event):
                             logger.debug("Parsed event: %s", agent_msg.type)
-                            last_events.append(f"{agent_msg.type}: {str(agent_msg.content)[:200]}")
+                            last_events.append(event_label(agent_msg))
                             if len(last_events) > 10:
                                 last_events.pop(0)
                             # Why: une vraie limite termine le processus. Si l'agent continue après
@@ -445,7 +469,7 @@ class CLIBackend(AgentBackend):
                                     continue
                                 api_error = transient_api_error(agent_msg.content)
                                 if api_error:
-                                    outcome["transient_error"] = agent_msg.content
+                                    outcome["transient_error"] = api_error
                                     continue
                             if agent_msg.type in ("assistant", "tool_use", "tool_result"):
                                 outcome["had_real_output"] = True
@@ -594,7 +618,7 @@ class CLIBackend(AgentBackend):
             scope.set_extra("stderr", outcome["stderr"][-2000:])
             scope.set_extra("attempts", attempt)
             scope.set_extra("api_error", outcome["transient_error"])
-            scope.set_extra("prompt_snippet", outcome["prompt"][:500])
+            scope.set_extra("prompt_length", len(outcome["prompt"]))
             scope.set_extra("last_events", outcome["last_events"])
             sentry_sdk.capture_message(
                 f"CLI process error (exit {outcome['exit_code']})",

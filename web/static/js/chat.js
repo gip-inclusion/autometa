@@ -677,6 +677,28 @@ async function relaunchConversation() {
   }
 }
 
+async function decideMemory(button) {
+  const card = button.closest('.memory-card');
+  const buttons = card.querySelectorAll('button');
+  for (const each of buttons) each.disabled = true;
+  let failure = 'Erreur réseau, réessayez.';
+  try {
+    const res = await fetch(button.dataset.memoryDecision, { method: 'POST' });
+    const answer = await res.text();
+    if (res.ok) {
+      card.outerHTML = answer;
+      return;
+    }
+    failure = [403, 404, 503].includes(res.status) ? answer : 'La décision n’a pas été enregistrée, réessayez.';
+  } catch (e) {
+    console.error('Memory decision not sent:', e);
+  }
+  for (const each of buttons) each.disabled = false;
+  const said = card.querySelector('[role="alert"]') || card.appendChild(document.createElement('p'));
+  said.setAttribute('role', 'alert');
+  said.textContent = failure;
+}
+
 async function pinConversation() {
   if (!currentConversationId) return;
   const currentTitle = document.querySelector('.conv-title-display h1')?.textContent?.trim() || '';
@@ -739,6 +761,8 @@ document.body.addEventListener('click', (e) => {
   if (e.target.closest('#flagCancel')) return closeFlagDialog();
   if (e.target.closest('#pinConvBtn')) return pinConversation();
   if (e.target.closest('#unpinConvBtn')) return unpinConversation();
+  const decision = e.target.closest('[data-memory-decision]');
+  if (decision) return decideMemory(decision);
   if (e.target.closest('#relaunchBtn')) return relaunchConversation();
   const option = e.target.closest('.options-buttons button');
   if (option) return appendToComposer(option.dataset.prompt);

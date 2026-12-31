@@ -93,6 +93,8 @@ def init_sentry():
         traces_sample_rate=config.SENTRY_TRACES_SAMPLE_RATE,
         profiles_sample_rate=config.SENTRY_PROFILES_SAMPLE_RATE,
         send_default_pii=False,
+        # Why: les variables d'une pile d'appels portent la commande de l'agent, donc la mémoire de la personne.
+        include_local_variables=False,
         before_send=_before_send,
         before_send_transaction=_before_send_transaction,
         # Why: OpenTelemetry is the tracing primitive; SentrySpanProcessor forwards spans here.
