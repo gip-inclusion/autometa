@@ -26,6 +26,29 @@ def test_is_valid_nir(digits, expected):
     assert is_valid_nir(digits) is expected
 
 
+def corsican_nir(department):
+    """The key is computed with 19 for 2A and 18 for 2B."""
+    key = 97 - int(f"18505{ {'2A': 19, '2B': 18}[department.upper()] }006084") % 97
+    return f"18505{department}006084{key:02}"
+
+
+@pytest.mark.parametrize("department", ["2A", "2B", "2a"])
+def test_a_nir_from_corsica_is_blanked(department):
+    nir = corsican_nir(department)
+
+    assert is_valid_nir(nir)
+    assert (
+        redact_nir(f"voici {nir[0]} {nir[1:3]} {nir[3:5]} {nir[5:7]} {nir[7:]} fin") == f"voici {NIR_PLACEHOLDER} fin"
+    )
+
+
+def test_a_corsican_nir_with_a_wrong_key_stays():
+    nir = corsican_nir("2A")
+    wrong = f"{nir[:13]}{(int(nir[13:]) + 1) % 97:02}"
+
+    assert redact_nir(wrong) == wrong
+
+
 @pytest.mark.parametrize("template", ["numéro {} merci", "{}", "NIR:{}.", "n° {} et autre texte"])
 def test_redact_nir_blanks_valid_numbers(template):
     out = redact_nir(template.format(_nir()))

@@ -13,6 +13,7 @@ from web import app as app_module
 def _mock_lifespan_deps(mocker):
     mocker.patch("web.app.warmup")
     mocker.patch("web.app.prepare_embedding_model")
+    mocker.patch("web.app.prefetch_masking_model")
     mocker.patch("web.app.sync_to_s3.start_sync_watcher")
     mocker.patch("web.app.runner.startup", new=mocker.AsyncMock())
     mocker.patch("web.app.runner.shutdown", new=mocker.AsyncMock())
@@ -105,6 +106,17 @@ def test_lifespan_starts_serving_while_embedding_preparation_is_pending(mocker):
     asyncio.run(run())
 
     load.assert_called_once()
+
+
+def test_shutdown_stops_the_download_of_the_masking_model(mocker):
+    _mock_lifespan_deps(mocker)
+    mocker.patch("web.app.failure_detection.ensure_schema")
+    finished = Event()
+    mocker.patch("web.app.prefetch_masking_model", side_effect=lambda stop: stop.wait(5) and finished.set())
+
+    asyncio.run(_drive_lifespan())
+
+    assert finished.is_set()
 
 
 @pytest.mark.parametrize("error", [HFValidationError("invalid model"), ValueError("corrupted cache")])

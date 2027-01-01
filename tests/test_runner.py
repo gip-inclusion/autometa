@@ -281,6 +281,7 @@ def patch_agents(mocker, sizes):
     backend.agent_pids.return_value = {conv_id: pid for pid, conv_id in enumerate(sizes, 1)}
     mocker.patch("web.runner.get_agent", return_value=backend)
     memory = [size * 1024**2 for size in sizes.values()]
+    mocker.patch("web.memory_guard.process_id", return_value=None)
     mocker.patch("web.memory_guard.process_tree.tree_memory", side_effect=lambda pid: memory[pid - 1])
 
 
@@ -316,6 +317,21 @@ def test_a_turn_whose_engine_has_no_process_counts_for_a_whole_agent(mocker, fak
     assert runner.has_room()
     patch_memory(mocker, used=2900 - gone * 380)
     assert not runner.has_room()
+
+
+@pytest.mark.parametrize(
+    ("limit", "playing", "used", "room"),
+    # Sans les 420 Mio du masquage : 2 Gio, 1 120 + 230 sous 1 741 ; 4 Gio, cinq agents à 380, 2 700 + 380 sous 3 481.
+    [(2048, 3, 1540, True), (2048, 3, 1940, False), (4096, 5, 3120, True), (4096, 5, 3400, False)],
+)
+def test_an_idle_masking_process_makes_no_turn_wait(mocker, fake_redis, limit, playing, used, room):
+    runner = make_runner(mocker, fake_redis, max_concurrent=12)
+    patch_memory(mocker, used=used, limit=limit)
+    patch_agents(mocker, {f"c{n}": 380 for n in range(playing)})
+    mocker.patch("web.memory_guard.masking", return_value=(44, 420 * 1024**2))
+    runner._running = {n: make_running(f"c{n}", n) for n in range(playing)}
+
+    assert runner.has_room() is room
 
 
 def test_an_agent_heavier_than_expected_frees_nothing_for_the_others(mocker, fake_redis):

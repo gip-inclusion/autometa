@@ -370,6 +370,9 @@ EMBEDDING_BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", "32"))
 EMBEDDING_CRON_LIMIT = int(os.environ.get("EMBEDDING_CRON_LIMIT", "1000"))
 SIMILAR_CONVERSATIONS_MAX_DISTANCE = float(os.environ.get("SIMILAR_CONVERSATIONS_MAX_DISTANCE", "0.75"))
 
+# Fichiers des modèles recopiés depuis S3 (lib/masking).
+MODELS_DIR = DATA_DIR / "models"
+
 
 # Why: /tmp est partagé par toutes les conversations du conteneur : chacune y a son dossier de travail, créé par
 # web/agents/cli.py. Fixe, et non tempfile.gettempdir() : dans l'agent, TMPDIR pointe déjà sur ce dossier.

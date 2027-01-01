@@ -239,9 +239,9 @@ sans modèle vus au moins cinq fois, et une ligne sans objet, avec `subjects`, p
 qui rend `{total, complete, by_<attribut>}` (`complete` vaut `false` au-delà de 20 000 enregistrements, le total est alors un minimum ; `by_<attribut>` compte sous `null` les enregistrements sans valeur), `lists` (les pipes) et `entries` (`list`, `filter`, `fields`) qui rend `{entries, complete}`, avec le même plafond. Les enregistrements
 sortent aplatis en `{id, attribut: valeur}`, sans emails ni téléphones. Les contacts (`people`) se comptent et se répartissent par un attribut à choix, sans liste nominative : `records` sur `people` est refusé, comme un `count` par nom ou par texte libre, et un filtre sur le nom ou l'identifiant d'un contact. Les structures et les entrées des pipes restent lisibles ligne à ligne ; dans un TDB publiable, ne publier que des agrégats. Le filtre suit le format de l'API Attio ; un filtre sur un attribut email ou téléphone est refusé, y compris à travers un chemin (`path`) vers un autre objet. Un
 `count` sur toutes les structures prend une trentaine de secondes : il se fait dans `cron.py`, pas à l'ouverture.
-`search_zendesk_tickets(search, sort_by=None, sort_order=None, max_results=100)` cherche des tickets et caviarde les numéros de sécurité sociale des sujets. `count_zendesk_views(view_ids)` renvoie
+`search_zendesk_tickets(search, sort_by=None, sort_order=None, max_results=100)` cherche des tickets, usagers masqués dans les sujets ; si le masquage est en panne, les lignes restent (nombre, dates, étiquettes) et le sujet est remplacé par une mention. `count_zendesk_views(view_ids)` renvoie
 `{view_id: nombre}` et `zendesk_view_ticket_dates(view_id)` les seules dates de création des tickets d'une vue :
-pas d'accès brut à l'API Zendesk, dont les tickets ne sont pas caviardés. Tickets et
+pas d'accès brut à l'API Zendesk, dont un tableau de bord n'a pas besoin. Tickets et
 réponses Tally portent des données personnelles : ne publier que des agrégats.
 
 `list_dashboards()` renvoie le catalogue des TDB actifs (slug, titre, description, site, catégorie, cron,

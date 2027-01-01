@@ -30,6 +30,13 @@ def fake_response(status=200, payload=None):
 
 
 @pytest.fixture(autouse=True)
+def masking(mocker):
+    """Le masquage en ordre de marche, quel que soit l'état de cette machine."""
+    mocker.patch.object(source_checks.files, "is_present", return_value=True)
+    mocker.patch.object(source_checks.outage, "last_cause", return_value="")
+
+
+@pytest.fixture(autouse=True)
 def stub_credentials(mocker):
     """Aucune sonde ne doit dépendre de credentials : `get_source_config` résout ${env.VAR} en mode strict."""
     mocker.patch.object(
@@ -77,6 +84,23 @@ def test_http_probe_reports_success(mocker, probe, verb, payload, expected):
 def test_http_probe_reports_the_status_code_on_failure(mocker, probe, verb, payload, expected):
     mocker.patch.object(httpx, verb, return_value=fake_response(503))
     assert probe() == (False, "HTTP 503")
+
+
+@pytest.mark.parametrize(
+    ("cause", "is_present", "expected"),
+    [("ModelMissing: absent", True, "masquage des usagers en panne : ModelMissing: absent"), ("", False, "absent de")],
+    ids=["a failure", "no model"],
+)
+def test_the_zendesk_probe_tells_when_tickets_are_withheld(mocker, cause, is_present, expected):
+    mocker.patch.object(httpx, "get", return_value=fake_response(200, {"view_count": {"value": 12}}))
+    mocker.patch.object(source_checks.outage, "last_cause", return_value=cause)
+    mocker.patch.object(source_checks.files, "is_present", return_value=is_present)
+
+    healthy, detail = check_zendesk()
+
+    assert not healthy
+    assert "tickets retenus" in detail
+    assert expected in detail
 
 
 def test_zendesk_stays_reachable_when_the_count_is_missing(mocker):

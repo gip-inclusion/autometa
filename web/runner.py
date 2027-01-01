@@ -333,6 +333,8 @@ class TaskRunner:
         if pressure is None:
             return True
         used, limit = pressure
+        # Why: le processus de masquage des tickets ne fait attendre personne : le garde-fou l'arrête avant tout agent.
+        used -= memory_guard.masking()[1]
         guard = limit * config.MEMORY_GUARD_THRESHOLD
         # Why: quatre tours partent ensemble dès 2 Gio, quoi que pèse le processus web, comme avec les quatre places
         # fixes que la mémoire remplace ; un de plus n'attend que si les 230 Mio que prend un agent à son démarrage

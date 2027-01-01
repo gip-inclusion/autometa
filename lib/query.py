@@ -593,7 +593,7 @@ def execute_zendesk_search(
     sort_order: Optional[str] = None,
     max_results: int = 100,
 ) -> QueryResult:
-    """Zendesk ticket search, subjects redacted. Returns QueryResult, never raises."""
+    """Zendesk ticket search, users masked in subjects. Returns QueryResult, never raises."""
     attrs = {"db.system": "zendesk", "caller": caller.value, "zendesk.path": "search.json"}
 
     def _do():

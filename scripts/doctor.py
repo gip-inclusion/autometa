@@ -139,6 +139,20 @@ def warn_chart_renderer(settings):
     )
 
 
+def warn_masking_model(settings):
+    # Why: demandé à part, car le diagnostic doit tenir même quand l'application ne se charge pas.
+    question = "import sys; from lib.masking.files import is_present; sys.exit(not is_present())"
+    if (
+        subprocess.run(["uv", "run", "--frozen", "python", "-c", question], capture_output=True, check=False).returncode
+        == 0
+    ):
+        return None
+    return (
+        "Le modèle attendu pour masquer les usagers est absent : les tickets Zendesk seront retenus, le reste marche. "
+        "Le copier du bucket de staging, ou l'entraîner : la commande est en tête de scripts/build_masking_model.py."
+    )
+
+
 REQUIRED = [
     ("Docker", check_docker),
     ("PostgreSQL", check_postgres),
@@ -154,6 +168,7 @@ OPTIONAL = [
     ("Navigateur", warn_browser),
     ("Graphiques des cartes Slack", warn_chart_renderer),
     ("Sources de données", warn_data_sources),
+    ("Masquage des tickets", warn_masking_model),
 ]
 
 

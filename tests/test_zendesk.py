@@ -1,11 +1,13 @@
+import copy
 import json
 import logging
+from dataclasses import astuple
 
 import httpx
 import pytest
 
 from lib import sources
-from lib.pii import NIR_PLACEHOLDER
+from lib.masking import MaskedTicket, service
 from lib.zendesk import (
     ClientCredentialsAuth,
     TicketResult,
@@ -28,9 +30,31 @@ def _mock_response(mocker, *, status_code=200, json_data=None, headers=None, url
     return resp
 
 
+def mask_without_model(zones, requester, staff, deadline):
+    """The masking process's own work, without the name model."""
+    ticket = {
+        "zones": [astuple(zone) for zone in zones],
+        "requester": astuple(requester),
+        "staff": staff,
+        "names": [[] for _ in zones],
+    }
+    return MaskedTicket(**service.mask(ticket))
+
+
+def answer_by_path(api, mocker, answers):
+    """Plays Zendesk: one answer per path, given as often as it is asked."""
+
+    def request(method, url, params=None, json=None):
+        path = url.removeprefix(f"{api.base_url}/")
+        return _mock_response(mocker, json_data=copy.deepcopy(answers[path]), url=url)
+
+    return mocker.patch.object(api._client, "request", side_effect=request)
+
+
 @pytest.fixture
 def api(mocker):
     mocker.patch("lib.zendesk.time.sleep")
+    mocker.patch("lib.zendesk.mask_ticket", side_effect=mask_without_model)
     return ZendeskAPI(subdomain="emplois", client_id="cid", client_secret="sec")
 
 
@@ -201,7 +225,7 @@ def test_get_ticket_comments_uses_sideloaded_roles(api_no_signal, mocker):
             },
         ],
     }
-    mocker.patch.object(api_no_signal._client, "request", return_value=_mock_response(mocker, json_data=payload))
+    answer_by_path(api_no_signal, mocker, {"tickets/42": _ticket_payload(42), "tickets/42/comments": payload})
 
     comments = api_no_signal.get_ticket_comments(42)
 
@@ -217,7 +241,7 @@ def test_get_ticket_comments_unknown_role_stays_none(api_no_signal, mocker):
             {"id": 1, "author_id": 1, "plain_body": "x", "html_body": "", "public": True, "created_at": "t"},
         ],
     }
-    mocker.patch.object(api_no_signal._client, "request", return_value=_mock_response(mocker, json_data=payload))
+    answer_by_path(api_no_signal, mocker, {"tickets/42": _ticket_payload(42), "tickets/42/comments": payload})
 
     comments = api_no_signal.get_ticket_comments(42)
 
@@ -237,7 +261,7 @@ def test_first_user_reply_returns_user_after_agent(api_no_signal, mocker):
             {"id": 3, "author_id": 1, "plain_body": "Clarif", "html_body": "", "public": True, "created_at": "t3"},
         ],
     }
-    mocker.patch.object(api_no_signal._client, "request", return_value=_mock_response(mocker, json_data=payload))
+    answer_by_path(api_no_signal, mocker, {"tickets/42": _ticket_payload(42), "tickets/42/comments": payload})
 
     reply = api_no_signal.first_user_reply(42)
 
@@ -252,7 +276,7 @@ def test_first_user_reply_returns_none_when_no_agent(api_no_signal, mocker):
             {"id": 1, "author_id": 1, "plain_body": "Hello", "html_body": "", "public": True, "created_at": "t1"},
         ],
     }
-    mocker.patch.object(api_no_signal._client, "request", return_value=_mock_response(mocker, json_data=payload))
+    answer_by_path(api_no_signal, mocker, {"tickets/42": _ticket_payload(42), "tickets/42/comments": payload})
 
     assert api_no_signal.first_user_reply(42) is None
 
@@ -284,6 +308,7 @@ def _comments_payload():
 def test_iter_tickets_continues_on_per_ticket_error(api_no_signal, mocker):
     responses = [
         _mock_response(mocker, json_data=_ticket_payload(1)),
+        _mock_response(mocker, json_data=_comments_payload()),
         _mock_response(mocker, status_code=404),
     ]
     mocker.patch.object(api_no_signal._client, "request", side_effect=responses)
@@ -319,13 +344,14 @@ def test_get_retries_on_rate_limit(api_no_signal, mocker):
     responses = [
         _mock_response(mocker, status_code=429, headers={"Retry-After": "1"}),
         _mock_response(mocker, json_data=_ticket_payload(1)),
+        _mock_response(mocker, json_data=_comments_payload()),
     ]
     mocker.patch.object(api_no_signal._client, "request", side_effect=responses)
 
     ticket = api_no_signal.get_ticket(1)
 
     assert ticket.id == 1
-    assert api_no_signal._client.request.call_count == 2
+    assert api_no_signal._client.request.call_count == 3
 
 
 def test_get_raises_after_max_429_retries(api_no_signal, mocker):
@@ -345,6 +371,7 @@ def test_429_uses_retry_after_value(api_no_signal, mocker):
     responses = [
         _mock_response(mocker, status_code=429, headers={"Retry-After": "7"}),
         _mock_response(mocker, json_data=_ticket_payload(1)),
+        _mock_response(mocker, json_data=_comments_payload()),
     ]
     mocker.patch.object(api_no_signal._client, "request", side_effect=responses)
 
@@ -371,23 +398,14 @@ def test_parse_retry_after(header_value, expected):
 
 def test_get_emits_api_signal_on_success(api, mocker):
     emit = mocker.patch("lib.zendesk.emit_api_signal")
-    mocker.patch.object(
-        api._client,
-        "request",
-        return_value=_mock_response(
-            mocker,
-            json_data=_ticket_payload(1),
-            url="https://emplois.zendesk.com/api/v2/tickets/1",
-        ),
-    )
+    answer_by_path(api, mocker, {"tickets/1": _ticket_payload(1), "tickets/1/comments": _comments_payload()})
 
     api.get_ticket(1)
 
-    emit.assert_called_once_with(
-        source="zendesk",
-        instance="emplois",
-        url="https://emplois.zendesk.com/api/v2/tickets/1",
-    )
+    assert [call.kwargs for call in emit.call_args_list] == [
+        {"source": "zendesk", "instance": "emplois", "url": f"https://emplois.zendesk.com/api/v2/{path}"}
+        for path in ("tickets/1", "tickets/1/comments")
+    ]
 
 
 def test_get_does_not_emit_signal_on_error(api, mocker):
@@ -727,24 +745,13 @@ def test_comments_are_redacted_by_default(api_no_signal, mocker):
             }
         ],
     }
-    mocker.patch.object(api_no_signal._client, "request", return_value=_mock_response(mocker, json_data=payload))
+    answer_by_path(api_no_signal, mocker, {"tickets/42": _ticket_payload(42), "tickets/42/comments": payload})
 
     comment = api_no_signal.get_ticket_comments(42)[0]
 
     assert _nir() not in comment.body
     assert _nir() not in comment.html_body
-    assert NIR_PLACEHOLDER in comment.body
-
-
-def test_redaction_can_be_disabled_explicitly(mocker):
-    mocker.patch("lib.zendesk.time.sleep")
-    mocker.patch("lib.zendesk.emit_api_signal")
-    api = ZendeskAPI(subdomain="x", client_id="c", client_secret="s", redact=False)
-    payload = _ticket_payload(1)
-    payload["ticket"]["subject"] = f"dossier {_nir()}"
-    mocker.patch.object(api._client, "request", return_value=_mock_response(mocker, json_data=payload))
-
-    assert _nir() in api.get_ticket(1).subject
+    assert "n° de sécurité sociale]" in comment.body
 
 
 def test_ticket_subject_is_redacted_by_default(api_no_signal, mocker):
@@ -752,7 +759,7 @@ def test_ticket_subject_is_redacted_by_default(api_no_signal, mocker):
     payload["ticket"]["subject"] = f"dossier {_nir()}"
     mocker.patch.object(api_no_signal._client, "request", return_value=_mock_response(mocker, json_data=payload))
 
-    assert NIR_PLACEHOLDER in api_no_signal.get_ticket(1).subject
+    assert api_no_signal.get_ticket(1).subject == "dossier [USAGER ? · n° de sécurité sociale]"
 
 
 def article_payload(article_id=1, title="Titre", body="<p>corps</p>", **extra):

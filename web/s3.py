@@ -198,6 +198,7 @@ uploads = S3Store("uploads/")
 publications = S3Store("publications/")
 job_inputs = S3Store("job-inputs/")
 zendesk = S3Store("zendesk/")
+models = S3Store("models/")
 
 
 def list_prefix(bucket: str, prefix: str) -> list[str]:

@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
 from lib import failure_detection
+from lib.masking.files import prefetch as prefetch_masking_model
 from lib.variants import KEY_RE, list_variants
 from web.can import Refused, can, refuse, require_rule
 
@@ -74,6 +75,8 @@ async def lifespan(app: FastAPI):
     """Startup and shutdown tasks."""
     # Warmup (cache rebuild) runs in background — app serves requests immediately
     warmup_task = asyncio.create_task(asyncio.to_thread(warmup))
+    masking_stop = Event()
+    masking_task = asyncio.create_task(asyncio.to_thread(prefetch_masking_model, masking_stop))
     embedding_stop = Event()
     embedding_task = asyncio.create_task(asyncio.to_thread(prepare_embedding_model, embedding_stop))
     embedding_task.add_done_callback(report_embedding_preparation)
@@ -93,12 +96,13 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        # Why: cancelling to_thread leaves its worker running, so wake the retry wait and join it.
+        # Why: cancelling to_thread leaves its worker running, so tell both downloads to stop and join them.
         embedding_stop.set()
+        masking_stop.set()
         warmup_task.cancel()
         if mem_task:
             mem_task.cancel()
-        await asyncio.gather(embedding_task, return_exceptions=True)
+        await asyncio.gather(embedding_task, masking_task, return_exceptions=True)
         await runner.shutdown()
         try:
             if slack_client:
