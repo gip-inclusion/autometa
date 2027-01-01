@@ -173,10 +173,10 @@ def test_no_two_people_share_a_number():
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("PASS IAE de Théo Marchadier", "PASS IAE de [USAGER 1]"),
+        ("PASS IAE de Théo Marchadier", "PASS IAE de T. M. [USAGER 1]"),
         (
             "Mon salarié Théo Marchadier, né le 12/03/1998, tél 06 12 34 56 78.",
-            "Mon salarié [USAGER 1], né le [USAGER 1 · date de naissance], tél [USAGER 1 · téléphone].",
+            "Mon salarié T. M. [USAGER 1], né le [USAGER 1 · date de naissance], tél [USAGER 1 · téléphone].",
         ),
         (f"Son NIR : {NIR}", "Son NIR : [USAGER ? · n° de sécurité sociale]"),
         ("PASS 999992612345 à prolonger", "PASS [USAGER ? · n° de PASS] à prolonger"),
@@ -184,7 +184,7 @@ def test_no_two_people_share_a_number():
         ("SIRET 123 456 789 00013", "SIRET 123 456 789 00013"),
         ("Voir lea.martin%40messagerie.example", "Voir [USAGER ? · courriel]"),
         ("Voir lea.martin @ messagerie.example", "Voir [USAGER ? · courriel]"),
-        ("Sa fiche : PK 1204477", "Sa fiche : PK [USAGER ? · identifiant]"),
+        ("Sa fiche : PK 1204477", "Sa fiche : PK [USAGER ? · identifiant, 7 chiffres]"),
         ("Titre de séjour n° 9912345678, valable", "Titre de séjour n° [USAGER ? · titre de séjour], valable"),
         ("N° étranger : 9912345678", "N° étranger : [USAGER ? · titre de séjour]"),
         ("Écrire à contact@asso.example", "Écrire à contact@asso.example"),
@@ -194,22 +194,55 @@ def test_masks_what_belongs_to_users_only(text, expected):
     assert read(text) == expected
 
 
+def test_a_person_has_one_label_however_they_are_written():
+    zones = [
+        Zone("subject", "requester", "PASS de Mme Marchadier"),
+        Zone("message", "requester", "Ma salariée Théo Marchadier. Madame MARCHADIER attend, appelez Théo."),
+    ]
+
+    assert read_zones(zones, EMPLOYER) == [
+        "PASS de Mme T. M. [USAGER 1]",
+        "Ma salariée T. M. [USAGER 1]. Madame T. M. [USAGER 1] attend, appelez T. M. [USAGER 1].",
+    ]
+
+
+def test_the_initials_of_a_requester_are_those_they_sign_with():
+    requester = Requester("Titi Banlieue", "titi@messagerie.example", "candidat")
+
+    assert read("Bonjour, je suis Léa Martin", requester) == "Bonjour, je suis L. M. [USAGER 1]"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Née en 1998", "Née en [USAGER ? · date de naissance, 4 chiffres]"),
+        ("Né le 3 mars 1998", "Né le [USAGER ? · date de naissance]"),
+        ("Voir l'alinéa 12.03.1998 du texte", "Voir l'alinéa [USAGER ? · date de naissance · doute] du texte"),
+        ("Dossier 123452612345", "Dossier [USAGER ? · n° de PASS · doute]"),
+        ("Mon PASS 123452612345", "Mon PASS [USAGER ? · n° de PASS]"),
+        ("Voir nord@lumiere.example", "Voir [USAGER ? · courriel · doute]"),
+    ],
+)
+def test_a_label_shows_an_odd_shape_and_what_was_hidden_out_of_caution(text, expected):
+    assert read(text) == expected
+
+
 def test_a_bare_first_name_shared_by_two_near_homonyms_names_neither():
     masked = read("Mes salariées Jessica Hochart et Jessica Hochard. Pour Jessica, rien.")
 
-    assert masked == "Mes salariées [USAGER 1] et [USAGER 2]. Pour [USAGER ?], rien."
+    assert masked == "Mes salariées J. H. [USAGER 1] et J. H. [USAGER 2]. Pour J. [USAGER ?], rien."
 
 
 @pytest.mark.parametrize(
     ("requester", "expected"),
     [
-        (Requester("Léa Martin", "lea.martin@messagerie.example"), "Voir [USAGER 1]"),
+        (Requester("Léa Martin", "lea.martin@messagerie.example"), "Voir L. M. [USAGER 1]"),
         (Requester("Léa Martin", "lea.martin@asso.example"), "Voir Léa Martin"),
-        (Requester("Léa Martin", "lea.martin@hotmail.it"), "Voir [USAGER 1]"),
-        (Requester("Léa Martin", "lea.martin@lumiere.example"), "Voir [USAGER 1]"),
-        (Requester("Léa Martin"), "Voir [USAGER 1]"),
-        (Requester("Léa Martin", "lea.martin@asso.example", "candidat"), "Voir [USAGER 1]"),
-        (Requester(), "Voir [USAGER 1]"),
+        (Requester("Léa Martin", "lea.martin@hotmail.it"), "Voir L. M. [USAGER 1]"),
+        (Requester("Léa Martin", "lea.martin@lumiere.example"), "Voir L. M. [USAGER 1 · doute]"),
+        (Requester("Léa Martin"), "Voir L. M. [USAGER 1 · doute]"),
+        (Requester("Léa Martin", "lea.martin@asso.example", "candidat"), "Voir L. M. [USAGER 1]"),
+        (Requester(), "Voir L. M. [USAGER 1 · doute]"),
     ],
     ids=[
         "consumer address",
@@ -307,9 +340,9 @@ def test_one_professional_clue_does_not_outweigh_a_model_sure_of_a_user(text, ce
     assert ("Benslimane" not in apply(text, spans)) is is_masked
 
 
-@pytest.mark.parametrize("name", ["Сергей Иванов", "محمد العربي", "王小明"])
-def test_masks_a_name_in_another_script(name):
-    assert read(f"{name} a perdu son pass", EMPLOYER) == "[USAGER 1] a perdu son pass"
+@pytest.mark.parametrize(("name", "initials"), [("Сергей Иванов", "С. И. "), ("محمد العربي", ""), ("王小明", "")])
+def test_masks_a_name_in_another_script(name, initials):
+    assert read(f"{name} a perdu son pass", EMPLOYER) == f"{initials}[USAGER 1] a perdu son pass"
 
 
 @pytest.mark.parametrize(
@@ -331,14 +364,14 @@ def test_a_mask_covers_accents_written_apart():
 
     spans = find_users([Zone("message", "requester", text)], EMPLOYER, [[Found(11, 27, 0.9)]])[0]
 
-    assert apply(text, spans) == "Le salarié [USAGER 1] attend"
+    assert apply(text, spans) == "Le salarié T. M. [USAGER 1] attend"
 
 
 @pytest.mark.parametrize("field", ["field:Email et/ou ID candidat", "field:"])
 def test_masks_a_name_typed_in_a_field(field):
     zones = [Zone(field, "requester", "BENSLIMANE Karim"), Zone("message", "requester", "Son pass ne marche pas")]
 
-    assert read_zones(zones, EMPLOYER)[0] == "[USAGER 1]"
+    assert read_zones(zones, EMPLOYER)[0] == "B. K. [USAGER 1 · doute]"
 
 
 def test_a_person_in_the_organisation_field_is_masked():
@@ -347,7 +380,7 @@ def test_a_person_in_the_organisation_field_is_masked():
         Zone("message", "requester", "Le candidat Karim Benslimane est arrivé"),
     ]
 
-    assert read_zones(zones, EMPLOYER) == ["[USAGER 1]", "Le candidat [USAGER 1] est arrivé"]
+    assert read_zones(zones, EMPLOYER) == ["K. B. [USAGER 1]", "Le candidat K. B. [USAGER 1] est arrivé"]
 
 
 @pytest.mark.parametrize(
@@ -464,7 +497,7 @@ def test_readers_at_the_same_time_share_one_process(shared):
     with ThreadPoolExecutor(6) as readers:
         masked = list(readers.map(ask, [f"Le salarié Théo Marchadier, dossier {n}" for n in range(6)]))
 
-    assert masked == [f"Le salarié [USAGER 1], dossier {n}" for n in range(6)]
+    assert masked == [f"Le salarié T. M. [USAGER 1], dossier {n}" for n in range(6)]
     assert shared.read_text() == "x"
 
 
@@ -768,8 +801,8 @@ def test_the_real_process_masks_a_ticket(monkeypatch, run_dir):
     finally:
         os.kill(client.process_id(), signal.SIGKILL)
 
-    assert masked.texts == ["Bonjour, le PASS de [USAGER 1] ?"]
-    assert masked.labels == [["[USAGER 1]"]]
+    assert masked.texts == ["Bonjour, le PASS de T. M. [USAGER 1] ?"]
+    assert masked.labels == [["T. M. [USAGER 1]"]]
 
 
 def test_names_are_looked_for_in_sentences_and_free_fields_with_who_writes_them(run_dir, mocker):

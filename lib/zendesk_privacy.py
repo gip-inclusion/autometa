@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .masking import MaskedTicket, MaskingUnavailable, Requester, Zone
+from .masking.labels import initials, label
+from .masking.rules import name_words
 from .pii import redact_nir
 
 Mask = Callable[[list[Zone], Requester, list[str]], MaskedTicket]
@@ -36,7 +38,7 @@ DROPPED_KEYS = frozenset(
     "metadata content_url mapped_content_url thumbnails photo ip_address location recording_url".split()
 )
 MESSAGE_KEYS = ("plain_body", "body", "html_body")
-RECORD_KEYS = {"name": "", "email": " · courriel", "phone": " · téléphone"}
+RECORD_KEYS = {"name": "", "email": "courriel", "phone": "téléphone"}
 RECORD_CLEAR_KEYS = CLEAR_KEYS | {"default_group_id", "organization_id", "locale_id", "active", "verified", "suspended"}
 
 # Fields of the support's form that say who is who; the others are masked without a title.
@@ -116,7 +118,7 @@ def plain(text: str) -> str:
 def hide_file_name(name: str) -> str:
     """Only the extension stays: a name made of ordinary words may still be someone's."""
     extension = f".{name.rpartition('.')[2]}" if mimetypes.guess_type(name)[0] else ""
-    return f"[USAGER ? · nom de fichier]{extension}"
+    return label("", "?", "nom de fichier") + extension
 
 
 def is_long_number(value: Any) -> bool:
@@ -228,13 +230,20 @@ def mask_slots(
     return masked.labels[len(zones) :]
 
 
-def mask_record(user: dict, requester: Requester, label: str, is_named_user: bool = False) -> dict:
-    """A user's record reduced to what is safe; a professional's name, e-mail and phone stay."""
-    readable = requester.role == "professional" and not is_named_user
+def record_initials(user: dict) -> str:
+    """Zendesk names after their address or their number the people it knows nothing else of."""
+    name = user.get("name") or ""
+    return "" if re.search(r"[@\d]", name) else initials(name_words(name))
+
+
+def mask_record(user: dict, requester: Requester, number: str, name: str = "") -> dict:
+    """A user's record reduced to what is safe; a professional's name, e-mail and phone stay. `name` is their label."""
+    readable = requester.role == "professional" and not name
     kept = {key: value for key, value in user.items() if key in RECORD_CLEAR_KEYS}
     for key, kind in RECORD_KEYS.items():
         if key in user:
-            kept[key] = user[key] if readable or not user[key] else f"[{label}{kind}]"
+            masked = label("", number, kind) if kind else name or label(record_initials(user), number)
+            kept[key] = user[key] if readable or not user[key] else masked
     return kept
 
 
@@ -253,9 +262,9 @@ def mask_whole(ticket: dict, comments: list[dict], users: list[dict], mask: Mask
     labels = mask_slots(slots, requester, staff, mask, tuple(user.get("name") or "" for user in members))
     masked_users = [user for user in users if is_staff(user)]
     for user, found in zip(members, labels, strict=True):
-        label = re.match(r"\[(USAGER [\d?]+)", found[0])[1] if found else "USAGER ?"
+        number = re.search(r"\[USAGER ([\d?]+)", found[0])[1] if found else "?"
         own = requester if user["id"] == ticket.get("requester_id") else Requester(email=user.get("email") or "")
-        masked_users.append(mask_record(user, own, label, bool(found)))
+        masked_users.append(mask_record(user, own, number, found[0] if found else ""))
     # Why: Zendesk's description is the first comment's text; read twice, its clues would count twice.
     ticket["description"] = comments[0].get("body", "") if comments else ""
     ticket["fields"] = ticket.get("custom_fields")
@@ -275,7 +284,7 @@ def mask_answer(payload: dict, mask: Mask) -> dict:
     def mask_item(item: Any, is_row: bool) -> Any:
         if is_user_record(item):
             own = Requester(item.get("name") or "", item.get("email") or "")
-            return item if is_staff(item) else mask_record(item, own, "USAGER")
+            return item if is_staff(item) else mask_record(item, own, "")
         slots = list(slots_of(item))
         if not slots:
             return item

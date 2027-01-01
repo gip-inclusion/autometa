@@ -9,6 +9,7 @@ from typing import NamedTuple, Optional
 
 from . import patterns as p
 from .digits import is_birth_date, split_numbers
+from .labels import initials, is_told, label, shape
 from .lexicons import fold, words
 from .ticket import Found, Requester, Role, Span, Zone
 
@@ -36,13 +37,24 @@ class Person:
     mentions: list[Mention] = field(default_factory=list)
     professional: float = 0
     user: float = 0
+    # Their fullest name in the order it was written, for the initials.
+    name: tuple[str, ...] = ()
     # Why: a bare « Jessica » in a ticket about two of them is a user's name, but naming either one would be a guess.
     is_ambiguous: bool = False
 
     @property
     def is_user(self) -> bool:
         """In doubt, the person is masked."""
-        return self.user >= self.professional or any(mention.is_explicit for mention in self.mentions)
+        return self.is_doubtful or self.user > self.professional or any(m.is_explicit for m in self.mentions)
+
+    @property
+    def is_doubtful(self) -> bool:
+        """Nothing tells a user from a professional."""
+        return self.user == self.professional and not any(mention.is_explicit for mention in self.mentions)
+
+    def hear_name(self, found: tuple[str, ...]) -> None:
+        if sum(len(word) > 1 for word in found) > sum(len(word) > 1 for word in self.name):
+            self.name = found
 
 
 class Address(NamedTuple):
@@ -51,6 +63,7 @@ class Address(NamedTuple):
     end: int
     role: Optional[Role]
     person: Optional[Person]
+    is_doubtful: bool = False
 
 
 class Hit(NamedTuple):
@@ -58,6 +71,7 @@ class Hit(NamedTuple):
     end: int
     kind: str
     person: Optional[Person]
+    is_doubtful: bool = False
 
 
 def is_verb(word: str) -> bool:
@@ -261,7 +275,7 @@ class Ticket:
         for address in self.addresses:
             if address.role == "user" or (address.role is None and address.person.is_user):
                 person = address.person if address.person and address.person.is_user else None
-                self.hits[address.zone].append(Hit(address.start, address.end, "courriel", person))
+                self.hits[address.zone].append(Hit(address.start, address.end, "courriel", person, address.is_doubtful))
         return self.label()
 
     def name_candidates(self, rank: int, text: str) -> Iterator[tuple[int, int, str]]:
@@ -629,7 +643,7 @@ class Ticket:
         name = self.requester.name
         own = set(name_words(name)) if name and "@" not in name else set()
         if own and not own & p.NOT_NAMES:
-            requester = Person(own)
+            requester = Person(own, name=name_words(name))
             self.add_weight(requester, 12)
             self.people.append(requester)
         for block in sorted(self.blocks(), key=lambda block: -len({w for m in block for w in m.words if len(w) > 1})):
@@ -709,10 +723,14 @@ class Ticket:
         else:
             person = Person(set(found))
             self.people.append(person)
+        person.hear_name(found)
         first = self.people[0]
         if first is not person and first.user >= 12 and any(mention.is_self for mention in block):
             first.words |= person.words
             first.mentions += person.mentions
+            # Why: of two names as full, the one they sign with is the one their messages show.
+            person.hear_name(first.name)
+            first.name = person.name
             first.user += person.user
             first.professional += person.professional
             for mention in person.mentions:
@@ -741,11 +759,12 @@ class Ticket:
                 shared = {spelling: len(set(mention.words) & spelling) for spelling in spellings}
                 closest = [spelling for spelling, count in shared.items() if count == max(shared.values())]
                 mention.person = twins[closest[0]] if len(closest) == 1 else either
+                mention.person.hear_name(mention.words)
             # Why: the first twin stays the person an address or the requester's record already points to.
             first = next(iter(twins.values()))
             for mention in person.mentions:
                 mention.person = person if mention.person is first else mention.person
-            person.words = first.words
+            person.words, person.name = first.words, first.name
             self.people += [twin for twin in twins.values() if twin is not first]
 
     def is_other_form(self, one: frozenset[str], two: frozenset[str]) -> bool:
@@ -787,7 +806,8 @@ class Ticket:
                 if zone.kind == "field:Email et/ou ID candidat" and (role != "professional" or match[0].lower() != own):
                     role = "user"
                     person = person if person and person.is_user else None
-                self.addresses.append(Address(rank, match.start(), match.end(), role, person))
+                is_doubtful = not person and not public
+                self.addresses.append(Address(rank, match.start(), match.end(), role, person, is_doubtful))
 
     def written_before(self, rank: int, position: int) -> Optional[Person]:
         """In « Prénom Nom <adresse> », the address is that person's."""
@@ -863,7 +883,11 @@ class Ticket:
         for match in p.ADDRESS.finditer(text):
             if self.is_home(rank, match):
                 take(match.start(), match.end(), "adresse")
-        self.hits[rank] += [Hit(start, end, kind, self.closest_user(rank, start)) for start, end, kind in taken]
+        for start, end, kind in taken:
+            owner = self.closest_user(rank, start)
+            beside = self.last_person(rank, start, 40) if kind == "date de naissance" else owner
+            is_users = zone.kind.startswith("field:Num") or bool(beside and beside.is_user)
+            self.hits[rank].append(Hit(start, end, kind, owner, not is_told(kind, text, start, end, is_users)))
 
     def is_home(self, rank: int, match: re.Match) -> bool:
         zone = self.zones[rank]
@@ -1045,7 +1069,7 @@ class Ticket:
                     merged[-1] = merged[-1]._replace(end=max(hit.end, merged[-1].end))
                 elif (
                     merged
-                    and hit[2:] == merged[-1][2:] == ("nom", hit.person)
+                    and hit[2:4] == merged[-1][2:4] == ("nom", hit.person)
                     and zone.text[merged[-1].end : hit.start] == " "
                 ):
                     merged[-1] = merged[-1]._replace(end=hit.end)
@@ -1054,9 +1078,14 @@ class Ticket:
             spans = []
             for hit in merged:
                 known = hit.person and not hit.person.is_ambiguous
-                number = numbers.setdefault(hit.person, len(numbers) + 1) if known else "?"
-                kind = "" if hit.kind == "nom" else f" · {hit.kind}"
-                spans.append(Span(hit.start, hit.end, f"[USAGER {number}{kind}]"))
+                number = str(numbers.setdefault(hit.person, len(numbers) + 1)) if known else "?"
+                written = zone.text[hit.start : hit.end]
+                if hit.kind == "nom":
+                    name = initials(hit.person.name or name_words(written))
+                    spans.append(Span(hit.start, hit.end, label(name, number, "", hit.person.is_doubtful)))
+                    continue
+                kind = hit.kind + shape(hit.kind, written)
+                spans.append(Span(hit.start, hit.end, label("", number, kind, hit.is_doubtful)))
             labelled.append(spans)
         return labelled
 
@@ -1081,6 +1110,6 @@ def find_users(
 
 
 def apply(text: str, spans: list[Span]) -> str:
-    for start, end, label in reversed(spans):
-        text = text[:start] + label + text[end:]
+    for start, end, replacement in reversed(spans):
+        text = text[:start] + replacement + text[end:]
     return text

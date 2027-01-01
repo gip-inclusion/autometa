@@ -202,12 +202,12 @@ def test_a_ticket_and_its_comments_give_one_label_to_a_person(api):
     subject = api.get_ticket(42).subject
     first, reply, note = api.get_ticket_comments(42)
 
-    assert subject == "PASS IAE de [USAGER 1]"
+    assert subject == "PASS IAE de T. M. [USAGER 1]"
     assert first.body == (
-        "Bonjour, mon salarié [USAGER 1], né le [USAGER 1 · date de naissance], est au [USAGER 1 · téléphone]. "
+        "Bonjour, mon salarié T. M. [USAGER 1], né le [USAGER 1 · date de naissance], est au [USAGER 1 · téléphone]. "
         "Claire Morel, directrice"
     )
-    assert "Le PASS de [USAGER 1] est prolongé" in reply.body
+    assert "Le PASS de T. M. [USAGER 1] est prolongé" in reply.body
     assert note.body == "Fiche : [USAGER 1 · courriel]"
     assert [c.author_role for c in (first, reply, note)] == ["end-user", "agent", "agent"]
     assert reply.html_body == f"<p>{reply.body.replace('\n', '<br>')}</p>"
@@ -231,12 +231,29 @@ def test_professionals_and_the_support_team_stay_readable(api):
         "claire.morel@asso.example",
         "01 99 00 12 34",
     )
-    assert people[3]["name"] == "[USAGER 1]"
+    assert people[3]["name"] == "T. M. [USAGER 1]"
     assert people[3]["email"] == "[USAGER 1 · courriel]"
 
 
 def test_a_list_does_not_number_people_it_cannot_tell_apart(api):
-    assert [row.subject for row in api.search_tickets("PASS")] == ["PASS IAE de [USAGER]"] * 2
+    assert [row.subject for row in api.search_tickets("PASS")] == ["PASS IAE de T. M. [USAGER]"] * 2
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        (USER, "T. M. [USAGER]"),
+        (USER_EMAIL, "[USAGER]"),
+        (USER_PHONE, "[USAGER]"),
+        ("Demandeur +33639981247", "[USAGER]"),
+    ],
+)
+def test_a_record_in_a_list_shows_initials_only_of_a_name(api, mocker, name, expected):
+    mocker.patch.dict(ANSWERS, {"users/3.json": {"user": {**CANDIDATE, "name": name}}})
+
+    user = api._get("users/3.json")["user"]
+
+    assert (user["name"], user["email"]) == (expected, "[USAGER · courriel]")
 
 
 def test_every_comment_page_is_read(api):
@@ -304,7 +321,7 @@ def test_a_client_reads_again_after_the_repair(api, mask, mocker):
     clock.return_value += 31
 
     assert all("Cause : no answer" in result.error for result in results)
-    assert api.get_ticket(42).subject == "PASS IAE de [USAGER 1]"
+    assert api.get_ticket(42).subject == "PASS IAE de T. M. [USAGER 1]"
 
 
 def test_a_ticket_too_long_says_so_and_does_not_hold_back_the_next(api, mask):
@@ -314,7 +331,7 @@ def test_a_ticket_too_long_says_so_and_does_not_hold_back_the_next(api, mask):
         api.get_ticket(42)
     mask.side_effect = without_model
 
-    assert api.get_ticket(42).subject == "PASS IAE de [USAGER 1]"
+    assert api.get_ticket(42).subject == "PASS IAE de T. M. [USAGER 1]"
 
 
 def test_a_ticket_out_of_time_may_be_asked_again(api, mask):
@@ -324,7 +341,7 @@ def test_a_ticket_out_of_time_may_be_asked_again(api, mask):
         api.get_ticket(42)
     mask.side_effect = without_model
 
-    assert api.get_ticket(42).subject == "PASS IAE de [USAGER 1]"
+    assert api.get_ticket(42).subject == "PASS IAE de T. M. [USAGER 1]"
 
 
 @pytest.mark.parametrize("read", [lambda api: api.search_tickets("PASS"), lambda api: api._get("views/5/tickets")])
